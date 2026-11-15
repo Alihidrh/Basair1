@@ -1,0 +1,39 @@
+name: Build Albaynat Flutter Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, genspark_ai_developer]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Validate the complete recovered data
+        run: |
+          python tests/check_bootstrap.py
+          python tests/check_schema_contract.py
+      - name: Analyze, test and package Windows app with runtime DLLs
+        shell: pwsh
+        run: .\tools\build_windows.ps1
+      - name: Upload complete Windows application and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: Albaynat_Flutter_Windows_x64
+          path: |
+            Releases/Albaynat_Flutter_Windows_x64.zip
+            Releases/Albaynat_Flutter_Windows_x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
