@@ -1,0 +1,193 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'local_ai_search.dart';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'database.dart';
+import 'original_data.dart';
+
+const semanticModelId='qwen3-embedding-0.6b-q8_0-1024-chunk650-v1';
+
+List<String> semanticChunks(String input,{int size=650,int overlap=80}) {
+  if(size<2||overlap<0||overlap>=size)throw ArgumentError('Invalid chunk bounds');
+  final text=cleanOriginalText(input).trim();
+  if(text.isEmpty)return [];
+  final runes=text.runes.toList();
+  final chunks=<String>[];
+  for(var start=0;start<runes.length;) {
+    var end=math.min(start+size,runes.length);
+    if(end<runes.length) {
+      for(var i=end;i>start+size~/2;i--) {
+        if(runes[i-1]==32||runes[i-1]==10){end=i;break;}
+      }
+    }
+    chunks.add(String.fromCharCodes(runes.sublist(start,end)).trim());
+    if(end==runes.length)break;
+    start=math.max(start+1,end-overlap);
+  }
+  return chunks;
+}
+
+List<double> unitVector(List<double> input) {
+  if(input.isEmpty||input.any((v)=>!v.isFinite))throw const FormatException('متجه دلالي غير صالح');
+  final norm=math.sqrt(input.fold<double>(0,(a,b)=>a+b*b));
+  if(norm<1e-12)throw const FormatException('متجه دلالي صفري');
+  return input.map((v)=>v/norm).toList();
+}
+Uint8List encodeVector(List<double> vector) {
+  final data=ByteData(vector.length*4);
+  for(var i=0;i<vector.length;i++){data.setFloat32(i*4,vector[i],Endian.little);}
+  return data.buffer.asUint8List();
+}
+List<double> decodeVector(Uint8List bytes) {
+  if(bytes.length%4!=0)throw const FormatException('فهرس دلالي تالف');
+  final data=ByteData.sublistView(bytes);
+  return List.generate(bytes.length~/4,(i)=>data.getFloat32(i*4,Endian.little));
+}
+
+class AiSource {
+  const AiSource({required this.documentId,required this.sequence,required this.title,required this.body,required this.score,this.date=''});
+  final String documentId,sequence,title,body,date;
+  final double score;
+  Map<String,dynamic> toJson()=>{'documentId':documentId,'sequence':sequence,'title':title,'body':body,'score':score,'date':date};
+  factory AiSource.fromJson(Map<String,dynamic> value)=>AiSource(documentId:value['documentId'] as String,sequence:value['sequence'] as String,
+    title:value['title'] as String,body:value['body'] as String,score:(value['score'] as num).toDouble(),date:value['date'] as String? ?? '');
+}
+
+class LocalAiStore {
+  LocalAiStore(this.library);
+  final LibraryDatabase library;
+  Database get db=>library.db;
+  bool _initialized=false;
+  final _worker=AiVectorWorker();
+  String lastSearchInfo='';
+  void closeSearch()=>_worker.close();
+  Future<void> initialize() async {
+    if(_initialized)return;
+    await db.execute('''CREATE TABLE IF NOT EXISTS ai_indexed(
+      segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+      document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      model TEXT NOT NULL,indexed_at TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS ai_vectors(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,segment_id INTEGER NOT NULL REFERENCES ai_indexed(segment_id) ON DELETE CASCADE,
+      part INTEGER NOT NULL,body TEXT NOT NULL,vector BLOB NOT NULL,UNIQUE(segment_id,part))''');
+    await db.execute('''CREATE TRIGGER IF NOT EXISTS ai_invalidate_segment AFTER UPDATE OF body,sequence,document_id ON segments
+      BEGIN DELETE FROM ai_indexed WHERE segment_id=OLD.id; END''');
+    await db.execute('''CREATE TRIGGER IF NOT EXISTS ai_invalidate_document AFTER UPDATE OF title,subtitle,date_text ON documents
+      BEGIN DELETE FROM ai_indexed WHERE document_id=OLD.id; END''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS ai_sessions(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,created_at TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS ai_messages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,session_id INTEGER NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,content TEXT NOT NULL,sources TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS ai_pending_vectors(
+      segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,document_id TEXT NOT NULL,
+      part INTEGER NOT NULL,body TEXT NOT NULL,model TEXT NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(segment_id,part))''');
+    await db.execute('''CREATE TRIGGER IF NOT EXISTS ai_pending_segment AFTER UPDATE OF body,sequence,document_id ON segments
+      BEGIN DELETE FROM ai_pending_vectors WHERE segment_id=OLD.id; END''');
+    await db.execute('''CREATE TRIGGER IF NOT EXISTS ai_pending_document AFTER UPDATE OF title,subtitle,date_text ON documents
+      BEGIN DELETE FROM ai_pending_vectors WHERE document_id=OLD.id; END''');
+    await db.execute('CREATE TABLE IF NOT EXISTS ai_search_revision(id INTEGER PRIMARY KEY,value INTEGER NOT NULL)');
+    await db.rawInsert('INSERT OR IGNORE INTO ai_search_revision(id,value) VALUES(1,0)');
+    for(final event in ['INSERT','UPDATE','DELETE']){
+      await db.execute('CREATE TRIGGER IF NOT EXISTS ai_vector_revision_$event AFTER $event ON ai_vectors BEGIN UPDATE ai_search_revision SET value=value+1 WHERE id=1; END');
+    }
+    await db.delete('ai_indexed',where:'model<>?',whereArgs:[semanticModelId]);
+    await db.delete('ai_pending_vectors',where:'model<>?',whereArgs:[semanticModelId]);
+    _initialized=true;
+  }
+  Future<Map<int,List<double>>> partialVectors(int segment,List<String> chunks) async {
+    final rows=await db.query('ai_pending_vectors',where:'segment_id=? AND model=?',whereArgs:[segment,semanticModelId]);
+    return {for(final row in rows)if((row['part'] as int)<chunks.length&&row['body']==chunks[row['part'] as int])row['part'] as int:decodeVector(row['vector'] as Uint8List)};
+  }
+  Future<bool> savePartial(Map<String,Object?> original,Map<int,({String body,List<double> vector})> values) async=>db.transaction((tx) async {
+    final fresh=await tx.rawQuery('SELECT s.body,s.sequence,s.document_id,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id WHERE s.id=?',[original['id']]);
+    if(fresh.isEmpty||['body','sequence','document_id','title','date_text'].any((k)=>fresh.single[k]!=original[k]))return false;
+    final batch=tx.batch();
+    for(final entry in values.entries){
+      if(entry.value.vector.length!=1024)throw const FormatException('أبعاد دفعة غير متوافقة');
+      batch.insert('ai_pending_vectors',{'segment_id':original['id'],'document_id':original['document_id'],'part':entry.key,'body':entry.value.body,
+        'model':semanticModelId,'vector':encodeVector(unitVector(entry.value.vector))},conflictAlgorithm:ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult:true);return true;
+  });
+  Future<({int total,int indexed,int chunks})> counts() async {
+    final row=(await db.rawQuery('''SELECT (SELECT COUNT(*) FROM segments) AS total,
+      (SELECT COUNT(*) FROM ai_indexed WHERE model=?) AS indexed,(SELECT COUNT(*) FROM ai_vectors) AS chunks''',[semanticModelId])).single;
+    return (total:row['total'] as int,indexed:row['indexed'] as int,chunks:row['chunks'] as int);
+  }
+  Future<List<Map<String,Object?>>> pending({int limit=20})=>db.rawQuery('''
+    SELECT s.id,s.body,s.document_id,s.sequence,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id
+    LEFT JOIN ai_indexed a ON a.segment_id=s.id WHERE a.segment_id IS NULL ORDER BY s.id LIMIT ?''',[limit]);
+  Future<bool> saveVectors(Map<String,Object?> original,List<String> chunks,List<List<double>> vectors) async {
+    if(chunks.length!=vectors.length)throw ArgumentError('Vector count mismatch');
+    if(vectors.any((v)=>v.length!=1024))throw const FormatException('أبعاد فهرس غير متوافقة');
+    return db.transaction((tx) async {
+      final fresh=await tx.rawQuery('''SELECT s.body,s.sequence,s.document_id,d.title,d.date_text FROM segments s
+        JOIN documents d ON d.id=s.document_id WHERE s.id=?''',[original['id']]);
+      if(fresh.isEmpty||['body','sequence','document_id','title','date_text'].any((k)=>fresh.single[k]!=original[k]))return false;
+      await tx.delete('ai_indexed',where:'segment_id=?',whereArgs:[original['id']]);
+      await tx.insert('ai_indexed',{'segment_id':original['id'],'document_id':original['document_id'],
+        'model':semanticModelId,'indexed_at':DateTime.now().toUtc().toIso8601String()});
+      final batch=tx.batch();
+      for(var i=0;i<chunks.length;i++) {
+        batch.insert('ai_vectors',{'segment_id':original['id'],'part':i,'body':chunks[i],'vector':encodeVector(unitVector(vectors[i]))});
+      }
+      await batch.commit(noResult:true);
+      await tx.delete('ai_pending_vectors',where:'segment_id=?',whereArgs:[original['id']]);
+      return true;
+    });
+  }
+  Future<void> clearIndex() async {await db.transaction((tx) async {await tx.delete('ai_indexed');await tx.delete('ai_pending_vectors');});}
+
+  Future<String> _revision() async=>(await db.rawQuery('SELECT value FROM ai_search_revision WHERE id=1')).single['value'].toString();
+  /// Exact retrieval remains compatible with V9 vectors; no re-embedding needed.
+  /// Only winning text rows are fetched. Math/cache live outside the UI isolate.
+  Future<List<AiSource>> nearest(List<double> query,{int limit=10,bool Function()? cancelled,int cacheMegabytes=64}) async {
+    if(limit<=0)return [];
+    final q=unitVector(query);
+    if(q.length!=1024)throw const FormatException('أبعاد الاستعلام غير متوافقة');
+    final timer=Stopwatch()..start();final revision=await _revision();
+    final begin=await _worker.request({'op':'begin','query':q,'limit':limit,'version':revision,'capacity':cacheMegabytes.clamp(0,256)*1024*1024});
+    var after=begin['after'] as int,loaded=0;
+    if(begin['complete']!=true){while(true) {
+      if(cancelled?.call()==true)throw StateError('أُوقف البحث الدلالي');
+      final rows=await db.rawQuery('''SELECT v.id,v.vector,s.document_id,s.sequence FROM ai_vectors v
+        JOIN ai_indexed a ON a.segment_id=v.segment_id JOIN segments s ON s.id=a.segment_id
+        WHERE v.id>? AND a.model=? ORDER BY v.id LIMIT 512''',[after,semanticModelId]);
+      if(rows.isEmpty)break;
+      final vectors=BytesBuilder(copy:false);final ids=<int>[],keys=<String>[];
+      for(final row in rows){
+        final data=row['vector'] as Uint8List;
+        if(data.length!=4096)throw const FormatException('أبعاد الفهرس تالفة؛ أعد الفهرسة');
+        ids.add(row['id'] as int);keys.add(jsonEncode([row['document_id'],row['sequence']]));vectors.add(data);
+      }
+      await _worker.request({'op':'page','ids':ids,'keys':keys,'vectors':TransferableTypedData.fromList([vectors.takeBytes()])});
+      loaded+=rows.length;after=rows.last['id'] as int;
+      if(rows.length<512)break;
+    }}
+    final end=await _worker.request({'op':'finish'});
+    if(cancelled?.call()==true)throw StateError('أُوقف البحث الدلالي');
+    if(await _revision()!=revision)throw StateError('تغير الفهرس أثناء البحث؛ أعد السؤال للحصول على مصادر حديثة.');
+    final winners=(end['results'] as List).cast<Map>();
+    lastSearchInfo='بحث متجهي ${timer.elapsedMilliseconds} ms؛ قرئت $loaded متجهات من SQLite؛ cache ${end['cachedBytes']} بايت';
+    if(winners.isEmpty)return [];
+    final rows=await db.rawQuery('''SELECT v.id,v.body,s.document_id,s.sequence,d.title,d.date_text FROM ai_vectors v
+      JOIN segments s ON s.id=v.segment_id JOIN documents d ON d.id=s.document_id
+      WHERE v.id IN (${List.filled(winners.length,'?').join(',')})''',winners.map((w)=>w['id']).toList());
+    final byId={for(final row in rows)row['id']:row};
+    return [for(final winner in winners)if(byId.containsKey(winner['id']))
+      AiSource(documentId:byId[winner['id']]!['document_id'] as String,sequence:byId[winner['id']]!['sequence'] as String,
+        title:byId[winner['id']]!['title'] as String,body:byId[winner['id']]!['body'] as String,
+        date:byId[winner['id']]!['date_text'] as String,score:(winner['score'] as num).toDouble())];
+  }
+  Future<int> createSession(String title)=>db.insert('ai_sessions',{'title':title,'created_at':DateTime.now().toUtc().toIso8601String()});
+  Future<List<Map<String,Object?>>> sessions()=>db.query('ai_sessions',orderBy:'id DESC');
+  Future<List<Map<String,Object?>>> messages(int session)=>db.query('ai_messages',where:'session_id=?',whereArgs:[session],orderBy:'id');
+  Future<void> addMessage(int session,String role,String content,{List<AiSource> sources=const []}) async {
+    await db.insert('ai_messages',{'session_id':session,'role':role,'content':content,
+      'sources':jsonEncode(sources.map((s)=>s.toJson()).toList()),'created_at':DateTime.now().toUtc().toIso8601String()});
+  }
+  Future<void> deleteSession(int session) async {await db.delete('ai_sessions',where:'id=?',whereArgs:[session]);}
+}

@@ -1,0 +1,839 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+import 'package:path/path.dart' as p;
+import 'local_ai_options.dart';
+
+abstract class AiBackend {
+  Future<List<double>> embed(String text);
+  Future<String> complete(
+    List<Map<String, String>> messages, {
+    int maxTokens = 700,
+  });
+  void cancel();
+  Future<void> stop();
+}
+
+abstract interface class AiStreamingBackend {
+  Future<String> completeStreaming(
+    List<Map<String, String>> messages, {
+    int maxTokens = 160,
+    void Function(String text)? onText,
+  });
+}
+
+/// Research uses bounded per-section calls, independent of the quick-chat cap.
+abstract interface class AiResearchBackend {
+  Future<String> completeResearch(
+    List<Map<String, String>> messages, {
+    int maxTokens = 768,
+    void Function(String text)? onText,
+  });
+}
+
+abstract interface class AiBatchBackend {
+  Future<List<List<double>>> embedMany(List<String> texts);
+}
+
+/// SSE parsing is independent of the HTTP client, including split UTF-8 bytes.
+/// Content progress resets the idle deadline; heartbeats cannot hide a stall.
+Future<String> readAiSse(
+  Stream<List<int>> bytes, {
+  required Duration firstTokenTimeout,
+  required Duration idleTimeout,
+  Duration totalTimeout = const Duration(minutes: 30),
+  void Function(String)? onText,
+  void Function(Map<String, dynamic>)? onTimings,
+  void Function()? abort,
+}) {
+  final done = Completer<String>();
+  final text = StringBuffer();
+  final event = <String>[];
+  Timer? idle, wall;
+  StreamSubscription<String>? subscription;
+  var finished = false, received = 0;
+  void cleanup() {
+    idle?.cancel();
+    wall?.cancel();
+    unawaited(subscription?.cancel() ?? Future<void>.value());
+  }
+
+  void fail(Object error, StackTrace stack) {
+    if (done.isCompleted) return;
+    cleanup();
+    abort?.call();
+    done.completeError(error, stack);
+  }
+
+  void arm(Duration duration, String phase) {
+    idle?.cancel();
+    idle = Timer(
+      duration,
+      () => fail(
+        TimeoutException(
+          '$phase. جرّب الوضع السريع/CPU أو قلّل السياق، ثم انسخ التشخيص. النص الظاهر جزئي وليس إجابة مكتملة.',
+          duration,
+        ),
+        StackTrace.current,
+      ),
+    );
+  }
+
+  void flush() {
+    if (event.isEmpty || done.isCompleted) return;
+    final data = event.join('\n');
+    event.clear();
+    if (data == '[DONE]') {
+      finished = true;
+      cleanup();
+      done.complete(text.toString());
+      return;
+    }
+    try {
+      final value = jsonDecode(data) as Map<String, dynamic>;
+      if (value['error'] != null) {
+        throw StateError('خطأ المحرك المحلي: ${value['error']}');
+      }
+      if (value['timings'] is Map) {
+        onTimings?.call(Map<String, dynamic>.from(value['timings'] as Map));
+      }
+      final choices = value['choices'] as List? ?? [];
+      if (choices.isNotEmpty) {
+        final choice = choices.first as Map;
+        final delta = choice['delta'] as Map? ?? {};
+        final content = delta['content'];
+        if (content is String && content.isNotEmpty) {
+          text.write(content);
+          arm(idleTimeout, 'توقف توليد الإجابة');
+          onText?.call(text.toString());
+        }
+        if (choice['finish_reason'] != null) finished = true;
+      }
+    } catch (e, stack) {
+      fail(e, stack);
+    }
+  }
+
+  arm(firstTokenTimeout, 'لم يبدأ المحرك توليد النص ضمن مهلة تجهيز السؤال');
+  wall = Timer(
+    totalTimeout,
+    () => fail(
+      TimeoutException('تجاوزت العملية حد الأمان الكلي', totalTimeout),
+      StackTrace.current,
+    ),
+  );
+  subscription = bytes
+      .transform(utf8.decoder)
+      .transform(const LineSplitter())
+      .listen(
+        (line) {
+          received += line.length;
+          if (received > 8 * 1024 * 1024) {
+            fail(
+              const FormatException('البث تجاوز الحد الآمن'),
+              StackTrace.current,
+            );
+            return;
+          }
+          if (line.isEmpty) {
+            flush();
+          } else if (line.startsWith('data:')) {
+            event.add(line.substring(5).trimLeft());
+          }
+        },
+        onError: (Object e, StackTrace stack) => fail(e, stack),
+        onDone: () {
+          flush();
+          if (done.isCompleted) return;
+          if (finished) {
+            cleanup();
+            done.complete(text.toString());
+          } else {
+            fail(
+              StateError(
+                'انقطع الاتصال قبل اكتمال الإجابة؛ النص الظاهر جزئي. أعد المحاولة أو انسخ التشخيص.',
+              ),
+              StackTrace.current,
+            );
+          }
+        },
+      );
+  return done.future;
+}
+
+class AiCancelled implements Exception {
+  @override
+  String toString() => 'أُوقفت العملية؛ يمكنك المتابعة لاحقًا.';
+}
+
+bool aiMemoryFailure(String log) => RegExp(
+  r'out of (?:host |device )?memory|bad_alloc|not enough memory|insufficient memory|failed to allocate|failed to alloc|cannot allocate|allocation.*failed|vk_error_out_of_(?:device|host)_memory',
+  caseSensitive: false,
+).hasMatch(log);
+
+class AiLoadAttempt {
+  const AiLoadAttempt(this.context, this.safe);
+  final int context;
+  final bool safe;
+}
+
+List<AiLoadAttempt> aiLoadAttempts(String role, AiOptions options) {
+  final desired = role == 'embedding' ? 1024 : options.context;
+  final first = options.memorySafety ? min(desired, 4096) : desired;
+  final plans = [AiLoadAttempt(first, options.memorySafety)];
+  for (final context in [min(desired, 8192), min(desired, 4096)]) {
+    if (context <= first && !plans.any((p) => p.context == context && p.safe)) {
+      plans.add(AiLoadAttempt(context, true));
+    }
+  }
+  return plans;
+}
+
+class AiEngineLoadFailure implements Exception {
+  const AiEngineLoadFailure(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+typedef AiProcessLauncher =
+    Future<Process> Function(
+      String executable,
+      List<String> arguments,
+      String workingDirectory,
+      Map<String, String> environment,
+    );
+Future<Process> _launchAi(
+  String executable,
+  List<String> arguments,
+  String workingDirectory,
+  Map<String, String> environment,
+) => Process.start(
+  executable,
+  arguments,
+  workingDirectory: workingDirectory,
+  environment: environment,
+  runInShell: false,
+);
+
+class _EngineSession {
+  _EngineSession(this.process, this.port, this.token, this.context);
+  final Process process;
+  final int port, context;
+  final String token;
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+  String log = '', lineTail = '';
+  String hardware = '';
+  final safeLog = <String>[];
+  int? exit;
+  void capture(String text) {
+    log = '$log$text';
+    if (log.length > 4000) log = log.substring(log.length - 4000);
+    final merged = '$lineTail$text';
+    final lines = merged.split('\n');
+    lineTail = lines.removeLast();
+    if (lineTail.length > 8192) {
+      lineTail = lineTail.substring(lineTail.length - 8192);
+    }
+    for (final line in lines) {
+      if (RegExp(
+        r'ggml_vulkan:|offloaded \d+/\d+|loaded CPU backend|model buffer size|KV buffer size',
+      ).hasMatch(line)) {
+        safeLog.add(line.replaceAll(token, '[secret]'));
+        if (safeLog.length > 16) safeLog.removeAt(0);
+        final match = RegExp(r'offloaded (\d+)/(\d+) layers').firstMatch(line);
+        if (match != null) {
+          hardware = '${match[1]}/${match[2]} طبقة على GPU حسب سجل المحرك';
+        }
+      }
+    }
+  }
+
+  Future<void> close() async {
+    client.close(force: true);
+    process.kill();
+    try {
+      await process.exitCode.timeout(const Duration(seconds: 3));
+    } catch (_) {
+      process.kill(ProcessSignal.sigkill);
+    }
+  }
+}
+
+/// Bundled llama.cpp only. No remote URL, cloud API, model downloader or shell.
+/// Every child binds loopback, uses a fresh secret, and is stopped by the owner.
+class LocalAiEngine
+    implements
+        AiBackend,
+        AiStreamingBackend,
+        AiBatchBackend,
+        AiResearchBackend {
+  LocalAiEngine({
+    Directory? directory,
+    this.acceleration = 'auto',
+    this.onStatus,
+    this.options = const AiOptions(),
+    this.launchProcess = _launchAi,
+    this.onMemoryPressure,
+  }) : directory =
+           directory ??
+           Directory(p.join(p.dirname(Platform.resolvedExecutable), 'ai'));
+  final Directory directory;
+  final String acceleration;
+  final AiOptions options;
+  final AiProcessLauncher launchProcess;
+  final void Function()? onMemoryPressure;
+  final failedLoads = <String>[];
+  final _workingPlans = <String, AiLoadAttempt>{};
+  String lastTiming = '';
+  final stages = <String>[];
+  String diagnosticReport() => [
+    'Albaynat AI 9.2.1 — محلي فقط',
+    jsonEncode(options.toJson()),
+    'المسرّع المطلوب: $acceleration',
+    lastTiming,
+    ...stages,
+    ...failedLoads,
+    for (final e in _sessions.entries)
+      'السياق الفعلي ${e.key}: ${e.value.context}',
+    for (final entry in _sessions.entries) ...[
+      '${entry.key}: ${entry.value.exit == null ? 'عملية تعمل' : 'توقفت'}؛ ${entry.value.hardware.isEmpty ? 'لم يؤكد السجل عدد طبقات GPU' : entry.value.hardware}',
+      ...entry.value.safeLog,
+    ],
+  ].join('\n');
+  void stage(String text) {
+    stages.add(text);
+    if (stages.length > 12) stages.removeAt(0);
+    onStatus?.call(text);
+  }
+
+  final void Function(String)? onStatus;
+  final _sessions = <String, _EngineSession>{};
+  int _epoch = 0;
+  bool _closed = false;
+  String get embeddingPath =>
+      p.join(directory.path, 'models', 'embedding.gguf');
+  String get chatPath =>
+      p.join(directory.path, 'models', 'chat-00001-of-00002.gguf');
+
+  Future<void> checkFiles() async {
+    for (final name in [
+      embeddingPath,
+      chatPath,
+      p.join(directory.path, 'models', 'chat-00002-of-00002.gguf'),
+    ]) {
+      final file = File(name);
+      if (!await file.exists()) {
+        throw StateError(
+          'ملحق محلي مفقود: $name\nفك حزم التطبيق والنموذج الثلاث في المجلد نفسه. لا يجري تنزيل تلقائي.',
+        );
+      }
+      final handle = await file.open();
+      try {
+        if (ascii.decode(await handle.read(4), allowInvalid: true) != 'GGUF') {
+          throw FormatException('ملف نموذج غير صالح: $name');
+        }
+      } finally {
+        await handle.close();
+      }
+    }
+  }
+
+  List<String> arguments(
+    String role,
+    int port,
+    String model,
+    bool gpu, {
+    AiLoadAttempt? plan,
+  }) => _arguments(
+    role,
+    port,
+    model,
+    gpu,
+    plan ?? aiLoadAttempts(role, options).first,
+  );
+  List<String> _arguments(
+    String role,
+    int port,
+    String model,
+    bool gpu,
+    AiLoadAttempt plan,
+  ) => [
+    '--model',
+    model,
+    '--alias',
+    role == 'embedding' ? 'local-embedding' : 'local-chat',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    '$port',
+    '--no-webui',
+    '--parallel',
+    '1',
+    '--threads',
+    '${options.effectiveThreads}',
+    '--ctx-size',
+    '${plan.context}',
+    '--batch-size',
+    role == 'embedding'
+        ? '${1024 * options.embeddingBatch}'
+        : plan.safe
+        ? '128'
+        : '256',
+    '--ubatch-size',
+    role == 'embedding'
+        ? '${1024 * options.embeddingBatch}'
+        : plan.safe
+        ? '64'
+        : '128',
+    '--n-gpu-layers',
+    gpu ? '${options.gpuLayers}' : '0',
+    '--no-warmup',
+    if (!gpu) ...['--device', 'none'],
+    if (plan.safe) '--no-repack',
+    if (role == 'embedding') ...['--embeddings', '--pooling', 'last'],
+  ];
+
+  Future<Map<String, dynamic>> _request(
+    _EngineSession session,
+    String route, {
+    Map<String, dynamic>? body,
+    Duration? timeout,
+    bool terminateOnTimeout = true,
+  }) async {
+    // Neither a model nor a UI setting can choose the network destination.
+    final uri = Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: session.port,
+      path: route,
+    );
+    try {
+      return await (() async {
+        final request = await session.client.openUrl(
+          body == null ? 'GET' : 'POST',
+          uri,
+        );
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${session.token}',
+        );
+        if (body != null) {
+          request.headers.contentType = ContentType.json;
+          request.write(jsonEncode(body));
+        }
+        final response = await request.close();
+        final buffer = BytesBuilder(copy: false);
+        await for (final chunk in response.timeout(
+          Duration(seconds: options.idleSeconds),
+        )) {
+          if (buffer.length + chunk.length > 8 * 1024 * 1024) {
+            throw const FormatException('استجابة المحرك تجاوزت الحد الآمن');
+          }
+          buffer.add(chunk);
+        }
+        final text = utf8.decode(buffer.takeBytes());
+        if (response.statusCode != 200) {
+          throw StateError(
+            'المحرك المحلي HTTP ${response.statusCode}: ${text.substring(0, min(500, text.length))}',
+          );
+        }
+        return jsonDecode(text) as Map<String, dynamic>;
+      })().timeout(timeout ?? Duration(seconds: options.prefillSeconds));
+    } on TimeoutException {
+      if (terminateOnTimeout) {
+        await session.close();
+        _sessions.removeWhere((_, v) => identical(v, session));
+      }
+      rethrow;
+    }
+  }
+
+  Future<_EngineSession> _session(String role) async {
+    if (_closed) throw AiCancelled();
+    final existing = _sessions[role];
+    if (existing != null && existing.exit == null) return existing;
+    if (existing != null) {
+      _sessions.remove(role);
+      await existing.close();
+    }
+    if (options.singleModel) {
+      for (final key in _sessions.keys.where((k) => k != role).toList()) {
+        await _sessions.remove(key)!.close();
+      }
+    }
+    final epoch = _epoch;
+    final model = role == 'embedding' ? embeddingPath : chatPath;
+    if (!await File(model).exists()) {
+      throw const AiEngineLoadFailure(
+        'ملف النموذج غير موجود؛ راجع اختيار مجلد ai وفك جميع ملحقات V9. لا تحتاج إعادة تنزيلها إذا كانت موجودة.',
+      );
+    }
+    final modes = acceleration == 'cpu' || options.gpuLayers == 0
+        ? ['cpu']
+        : acceleration == 'gpu'
+        ? ['vulkan']
+        : ['vulkan', 'cpu'];
+    var memoryFailed = false;
+    for (final mode in modes) {
+      final executable = p.join(
+        directory.path,
+        'engine',
+        mode,
+        Platform.isWindows ? 'llama-server.exe' : 'llama-server',
+      );
+      if (!await File(executable).exists()) {
+        _saveFailure('$mode: ملف المحرك مفقود');
+        continue;
+      }
+      final remembered = _workingPlans['$role:$mode'];
+      final candidates = aiLoadAttempts(role, options);
+      final plans = remembered == null
+          ? candidates
+          : [
+              remembered,
+              ...candidates.where(
+                (p) => p.safe && p.context < remembered.context,
+              ),
+            ];
+      var reliefRetried=false;
+      for (var attempt = 0; attempt < plans.length; attempt++) {
+        if (epoch != _epoch || _closed) throw AiCancelled();
+        final plan = plans[attempt];
+        final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final port = socket.port;
+        await socket.close();
+        final token = base64Url.encode(
+          List.generate(32, (_) => Random.secure().nextInt(256)),
+        );
+        _EngineSession? session;
+        try {
+          stage(
+            'تحميل $role عبر $mode؛ سياق فعلي ${plan.context}${plan.safe ? '؛ ذاكرة آمنة دون CPU_REPACK' : ''}. طول البحث مستقل عن حجم السياق.',
+          );
+          final process = await launchProcess(
+            executable,
+            arguments(role, port, model, mode == 'vulkan', plan: plan),
+            p.dirname(executable),
+            {'LLAMA_API_KEY': token, 'LLAMA_LOG_COLORS': '0'},
+          );
+          session = _EngineSession(process, port, token, plan.context);
+          _sessions[role] = session;
+          process.stdout
+              .transform(utf8.decoder)
+              .listen(session.capture, onError: (_) {});
+          process.stderr
+              .transform(utf8.decoder)
+              .listen(session.capture, onError: (_) {});
+          unawaited(process.exitCode.then((code) => session!.exit = code));
+          final startup = Stopwatch()..start();
+          while (startup.elapsed < Duration(seconds: options.prefillSeconds)) {
+            if (epoch != _epoch || _closed) throw AiCancelled();
+            if (session.exit != null) {
+              throw AiEngineLoadFailure(
+                'توقفت عملية المحرك قبل الجاهزية (رمز ${session.exit})',
+              );
+            }
+            try {
+              // HTTP 503 means the model is still loading, not a terminal error.
+              await _request(
+                session,
+                '/health',
+                timeout: const Duration(seconds: 2),
+                terminateOnTimeout: false,
+              );
+              if (epoch != _epoch || _closed) throw AiCancelled();
+              _workingPlans['$role:$mode'] = plan;
+              stage(
+                'جاهز: $role عبر $mode؛ سياق ${plan.context}؛ ${session.hardware.isEmpty ? 'تخصيص GPU غير مؤكد — راجع التشخيص' : session.hardware}',
+              );
+              return session;
+            } on AiCancelled {
+              rethrow;
+            } catch (_) {}
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+          }
+          throw TimeoutException(
+            'تجاوز تحميل النموذج مهلة البدء (${options.prefillSeconds} ثانية).',
+          );
+        } catch (e) {
+          if (session != null) await session.close();
+          _sessions.removeWhere((_, s) => identical(s, session));
+          if (e is AiCancelled || epoch != _epoch || _closed) {
+            throw AiCancelled();
+          }
+          final memory = aiMemoryFailure(session?.log ?? '');
+          memoryFailed |= memory;
+          final lines = (session?.log ?? '')
+              .split('\n')
+              .where(
+                (line) => RegExp(
+                  r'ggml_vulkan:|Vulkan|offloaded|CPU_REPACK|buffer size|n_ctx|failed to alloc|failed to load|DLL|error:|no devices|unsupported|kv cache|out of.*memory',
+                  caseSensitive: false,
+                ).hasMatch(line),
+              )
+              .map(
+                (s) => s
+                    .replaceAll(token, '[secret]')
+                    .replaceAll(model, '[model]'),
+              )
+              .take(16)
+              .join('\n');
+          _saveFailure(
+            '$role/$mode؛ سياق ${plan.context}؛ خروج ${session?.exit ?? '-'}؛ ${memory
+                ? 'نفاد ذاكرة'
+                : e is TimeoutException
+                ? 'مهلة تحميل'
+                : e.runtimeType}\n$lines',
+          );
+          if (!memory) break;
+          // Free the other model even if the user requested keeping both.
+          for (final key in _sessions.keys.toList()) {
+            await _sessions.remove(key)!.close();
+          }
+          onMemoryPressure?.call();
+          // One final retry after shedding the other role/cache, even if the
+          // first attempt was already at the safe context. Never loop forever.
+          if(attempt+1==plans.length&&!reliefRetried){reliefRetried=true;plans.add(AiLoadAttempt(min(plan.context,4096),true));}
+          if (attempt + 1 < plans.length) {
+            stage(
+              'تعذر تخصيص الذاكرة؛ أُغلقت النماذج الأخرى. إعادة محاولة آمنة بسياق ${plans[attempt + 1].context} دون إعادة فهرسة أو فقد البحث.',
+            );
+          }
+        }
+      }
+      if (mode == 'vulkan' && acceleration == 'auto') {
+        stage('لم يجهز Vulkan؛ الانتقال إلى CPU دون ادعاء استخدام كرت الشاشة.');
+      }
+    }
+    throw AiEngineLoadFailure(
+      memoryFailed
+          ? 'لم تكفِ RAM/VRAM لتحميل النموذج حتى بعد محاولة الذاكرة الآمنة. أغلق البرامج الثقيلة، فعّل «أمان الذاكرة» و«نموذج واحد»، واختر سريعًا. راجع ذاكرة Windows الافتراضية إذا كانت معطلة. البحث المكتمل محفوظ؛ انسخ تشخيص الأداء لمعرفة المحاولات.'
+          : 'لم يجهز المحرك المحلي. راجع ملفات ai وتعريف Vulkan/اختر CPU، أو ارفع مهلة البدء إذا كان القرص بطيئًا. سبب كل محاولة محفوظ في «نسخ تشخيص الأداء».',
+    );
+  }
+
+  void _saveFailure(String text) {
+    failedLoads.add(text);
+    if (failedLoads.length > 8) failedLoads.removeAt(0);
+  }
+
+  @override
+  Future<List<double>> embed(String text) async =>
+      (await embedMany([text])).single;
+  @override
+  Future<List<List<double>>> embedMany(List<String> texts) async {
+    if (texts.isEmpty) return [];
+    if (texts.length > options.embeddingBatch) {
+      throw ArgumentError('دفعة الفهرسة أكبر من الإعداد الحالي');
+    }
+    final epoch = _epoch;
+    final session = await _session('embedding');
+    final timer = Stopwatch()..start();
+    final result = await _request(
+      session,
+      '/v1/embeddings',
+      body: {
+        'input': texts,
+        'model': 'local-embedding',
+        'encoding_format': 'float',
+      },
+    );
+    if (epoch != _epoch || _closed) throw AiCancelled();
+    final rows = (result['data'] as List).cast<Map<String, dynamic>>().toList()
+      ..sort((a, b) => (a['index'] as int).compareTo(b['index'] as int));
+    if (rows.length != texts.length) {
+      throw const FormatException('عدد متجهات الدفعة غير صحيح');
+    }
+    final vectors = <List<double>>[];
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i]['index'] != i) {
+        throw const FormatException('ترتيب متجهات الدفعة غير صحيح');
+      }
+      final v = (rows[i]['embedding'] as List)
+          .map((n) => (n as num).toDouble())
+          .toList();
+      if (v.length != 1024 || v.any((n) => !n.isFinite)) {
+        throw const FormatException('أبعاد نموذج البحث لا تطابق متجهات V9');
+      }
+      vectors.add(v);
+    }
+    lastTiming =
+        'آخر دفعة: ${texts.length} جزء في ${timer.elapsedMilliseconds} ms';
+    return vectors;
+  }
+
+  @override
+  Future<String> complete(
+    List<Map<String, String>> messages, {
+    int maxTokens = 700,
+  }) => completeStreaming(messages, maxTokens: maxTokens);
+  @override
+  Future<String> completeStreaming(
+    List<Map<String, String>> messages, {
+    int maxTokens = 160,
+    void Function(String)? onText,
+  }) => _stream(
+    messages,
+    maxTokens: min(maxTokens, options.outputTokens),
+    onText: onText,
+  );
+  @override
+  Future<String> completeResearch(
+    List<Map<String, String>> messages, {
+    int maxTokens = 768,
+    void Function(String)? onText,
+  }) => _stream(messages, maxTokens: maxTokens.clamp(64, 1024), onText: onText);
+  Future<int> _outputBudget(
+    _EngineSession session,
+    List<Map<String, String>> messages,
+    int requested,
+  ) async {
+    final template = await _request(
+      session,
+      '/apply-template',
+      body: {'messages': messages, 'add_generation_prompt': true},
+    );
+    final prompt = template['prompt'];
+    if (prompt is! String) {
+      throw const AiEngineLoadFailure(
+        'لم يعد المحرك قالب محادثة صالحًا. انسخ التشخيص وتحقق من ملحقات V9.',
+      );
+    }
+    final tokenized = await _request(
+      session,
+      '/tokenize',
+      body: {'content': prompt, 'add_special': true, 'parse_special': true},
+    );
+    final tokens = tokenized['tokens'];
+    if (tokens is! List) {
+      throw const AiEngineLoadFailure(
+        'تعذر قياس رموز السياق من المحرك المحلي.',
+      );
+    }
+    final available = session.context - tokens.length - 32;
+    if (available < 64) {
+      throw AiEngineLoadFailure(
+        'الطلب أكبر من السياق الفعلي (${session.context} رمزًا، والمطالبة ${tokens.length}). لم يُحذف نصك. اختصر الطلب/المرفقات أو استخدم سياقًا أكبر فقط إن كانت الذاكرة تكفي. البحث الطويل يُكتب على دفعات.',
+      );
+    }
+    final budget = min(requested, available);
+    if (budget < requested) {
+      stage(
+        'حُجز سياق آمن: ${tokens.length} رمز إدخال و$budget رمز لهذه الدفعة بدل $requested؛ لم تُحذف الأدلة أو الفصول.',
+      );
+    }
+    return budget;
+  }
+
+  Future<String> _stream(
+    List<Map<String, String>> messages, {
+    required int maxTokens,
+    void Function(String)? onText,
+  }) async {
+    final epoch = _epoch;
+    final session = await _session('chat');
+    final timer = Stopwatch()..start();
+    HttpClientRequest? request;
+    try {
+      final budget = await _outputBudget(session, messages, maxTokens);
+      if (epoch != _epoch || _closed) throw AiCancelled();
+      request = await session.client.postUrl(
+        Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: session.port,
+          path: '/v1/chat/completions',
+        ),
+      );
+      request.followRedirects = false;
+      request.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${session.token}',
+      );
+      request.headers.contentType = ContentType.json;
+      request.write(
+        jsonEncode({
+          'model': 'local-chat',
+          'messages': messages,
+          'temperature': 0.25,
+          'top_p': 0.8,
+          'max_tokens': budget,
+          'stream': true,
+          'cache_prompt': true,
+        }),
+      );
+      final response = await request.close().timeout(
+        Duration(seconds: options.prefillSeconds),
+        onTimeout: () => throw TimeoutException(
+          'لم يبدأ المحرك الرد خلال ${options.prefillSeconds} ثانية. جرّب سريع وCPU أو قلّل طبقات GPU، ثم انسخ تشخيص الأداء؛ لم تُرسل البيانات إلى الإنترنت.',
+          Duration(seconds: options.prefillSeconds),
+        ),
+      );
+      if (response.statusCode != 200) {
+        request.abort();
+        throw StateError(
+          'المحرك المحلي HTTP ${response.statusCode} — قلّل السياق أو راجع التشخيص',
+        );
+      }
+      var first = true;
+      final content = await readAiSse(
+        response,
+        firstTokenTimeout: Duration(seconds: options.prefillSeconds),
+        idleTimeout: Duration(seconds: options.idleSeconds),
+        abort: () => request?.abort(),
+        onTimings: (timings) {
+          final speed = timings['predicted_per_second'];
+          if (speed is num) {
+            lastTiming =
+                '$lastTiming؛ توليد ${speed.toStringAsFixed(2)} رمز/ثانية';
+          }
+        },
+        onText: (text) {
+          if (epoch != _epoch || _closed) throw AiCancelled();
+          if (first) {
+            first = false;
+            lastTiming =
+                'أول نص بعد ${(timer.elapsedMilliseconds / 1000).toStringAsFixed(1)} ثانية';
+            stage(lastTiming);
+          }
+          onText?.call(text);
+        },
+      );
+      if (epoch != _epoch || _closed) throw AiCancelled();
+      if (content.trim().isEmpty) {
+        throw const FormatException('أعاد المحرك إجابة فارغة');
+      }
+      return content.trim();
+    } catch (e) {
+      request?.abort();
+      // A cancelled/failed stream must not keep generating in the background.
+      await session.close();
+      _sessions.removeWhere((_, s) => identical(s, session));
+      if (epoch != _epoch || _closed) throw AiCancelled();
+      rethrow;
+    }
+  }
+
+  @override
+  void cancel() {
+    _epoch++;
+    final sessions = _sessions.values.toList();
+    _sessions.clear();
+    for (final session in sessions) {
+      unawaited(session.close());
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    _closed = true;
+    _epoch++;
+    final sessions = _sessions.values.toList();
+    _sessions.clear();
+    await Future.wait(sessions.map((s) => s.close()));
+  }
+}
