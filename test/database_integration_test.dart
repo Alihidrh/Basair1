@@ -8,6 +8,30 @@ import 'package:albaynat_true_rebuild/reader_store.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Basair Windows identity resolves old libraries without copying or replacing data', () async {
+    final root=await Directory('.test-data').createTemp('basair_paths_');
+    try {
+      final legacy=Directory('${root.path}/albaynat_true_rebuild');
+      final packaged=Directory('${root.path}/com.example/albaynat_true_rebuild');
+      final branded=Directory('${root.path}/com.example/Basair');
+      Future<File> marker(Directory support,String value) async {
+        final folder=await Directory('${support.path}/AlbaynatFlutterRebuiltV6').create(recursive:true);
+        return File('${folder.path}/albaynat.sqlite').writeAsString(value);
+      }
+      Future<Directory> resolve()=>LibraryDatabase.resolveWindowsSupportDirectory(roaming:root,currentSupport:branded);
+      expect((await resolve()).path,legacy.path);
+      final brandFile=await marker(branded,'new branding data');
+      expect((await resolve()).path,branded.path);
+      final packagedFile=await marker(packaged,'packaged legacy data');
+      expect((await resolve()).path,packaged.path);
+      final oldFile=await marker(legacy,'original library, vectors, sessions and preferences');
+      expect((await resolve()).path,legacy.path);
+      expect(await oldFile.readAsString(),'original library, vectors, sessions and preferences');
+      expect(await packagedFile.readAsString(),'packaged legacy data');
+      expect(await brandFile.readAsString(),'new branding data');
+    } finally {await root.delete(recursive:true);}
+  });
+
   test('real seed migrates, edits persist, and imports preserve user content', () async {
     final root = await Directory('.test-data').create(recursive: true);
     final support = await root.createTemp('library_');

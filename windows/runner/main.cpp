@@ -27,7 +27,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"albaynat_true_rebuild", origin, size)) {
+  if (!window.Create(L"Basair - \u0628\u0635\u0627\u0626\u0631", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

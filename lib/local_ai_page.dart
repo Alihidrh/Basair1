@@ -14,10 +14,11 @@ import 'local_ai_store.dart';
 import 'original_theme.dart';
 
 class LocalAiPage extends StatefulWidget {
-  const LocalAiPage({super.key,required this.library,required this.onOpenSource,this.backend});
+  const LocalAiPage({super.key,required this.library,required this.onOpenSource,this.backend,this.onNavigate});
   final LibraryDatabase library;
   final Future<void> Function(AiSource) onOpenSource;
   final AiBackend? backend;
+  final ValueChanged<int>? onNavigate;
   @override State<LocalAiPage> createState()=>_LocalAiPageState();
 }
 class _LocalAiPageState extends State<LocalAiPage> {
@@ -26,6 +27,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
   late LocalAiService service;
   final question=TextEditingController(),attachment=TextEditingController();
   final scroll=ScrollController();
+  final chatFilter=TextEditingController();
+  final scaffoldKey=GlobalKey<ScaffoldState>();
   List<Map<String,Object?>> sessions=[],messages=[];
   int? session;
   int indexed=0,total=0,chunks=0;
@@ -39,7 +42,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
   void showPartial(String text){
     partialText=text;
     if(mounted&&DateTime.now().difference(lastPaint)>const Duration(milliseconds:80)){
-      lastPaint=DateTime.now();setState((){});
+      lastPaint=DateTime.now();final follow=!scroll.hasClients||scroll.position.extentAfter<220;setState((){});
+      if(follow)WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&scroll.hasClients)scroll.jumpTo(scroll.position.maxScrollExtent);});
     }
   }
   Future<void> copyDiagnostic() async {
@@ -166,67 +170,110 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await widget.library.db.insert('local_meta',{'key':'ai_performance','value':jsonEncode(options.toJson())},conflictAlgorithm:ConflictAlgorithm.replace);
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
-  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){service.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();scroll.dispose();super.dispose();}
+  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){service.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();super.dispose();}
 
-  Widget conversation() => messages.isEmpty?const Center(child:Padding(padding:EdgeInsets.all(24),child:Text(
-    'لإعداد بحث مطول ومراجعة المكتبة افتح زر الكتاب في الشريط العلوي.\nالدردشة هنا مختصرة؛ مختبر البحث يجمع الأدلة ويقارنها على مراحل.\nتُحفظ الجلسات داخل قاعدة التطبيق ويمكن حذفها.\nقد يخطئ النموذج؛ افتح المصدر قبل اعتماد الإجابة.',textAlign:TextAlign.center,style:TextStyle(color:originalGold,fontSize:22)))):
-    ListView.builder(controller:scroll,padding:const EdgeInsets.all(12),itemCount:messages.length,itemBuilder:(_,i){
-      final message=messages[i];final sources=LocalAiService.messageSources(message['sources']);
-      return Card(color:message['role']=='user'?originalCard:const Color(0xFFD2D9DD),child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Row(children:[Text(message['role']=='user'?'أنت':'المساعد المحلي — راجع الاستنتاج',style:const TextStyle(fontWeight:FontWeight.bold)),const Spacer(),
-          IconButton(tooltip:'نسخ الرسالة',onPressed:()=>Clipboard.setData(ClipboardData(text:message['content'].toString())),icon:const Icon(Icons.copy))]),
-        SelectableText(message['content'].toString(),style:const TextStyle(fontSize:21,height:1.5)),
-        if(sources.isNotEmpty)...[const Divider(),const Text('المقاطع المسترجعة — رقم المرجع لا يضمن صحة الاستنتاج',style:TextStyle(fontWeight:FontWeight.bold)),
-          for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title} — فقرة ${sources[n].sequence}'),
-            subtitle:Text('تشابه دلالي: ${sources[n].score.toStringAsFixed(3)} — ليس احتمال صحة'),children:[
-              Padding(padding:const EdgeInsets.all(8),child:SelectableText(sources[n].body)),
-              TextButton.icon(onPressed:busy?null:()=>widget.onOpenSource(sources[n]),icon:const Icon(Icons.menu_book),label:const Text('فتح الفقرة في المكتبة')),
-            ]),],
-      ])));
-    });
-  @override Widget build(BuildContext context)=>Theme(data:originalTheme(),child:Scaffold(backgroundColor:originalBlue,
-    appBar:AppBar(title:const Text('المساعد الذكي المحلي — دون إنترنت'),actions:[
-      IconButton(key:const Key('ai-research'),tooltip:'بحث مطول ومراجعة كل المكتبة',onPressed:busy||!ready?null:() async {
-        await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes)));
-        if(mounted){await refresh();}
-      },icon:const Icon(Icons.auto_stories)),
-      IconButton(tooltip:'نسخ تشخيص الأداء',onPressed:ready?copyDiagnostic:null,icon:const Icon(Icons.speed)),
-      IconButton(tooltip:'جلسة جديدة',onPressed:busy||!ready?null:()=>chooseSession(null),icon:const Icon(Icons.add_comment)),
-      IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.settings)),
-    ]),body:SafeArea(child:Column(children:[
-      Padding(padding:const EdgeInsets.all(8),child:Wrap(spacing:10,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
-        Text('الفهرس: $indexed / $total فقرة · $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:originalGold)),
-        FilledButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search),label:const Text('فهرسة/استكمال المكتبة')),
-        TextButton(onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},child:const Text('إعادة الفهرسة',style:TextStyle(color:originalGold))),
-        if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){service.cancel();updateStatus('جارٍ إيقاف العملية؛ يحتفظ الفهرس بما اكتمل…');},icon:const Icon(Icons.stop),label:const Text('إيقاف')),
+  Future<void> researchPage() async {
+    if(busy||!ready)return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes)));
+    if(mounted)await refresh();
+  }
+  Future<void> deleteConversation() async {
+    if(busy||session==null)return;
+    if(await confirm('حذف هذه المحادثة المحلية نهائيًا؟')){await store.deleteSession(session!);await chooseSession(null);await refresh();}
+  }
+  Widget sidebar({bool drawer=false}) {
+    final filtered=sessions.where((s)=>s['title'].toString().contains(chatFilter.text.trim())).toList();
+    return Material(key:const Key('ai-conversation-sidebar'),color:originalNavy,child:SizedBox(width:286,child:SafeArea(top:false,child:Column(children:[
+      Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const BasairBrand(compact:true),const SizedBox(height:22),
+        FilledButton.icon(key:const Key('ai-new-session'),onPressed:busy||!ready?null:(){chooseSession(null);if(drawer)Navigator.pop(context);},icon:const Icon(Icons.add),label:const Text('محادثة جديدة')),
+        const SizedBox(height:14),TextField(key:const Key('ai-session-filter'),controller:chatFilter,onChanged:(_)=>setState((){}),decoration:const InputDecoration(hintText:'ابحث في عناوين المحادثات',prefixIcon:Icon(Icons.search,size:20))),
       ])),
-      if(busy)LinearProgressIndicator(value:status.startsWith('فهرسة')&&total>0?indexed/total:null,color:originalGold),
-      ConstrainedBox(constraints:const BoxConstraints(maxHeight:80),child:SingleChildScrollView(child:Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:SelectableText(status,key:const Key('ai-status'),style:const TextStyle(color:originalGold))))),
-      if(mode!='free'&&indexed<total)const Text('الفهرس جزئي. الفهرسة الأولى قد تستغرق وقتًا طويلًا؛ يمكن إيقافها واستكمالها.',style:TextStyle(color:Colors.white)),
-      Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
-        Expanded(child:DropdownButton<int>(key:const Key('ai-sessions'),value:session,isExpanded:true,hint:const Text('الجلسات المحفوظة محليًا',style:TextStyle(color:originalGold)),
-          dropdownColor:originalCard,style:const TextStyle(color:originalGold),items:sessions.map((s)=>DropdownMenuItem<int>(value:s['id'] as int,child:Text(s['title'].toString(),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.black)))).toList(),
-          onChanged:busy?null:chooseSession)),
-        IconButton(tooltip:'حذف الجلسة',onPressed:busy||session==null?null:() async {if(await confirm('حذف هذه المحادثة المحلية نهائيًا؟')){await store.deleteSession(session!);await chooseSession(null);await refresh();}},icon:const Icon(Icons.delete_outline,color:originalGold)),
-      ])),
-      if(busy)Text('الزمن: ${operationTime.elapsed.inSeconds} ثانية — ${partialText.isEmpty?'تحضير/معالجة':'يُعرض البث الآن'}',style:const TextStyle(color:originalGold)),
-      if(partialText.isNotEmpty)ConstrainedBox(constraints:const BoxConstraints(maxHeight:160),child:SingleChildScrollView(child:Padding(
-        padding:const EdgeInsets.all(8),child:SelectableText(partialText,key:const Key('ai-live-text'),style:const TextStyle(color:Colors.white,fontSize:21))))),
-      Expanded(child:conversation()),
-      Material(color:originalCard,child:Padding(padding:const EdgeInsets.all(10),child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Row(children:[Expanded(child:DropdownButton<String>(key:const Key('ai-mode'),value:mode,isExpanded:true,items:const [
-          DropdownMenuItem(value:'chat',child:Text('محادثة مع المكتبة')),
-          DropdownMenuItem(value:'semantic',child:Text('بحث دلالي — عرض المقاطع')),
-          DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة')),
-          DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي')),
-          DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة')),
-        ],onChanged:busy?null:(v)=>setState(()=>mode=v!))),const SizedBox(width:8),
-          FilledButton.icon(key:const Key('ai-send'),onPressed:busy||!ready?null:send,icon:const Icon(Icons.send),label:const Text('إرسال'))]),
-        TextField(key:const Key('ai-question'),controller:question,enabled:!busy,maxLines:2,decoration:const InputDecoration(hintText:'السؤال أو مهمة التحليل — حتى 3000 حرف')),
-        ExpansionTile(title:const Text('نص/محادثة للتحليل — حتى 60000 حرف، تُحفظ ضمن الجلسة محليًا'),children:[
-          TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:4,decoration:const InputDecoration(hintText:'الصق المحادثة أو النص هنا')),
-        ]),
-      ]))),
+      const Padding(padding:EdgeInsets.symmetric(horizontal:22),child:Align(alignment:AlignmentDirectional.centerStart,child:Text('محادثاتك',style:TextStyle(color:basairMuted,fontSize:14)))),const SizedBox(height:8),
+      Expanded(child:filtered.isEmpty?const Padding(padding:EdgeInsets.all(24),child:Text('ستظهر محادثاتك هنا. تُحفظ على جهازك فقط.',style:TextStyle(color:basairMuted,height:1.6))):ListView.builder(itemCount:filtered.length,itemBuilder:(_,i){final saved=filtered[i],id=saved['id'] as int;
+        return Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:3),child:Material(color:session==id?const Color(0xFF21463F):Colors.transparent,borderRadius:BorderRadius.circular(12),child:ListTile(
+          key:ValueKey('ai-session-$id'),enabled:!busy,selected:session==id,leading:Icon(Icons.chat_bubble_outline,size:18,color:session==id?originalGold:basairMuted),
+          title:Text(saved['title'].toString(),maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:session==id?Colors.white:basairMuted,fontSize:15)),
+          onTap:(){chooseSession(id);if(drawer)Navigator.pop(context);})));
+      })),
+      const Divider(color:Color(0xFF29464A)),
+      ListTile(enabled:!busy&&ready,leading:const Icon(Icons.auto_stories_outlined,color:originalGold),title:const Text('مختبر البحوث المطولة',style:TextStyle(color:Colors.white,fontSize:16)),subtitle:const Text('من الأدلة إلى الفصول والمقارنة',style:TextStyle(color:basairMuted,fontSize:12)),onTap:(){if(drawer)Navigator.pop(context);researchPage();}),
+      ListTile(enabled:!busy&&ready,leading:const Icon(Icons.delete_outline,color:basairMuted),title:const Text('حذف المحادثة الحالية',style:TextStyle(color:basairMuted,fontSize:14)),onTap:session==null?null:deleteConversation),
+      const Padding(padding:EdgeInsets.all(18),child:Row(children:[Icon(Icons.lock_outline,size:15,color:originalGold),SizedBox(width:8),Expanded(child:Text('بصائر • يعمل الذكاء على جهازك',style:TextStyle(color:basairMuted,fontSize:12)))])),
+    ]))));
+  }
+  Widget messageCard(Map<String,Object?> message,{bool live=false}) {
+    final user=message['role']=='user';final sources=LocalAiService.messageSources(message['sources']);
+    return Align(alignment:user?AlignmentDirectional.centerStart:AlignmentDirectional.centerEnd,child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:860),child:Container(
+      margin:EdgeInsetsDirectional.fromSTEB(user?48:0,8,user?0:48,8),padding:const EdgeInsets.all(20),
+      decoration:BoxDecoration(color:user?const Color(0xFF225448):Colors.white,borderRadius:BorderRadius.circular(20),border:Border.all(color:user?const Color(0xFF377260):basairBorder)),
+      child:Material(color:Colors.transparent,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Row(children:[Icon(user?Icons.person_outline:Icons.auto_awesome,size:19,color:user?originalGold:basairAccent),const SizedBox(width:8),Expanded(child:Text(user?'أنت':live?'بصائر يكتب…':'بصائر',style:TextStyle(color:user?originalGold:basairAccent,fontSize:14,fontWeight:FontWeight.w700))),
+          if(!live)IconButton(tooltip:'نسخ الرسالة',visualDensity:VisualDensity.compact,onPressed:()=>Clipboard.setData(ClipboardData(text:message['content'].toString())),icon:Icon(Icons.copy_outlined,size:17,color:user?originalGold:basairAccent))]),
+        const SizedBox(height:8),SelectableText(message['content'].toString(),key:live?const Key('ai-live-text'):null,style:TextStyle(color:user?Colors.white:originalNavy,fontSize:20,height:1.7)),
+        if(sources.isNotEmpty)...[const SizedBox(height:14),const Divider(),Text('الأدلة والمراجع • ${sources.length} مقاطع',style:const TextStyle(color:basairAccent,fontSize:14,fontWeight:FontWeight.w700)),
+          const Text('رقم المرجع والتشابه لا يضمنان صحة الاستنتاج.',style:TextStyle(fontSize:12,color:Colors.black54)),
+          for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title}',style:const TextStyle(fontSize:15)),subtitle:Text('فقرة ${sources[n].sequence} • تشابه ${sources[n].score.toStringAsFixed(3)}',style:const TextStyle(fontSize:12)),children:[
+            Padding(padding:const EdgeInsets.all(10),child:SelectableText(sources[n].body)),
+            TextButton.icon(onPressed:busy?null:()=>widget.onOpenSource(sources[n]),icon:const Icon(Icons.menu_book_outlined),label:const Text('فتح الفقرة الأصلية')),
+          ]),
+        ],
+      ])))));
+  }
+  Widget conversation() {
+    if(messages.isEmpty&&partialText.isEmpty&&!busy){return Center(child:SingleChildScrollView(padding:const EdgeInsets.all(28),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:680),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Container(padding:const EdgeInsets.all(20),decoration:BoxDecoration(color:originalGold.withValues(alpha:.12),borderRadius:BorderRadius.circular(24)),child:const Icon(Icons.auto_awesome_rounded,color:originalGold,size:40)),
+      const SizedBox(height:24),const Text('فكرة أو سؤال… لنمنحه بصيرة.',textAlign:TextAlign.center,style:TextStyle(color:Colors.white,fontSize:28,fontWeight:FontWeight.w700)),
+      const SizedBox(height:12),const Text('اسأل مكتبتك، حلّل نصًا، أو ابدأ بحثًا متعدد الفصول. المساعد محلي، والأدلة متاحة للمراجعة.',textAlign:TextAlign.center,style:TextStyle(color:basairMuted,fontSize:16,height:1.7)),
+      const SizedBox(height:24),Wrap(spacing:10,runSpacing:10,alignment:WrapAlignment.center,children:[
+        ActionChip(avatar:const Icon(Icons.menu_book_outlined,size:18),label:const Text('ابحث في المكتبة'),onPressed:(){setState((){mode='chat';question.text='ابحث في المكتبة عن ';});}),
+        ActionChip(avatar:const Icon(Icons.compare_arrows,size:18),label:const Text('قارن واستنتج'),onPressed:(){setState((){mode='reasoning';question.text='قارن بين ';});}),
+        ActionChip(avatar:const Icon(Icons.auto_stories_outlined,size:18),label:const Text('أعدّ بحثًا مطولًا'),onPressed:ready?researchPage:null),
+      ]),
+    ]))));}
+    return ListView.builder(controller:scroll,padding:const EdgeInsets.symmetric(horizontal:20,vertical:14),itemCount:messages.length+(partialText.isNotEmpty?1:0),itemBuilder:(_,i)=>i<messages.length?messageCard(messages[i]):messageCard({'role':'assistant','content':partialText},live:true));
+  }
+  Widget composer()=>Container(margin:const EdgeInsets.fromLTRB(18,4,18,10),padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:originalCard,borderRadius:BorderRadius.circular(22),border:Border.all(color:basairBorder)),child:Material(color:Colors.transparent,child:Column(mainAxisSize:MainAxisSize.min,children:[
+    Row(children:[const Icon(Icons.tune,size:18,color:basairAccent),const SizedBox(width:8),Expanded(child:DropdownButtonHideUnderline(child:DropdownButton<String>(key:const Key('ai-mode'),value:mode,isExpanded:true,isDense:true,items:const [
+      DropdownMenuItem(value:'chat',child:Text('محادثة مع المكتبة')),DropdownMenuItem(value:'semantic',child:Text('بحث دلالي — عرض المقاطع')),
+      DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة')),DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي')),
+      DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة')),
+    ],onChanged:busy?null:(v)=>setState(()=>mode=v!)))),const SizedBox(width:8),
+      FilledButton(key:const Key('ai-send'),onPressed:busy||!ready?null:send,style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:16,vertical:12)),child:const Row(mainAxisSize:MainAxisSize.min,children:[Text('إرسال'),SizedBox(width:6),Icon(Icons.arrow_upward,size:19)])),
+    ]),const SizedBox(height:8),
+    TextField(key:const Key('ai-question'),controller:question,enabled:!busy,minLines:1,maxLines:3,style:const TextStyle(fontSize:18),decoration:const InputDecoration(hintText:'اكتب سؤالك أو مهمتك هنا… حتى 3000 حرف',border:InputBorder.none,enabledBorder:InputBorder.none,fillColor:Colors.white)),
+    ExpansionTile(visualDensity:VisualDensity.compact,tilePadding:const EdgeInsets.symmetric(horizontal:4),title:const Text('إرفاق نص أو محادثة للتحليل',style:TextStyle(fontSize:13)),subtitle:const Text('حتى 60000 حرف • يُحفظ ضمن الجلسة',style:TextStyle(fontSize:11)),children:[
+      TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص أو المحادثة هنا')),
+    ]),
+  ])));
+  Widget workspace()=>Column(children:[
+    Padding(padding:const EdgeInsets.fromLTRB(18,12,18,4),child:Wrap(spacing:10,runSpacing:6,crossAxisAlignment:WrapCrossAlignment.center,children:[
+      Text('الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
+      TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
+      IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
+      if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){service.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),
     ])),
-  ));
+    if(busy)const LinearProgressIndicator(color:originalGold,minHeight:2),
+    Padding(padding:const EdgeInsets.symmetric(horizontal:22),child:Align(alignment:AlignmentDirectional.centerStart,child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:52),child:SingleChildScrollView(child:SelectableText('$status${busy?' • ${operationTime.elapsed.inSeconds} ث':''}',key:const Key('ai-status'),style:const TextStyle(color:basairMuted,fontSize:12)))))),
+    if(mode!='free'&&indexed<total)const Padding(padding:EdgeInsets.only(top:4),child:Text('الفهرس جزئي؛ استكمل الفهرسة أو استخدم المراجعة الشاملة في مختبر البحوث.',style:TextStyle(color:originalGold,fontSize:12))),
+    Expanded(child:conversation()),composer(),
+    const Padding(padding:EdgeInsets.only(bottom:8),child:Text('قد يخطئ بصائر. راجع المصادر قبل اعتماد الإجابة.',style:TextStyle(color:basairMuted,fontSize:11))),
+  ]);
+  @override Widget build(BuildContext context)=>Theme(data:originalTheme(),child:LayoutBuilder(builder:(context,box){
+    final wide=box.maxWidth>=980;
+    return PopScope(canPop:!busy,child:Scaffold(key:scaffoldKey,backgroundColor:originalBlue,
+      drawer:wide?null:Drawer(width:300,child:sidebar(drawer:true)),
+      appBar:AppBar(automaticallyImplyLeading:false,titleSpacing:12,title:Row(children:[
+        if(!wide)IconButton(key:const Key('ai-toggle-sidebar'),tooltip:'المحادثات',onPressed:()=>scaffoldKey.currentState?.openDrawer(),icon:const Icon(Icons.menu)),
+        if(Navigator.of(context).canPop())IconButton(tooltip:'رجوع',onPressed:busy?null:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_forward)),
+        const Expanded(child:Text('مساعد بصائر',style:TextStyle(fontSize:22,fontWeight:FontWeight.w600))),
+      ]),actions:[
+        IconButton(key:const Key('ai-research'),tooltip:'بحث مطول ومراجعة كل المكتبة',onPressed:busy||!ready?null:researchPage,icon:const Icon(Icons.auto_stories_outlined)),
+        IconButton(tooltip:'نسخ تشخيص الأداء',onPressed:ready?copyDiagnostic:null,icon:const Icon(Icons.speed)),
+        IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
+      ]),
+      bottomNavigationBar:widget.onNavigate==null?null:BasairNavigation(index:2,onSelected:busy?null:(i){if(i!=2)widget.onNavigate!(i);}),
+      body:SafeArea(top:false,child:Row(children:[if(wide)sidebar(),Expanded(child:workspace())])),
+    ));
+  }));
 }

@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "albaynat_true_rebuild" "\0"
+            VALUE "FileDescription", "Basair - Offline Library and Research" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "albaynat_true_rebuild" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
             VALUE "OriginalFilename", "albaynat_true_rebuild.exe" "\0"
-            VALUE "ProductName", "albaynat_true_rebuild" "\0"
+            VALUE "ProductName", "Basair" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

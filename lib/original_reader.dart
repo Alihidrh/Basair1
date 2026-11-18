@@ -13,8 +13,8 @@ import 'reader_store.dart';
 import 'original_theme.dart';
 import 'original_data.dart';
 
-const _navy = Color(0xFF0B2B41);
-const _gold = Color(0xFFFFC400);
+const _navy = originalNavy;
+const _gold = originalGold;
 
 TextSpan highlightedArabic(String text,String query,{String mode='phrase',TextStyle? style}) {
   final ranges=arabicMatchRanges(text,query,mode:mode);
@@ -62,7 +62,7 @@ class _OriginalReaderState extends State<OriginalReader> {
   bool get night => widget.preferences['night'] == 'true';
   double get size => (double.tryParse(widget.preferences['fontSize'] ?? '') ?? 24).clamp(16,40);
   String get font => widget.preferences['font'] ?? 'Adobe Arabic';
-  Color get paper => night ? const Color(0xFF2B3A46) : const Color(0xFFBAC5CB);
+  Color get paper => night ? const Color(0xFF172E30) : const Color(0xFFF8FAF6);
   String body(TextPart part) => cleanOriginalText(part.body);
   String get chosenText => parts.where((p) => selected.isEmpty || selected.contains(p.id)).map(body).join('\n\n');
   @override void initState() {
@@ -189,8 +189,8 @@ class _OriginalReaderState extends State<OriginalReader> {
       Expanded(child:Scrollbar(controller:scroll,thumbVisibility:true,child:SingleChildScrollView(controller:scroll,child:Column(children:[
         for(final part in parts) GestureDetector(key:anchors[part.id],onLongPress:()=>setState(() { if(!selected.add(part.id))selected.remove(part.id); }),
           onTap:selected.isEmpty?null:()=>setState(() { if(!selected.add(part.id))selected.remove(part.id); }),
-          child:Container(width:double.infinity,margin:const EdgeInsets.symmetric(horizontal:8,vertical:2),padding:const EdgeInsets.all(14),
-            decoration:BoxDecoration(color:paper,border:Border.all(color:selected.contains(part.id)?_gold:
+          child:Container(width:double.infinity,margin:const EdgeInsets.symmetric(horizontal:18,vertical:6),padding:const EdgeInsets.all(14),
+            decoration:BoxDecoration(color:paper,borderRadius:BorderRadius.circular(16),border:Border.all(color:selected.contains(part.id)?_gold:
               matchesArabicSearch(body(part),find.text,mode:widget.searchMode)?Colors.orange:Colors.transparent,width:2)),
             child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
               Align(alignment:AlignmentDirectional.centerEnd,child:Checkbox(value:selected.contains(part.id),activeColor:_gold,
@@ -233,7 +233,7 @@ class _ClippingState extends State<_Clipping> {
   Future<void> save() async {
     setState(()=>saving=true);
     try {
-      final target=await getSaveLocation(suggestedName:'Albaynat_clipping.png',acceptedTypeGroups:[const XTypeGroup(label:'PNG',extensions:['png'])]);
+      final target=await getSaveLocation(suggestedName:'Basair_clipping.png',acceptedTypeGroups:[const XTypeGroup(label:'PNG',extensions:['png'])]);
       if(target==null || !mounted) return;
       await WidgetsBinding.instance.endOfFrame;
       final render=boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -264,12 +264,12 @@ class _ClippingState extends State<_Clipping> {
         SizedBox(width:230,child:Row(children:[Text('حجم ${fontSize.round()}'),Expanded(child:Slider(key:const Key('clipping-size'),value:fontSize,min:16,max:40,divisions:24,onChanged:saving?null:(v)=>setState(()=>fontSize=v)))])),
       ]))),
       Expanded(child:SingleChildScrollView(child:RepaintBoundary(key:boundary,child:Container(width:600,padding:const EdgeInsets.all(32),
-        decoration:BoxDecoration(color:const Color(0xFFBAC5CB),image:template==0?null:DecorationImage(image:AssetImage('assets/imagesTeak/$template.jpg'),fit:BoxFit.fill)),
+        decoration:BoxDecoration(color:const Color(0xFFF8FAF6),image:template==0?null:DecorationImage(image:AssetImage('assets/imagesTeak/$template.jpg'),fit:BoxFit.fill)),
         child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           if(showTitle)...[Text(widget.title,textAlign:TextAlign.center,style:TextStyle(fontFamily:font,fontSize:24,fontWeight:FontWeight.bold,color:_navy)),const Divider()],
           Text(text.text.length>5000?String.fromCharCodes(text.text.runes.take(5000)):text.text,key:const Key('clipping-preview-text'),textAlign:alignment,textDirection:direction,
             style:TextStyle(fontFamily:font,fontSize:fontSize,height:1.6,color:ink,fontWeight:bold?FontWeight.bold:FontWeight.normal)),
-          const SizedBox(height:16),const Text('البيّنات',textAlign:TextAlign.center,style:TextStyle(color:_navy,fontSize:22)),
+          const SizedBox(height:16),const Text('بصائر',textAlign:TextAlign.center,style:TextStyle(color:_navy,fontSize:22)),
         ]))))),
       if(text.text.length>5000)const Text('القصاصة تقتصر على أول 5000 حرف؛ اختصر النص أو حدّد فقرات أقل.'),
     ])),actions:[TextButton(onPressed:saving?null:()=>Navigator.pop(context),child:const Text('إغلاق')),

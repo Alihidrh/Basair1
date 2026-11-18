@@ -38,10 +38,10 @@ class _LegacyHomeState extends State<LegacyHome> {
   bool busy=true;
   int generation=0;
   bool get night=>prefs['night']=='true';
-  String get font=>prefs['font']??'Adobe Arabic';
+  String get font=>prefs['font']??'Greta Arabic';
   double get fontSize=>double.tryParse(prefs['fontSize']??'24')??24;
   Color get canvas=>night?const Color(0xFF101C26):originalBlue;
-  Color get paper=>night?const Color(0xFF2B3A46):originalCard;
+  Color get paper=>night?const Color(0xFF17353A):originalCard;
   Color get writing=>night?Colors.white:Colors.black;
   List<String> localized(String name)=>(labels[name]?.toString()??'').split(',').map((s)=>s.trim()).where((s)=>s.isNotEmpty).toList();
   @override void initState(){super.initState();initialize();}
@@ -67,8 +67,9 @@ class _LegacyHomeState extends State<LegacyHome> {
     }catch(e){if(mounted&&request==generation){setState(()=>busy=false);notice('$e');}}
   }
   Future<void> openAi() async {
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiPage(library:widget.store,
-      onOpenSource:(source)=>openDocument(source.documentId,sequence:source.sequence))));
+    final next=await Navigator.of(context).push<int>(MaterialPageRoute<int>(builder:(ctx)=>LocalAiPage(library:widget.store,
+      onNavigate:(index)=>Navigator.of(ctx).pop(index),onOpenSource:(source)=>openDocument(source.documentId,sequence:source.sequence))));
+    if(mounted&&next!=null&&next!=2)await navigate(BasairNavigation.pages[next]);
   }
   Future<void> openDocument(String id,{String sequence=''}) async {
     final doc=await widget.store.documentById(id);
@@ -104,33 +105,44 @@ class _LegacyHomeState extends State<LegacyHome> {
     collection.dispose();note.dispose();
   }
   Widget header(){
-    final title=switch(page){'home'=>'','content'=>'المحتوى','concepts'=>'مفاهيم قرآنية','bookmarks'=>'المحفوظات','history'=>'آخر قراءة','month'=>'هذا الشهر','search'=>'نتائج البحث',_=>''};
-    return Container(height:170,decoration:const BoxDecoration(color:originalNavy,
-      image:DecorationImage(image:AssetImage('assets/images/maintop.png'),fit:BoxFit.contain,alignment:Alignment.topCenter)),
-      child:Column(children:[
-        SizedBox(height:74,child:Row(children:[IconButton(tooltip:page=='home'?'الإعدادات':'الرئيسية',icon:Icon(page=='home'?Icons.menu:Icons.arrow_forward,color:originalGold),onPressed:()=>navigate(page=='home'?'settings':'home')),
-          const Spacer(),Padding(padding:const EdgeInsets.only(top:54),child:Text(title,style:const TextStyle(color:originalCard,fontSize:14))),
-          const Spacer(),IconButton(tooltip:'البث المباشر',icon:const Icon(Icons.live_tv,color:originalGold),onPressed:()=>navigate('live'))])),
-        Padding(padding:const EdgeInsets.symmetric(horizontal:20),child:SizedBox(height:42,child:TextField(
-          key:const Key('original-search'),controller:search,onSubmitted:(_)=>runSearch(),style:const TextStyle(fontSize:17,color:Colors.black),
-          decoration:InputDecoration(filled:true,fillColor:Colors.white,hintText:'البحث في العناوين والمحتوى.',
-            contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:8),border:OutlineInputBorder(borderRadius:BorderRadius.circular(10),borderSide:BorderSide.none),
-            suffixIcon:IconButton(tooltip:'بحث',onPressed:runSearch,icon:const Icon(Icons.search,color:Colors.grey))))))
-      ]));
+    final title=switch(page){'content'=>'المكتبة','concepts'=>'المفاهيم القرآنية','bookmarks'=>'محفوظاتي','history'=>'سجل القراءة','month'=>'مواد هذا الشهر','search'=>'نتائج البحث',_=>'مساحتك للمعرفة'};
+    return Container(color:originalNavy,padding:const EdgeInsets.fromLTRB(24,16,24,18),child:Column(children:[
+      Row(children:[const BasairBrand(compact:true),const SizedBox(width:20),Expanded(child:Text(title,style:const TextStyle(color:basairMuted,fontSize:15))),
+        IconButton(tooltip:page=='home'?'الإعدادات':'الرئيسية',onPressed:()=>navigate(page=='home'?'settings':'home'),icon:Icon(page=='home'?Icons.tune:Icons.home_outlined,color:originalGold)),
+        IconButton(tooltip:'البث المباشر',onPressed:()=>navigate('live'),icon:const Icon(Icons.live_tv_outlined,color:basairMuted))]),
+      const SizedBox(height:16),TextField(key:const Key('original-search'),controller:search,onSubmitted:(_)=>runSearch(),style:const TextStyle(fontSize:17,color:originalNavy),
+        decoration:InputDecoration(hintText:'ابحث في مكتبتك… عنوان، عبارة، أو موضوع',prefixIcon:const Icon(Icons.search,color:basairAccent),
+          suffixIcon:IconButton(tooltip:'بحث',onPressed:runSearch,icon:const Icon(Icons.arrow_back_rounded,color:basairAccent)))),
+    ]));
   }
   Widget home(){
-    Widget button(String title,IconData icon,String dest)=>Expanded(child:Padding(padding:const EdgeInsets.all(5),child:Material(
-      color:Colors.white.withValues(alpha:.12),borderRadius:BorderRadius.circular(12),child:InkWell(borderRadius:BorderRadius.circular(12),
-      onTap:()=>navigate(dest),child:SizedBox(height:72,child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,color:originalGold),
-        const SizedBox(width:9),Text(title,style:const TextStyle(color:originalGold,fontSize:30,fontWeight:FontWeight.bold))]))))));
-    return ListView(padding:const EdgeInsets.all(10),children:[
-      const SizedBox(height:80),Row(children:[button('المُحْتَوَى',Icons.list,'content'),button('المَحْفُوظَات',Icons.bookmark_border,'bookmarks')]),
-      Row(children:[button('آخر قِرَاءَة',Icons.history,'history'),button('هَذا الشّهْر',Icons.event_repeat,'month')]),
-      const SizedBox(height:20),Row(children:[button('الذكاء الاصطناعي المحلي',Icons.psychology,'ai')]),
-      const SizedBox(height:12),Row(children:[button('مَفَاهِيْم قُرْآنِيّة',Icons.chrome_reader_mode,'concepts')]),
-      const SizedBox(height:20),Center(child:Text('${documents.length} مادة · ${documents.fold<int>(0,(n,d)=>n+d.segmentCount)} مقطع',
-        style:TextStyle(color:originalCard.withValues(alpha:.7),fontSize:14))),
-    ]);
+    Widget shortcut(String title,String subtitle,IconData icon,String dest)=>Material(color:const Color(0xFF1B3E42),borderRadius:BorderRadius.circular(18),child:InkWell(
+      borderRadius:BorderRadius.circular(18),onTap:()=>navigate(dest),child:Padding(padding:const EdgeInsets.all(20),child:Row(children:[
+        Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:originalGold.withValues(alpha:.12),borderRadius:BorderRadius.circular(14)),child:Icon(icon,color:originalGold,size:26)),
+        const SizedBox(width:16),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[Text(title,style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.w600)),const SizedBox(height:6),Text(subtitle,style:const TextStyle(color:basairMuted,fontSize:14))])),
+        const Icon(Icons.chevron_left,color:basairMuted),
+      ]))));
+    return LayoutBuilder(builder:(context,box)=>ListView(padding:EdgeInsets.symmetric(horizontal:box.maxWidth>1000?48:20,vertical:24),children:[
+      Container(padding:const EdgeInsets.all(26),decoration:BoxDecoration(gradient:const LinearGradient(colors:[Color(0xFF174A43),Color(0xFF163A42)]),borderRadius:BorderRadius.circular(24),border:Border.all(color:originalGold.withValues(alpha:.2))),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('اقرأ بعمق. اسأل بوضوح.',style:TextStyle(fontSize:30,fontWeight:FontWeight.w700,color:Colors.white)),const SizedBox(height:8),
+        const Text('من النص إلى الفكرة، ومن السؤال إلى بحث موثّق. مكتبتك ومساعدك المحلي في مساحة واحدة.',style:TextStyle(color:Color(0xFFC5DDD5),fontSize:17,height:1.6)),
+        const SizedBox(height:18),Wrap(spacing:12,runSpacing:8,children:[FilledButton.icon(onPressed:()=>navigate('content'),icon:const Icon(Icons.menu_book_outlined),label:const Text('استكشف المكتبة')),TextButton.icon(onPressed:openAi,icon:const Icon(Icons.auto_awesome,color:originalGold),label:const Text('ابدأ محادثة',style:TextStyle(color:originalGold)))]),
+      ])),
+      const SizedBox(height:18),Wrap(spacing:10,runSpacing:10,children:[
+        Chip(avatar:const Icon(Icons.library_books_outlined,size:18),label:Text('${documents.length} مادة')),
+        Chip(avatar:const Icon(Icons.notes_rounded,size:18),label:Text('${documents.fold<int>(0,(n,d)=>n+d.segmentCount)} مقطع')),
+        const Chip(avatar:Icon(Icons.shield_outlined,size:18),label:Text('ذكاء محلي • خصوصية المحتوى')),
+      ]),const SizedBox(height:20),
+      const Text('تابع رحلتك المعرفية',style:TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w600)),const SizedBox(height:14),
+      if(box.maxWidth>760)...[
+        Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Expanded(child:shortcut('المُحْتَوَى','تصفّح المواد وصنّفها وابحث في نصوصها',Icons.menu_book_outlined,'content')),const SizedBox(width:14),Expanded(child:shortcut('آخر قِرَاءَة','عُد إلى موضعك وأكمل ما بدأت',Icons.history_rounded,'history'))]),
+        const SizedBox(height:14),Row(children:[Expanded(child:shortcut('المَحْفُوظَات','اقتباساتك ومراجعك في مكان واحد',Icons.bookmarks_outlined,'bookmarks')),const SizedBox(width:14),Expanded(child:shortcut('مَفَاهِيْم قُرْآنِيّة','روابط المعاني والموضوعات',Icons.hub_outlined,'concepts'))]),
+      ]else ...[
+        shortcut('المُحْتَوَى','تصفّح المواد وصنّفها',Icons.menu_book_outlined,'content'),const SizedBox(height:12),shortcut('آخر قِرَاءَة','أكمل من موضعك السابق',Icons.history,'history'),const SizedBox(height:12),shortcut('مَفَاهِيْم قُرْآنِيّة','روابط المعاني والموضوعات',Icons.hub_outlined,'concepts'),
+      ],
+      const SizedBox(height:14),shortcut('الذكاء الاصطناعي المحلي','محادثات، تحليل نصوص، وبحوث متعددة الفصول',Icons.auto_awesome_outlined,'ai'),
+      const SizedBox(height:14),Wrap(spacing:12,children:[TextButton.icon(onPressed:()=>navigate('month'),icon:const Icon(Icons.calendar_month,color:originalGold),label:const Text('هَذا الشّهْر',style:TextStyle(color:originalGold))),TextButton.icon(onPressed:()=>openWorkbench(),icon:const Icon(Icons.edit_note,color:originalGold),label:const Text('إدارة المكتبة',style:TextStyle(color:originalGold)))]),
+    ]));
   }
   List<LibraryItem> get visibleDocuments=>documents.where((d){
     if(d.language!=language)return false;
@@ -143,7 +155,7 @@ class _LegacyHomeState extends State<LegacyHome> {
     }
     return true;
   }).toList();
-  Widget divider()=>Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Image.asset('assets/images/divider.png',width:420,height:12,fit:BoxFit.contain));
+  Widget divider()=>const SizedBox(height:10);
   Widget recordTile(String title,String subtitle,VoidCallback onTap,{String code='',Widget? action})=>Container(
     margin:const EdgeInsets.symmetric(horizontal:15),
     child:Material(color:paper,borderRadius:BorderRadius.circular(10),child:ListTile(dense:true,contentPadding:const EdgeInsets.symmetric(horizontal:12),onTap:onTap,
@@ -168,7 +180,7 @@ class _LegacyHomeState extends State<LegacyHome> {
       if(page=='month')const Padding(padding:EdgeInsets.all(4),child:Text('مواد توافق الشهر الميلادي الحالي في تاريخها المسجل',style:TextStyle(color:originalGold))),
       Expanded(child:list.isEmpty?const Center(child:Text('لا توجد مواد مطابقة',style:TextStyle(color:originalCard))):ListView.separated(
         itemCount:list.length,separatorBuilder:(_,_)=>divider(),itemBuilder:(_,i){final d=list[i];return recordTile(d.title,[d.subtitle,d.date].where((v)=>v.isNotEmpty).toSet().join('\n'),()=>openDocument(d.id),code:d.code,
-          action:PopupMenuButton<String>(icon:const Icon(Icons.more_vert,color:Color(0xFF155FAD)),onSelected:(v) async {
+          action:PopupMenuButton<String>(icon:const Icon(Icons.more_vert,color:basairAccent),onSelected:(v) async {
             if(v=='edit')await openWorkbench(documentId:d.id);
             if(v=='save')await saveBookmark(d.id);
             if(v=='copy'){await Clipboard.setData(ClipboardData(text:await fullText(d)));notice('تم نسخ الكلمة كاملة');}
@@ -220,9 +232,9 @@ class _LegacyHomeState extends State<LegacyHome> {
   }
   Widget settings(){
     Widget row(String title,IconData icon,VoidCallback tap,{Widget? trailing})=>Padding(padding:const EdgeInsets.fromLTRB(4,4,4,0),
-      child:Material(color:paper,child:ListTile(dense:true,title:Text(title,style:TextStyle(color:writing,fontSize:21)),trailing:trailing??Icon(icon,color:const Color(0xFF155FAD)),onTap:tap)));
+      child:Material(color:paper,child:ListTile(dense:true,title:Text(title,style:TextStyle(color:writing,fontSize:21)),trailing:trailing??Icon(icon,color:basairAccent),onTap:tap)));
     return ListView(children:[
-      row('شارك التطبيق',Icons.share,()async{await Clipboard.setData(const ClipboardData(text:'البيّنات — https://edu.albayynat.net.ye'));notice('تم نسخ رابط التطبيق للمشاركة');}),
+      row('شارك التطبيق',Icons.share,()async{await Clipboard.setData(const ClipboardData(text:'بصائر — مكتبتك ومساعدك البحثي المحلي'));notice('تم نسخ رابط التطبيق للمشاركة');}),
       row('الوضع الليلي',Icons.brightness_4,()=>setting('night',(!night).toString()),trailing:Switch(value:night,onChanged:(v)=>setting('night',v.toString()),activeThumbColor:originalGold)),
       row('عرض التعليمات',Icons.help_outline,()=>setting('help',(prefs['help']=='false').toString()),trailing:Switch(value:prefs['help']!='false',onChanged:(v)=>setting('help',v.toString()),activeThumbColor:originalGold)),
       row('اختر نوع الخط',Icons.content_paste,()async{
@@ -242,7 +254,7 @@ class _LegacyHomeState extends State<LegacyHome> {
       const SizedBox(height:12),row('المكتبة والمحرر — الميزات الإضافية',Icons.edit_note,()=>openWorkbench()),
       row('تهيئات التصنيفات',Icons.category,()=>openWorkbench(toolPage:1)),
       row('استيراد وتصدير · النسخ الاحتياطي',Icons.import_export,()=>openWorkbench(toolPage:2)),
-      const Padding(padding:EdgeInsets.all(12),child:Text('البيّنات · النسخة المستردة V9.2.1\nالموارد الأصلية محفوظة، وميزات التحرير الإضافية متاحة من المكتبة والمحرر.',textAlign:TextAlign.center,style:TextStyle(color:originalCard))),
+      const Padding(padding:EdgeInsets.all(12),child:Text('بصائر · الإصدار 10\nمكتبة معرفية وبحوث محلية. بياناتك وإصلاحات الذاكرة محفوظة.',textAlign:TextAlign.center,style:TextStyle(color:originalCard))),
     ]);
   }
   Future<void> openWorkbench({int toolPage=0,String? documentId}) async {
@@ -328,7 +340,7 @@ class _LegacyHomeState extends State<LegacyHome> {
   Widget publications()=>simplePage('إصدارات متوفرة في المكتبات',ListView(children:[for(var i=1;i<=17;i++)Center(child:Padding(
     padding:const EdgeInsets.all(16),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:480),child:Image.asset('assets/imagesIssu/$i.png',fit:BoxFit.contain))))]));
   Widget about()=>simplePage('حول التطبيق',FutureBuilder<String>(future:rootBundle.loadString('assets/legacy/about.txt'),builder:(_,snapshot)=>SingleChildScrollView(
-    padding:const EdgeInsets.all(16),child:SelectableText(snapshot.data??'...',style:TextStyle(fontFamily:font,fontSize:fontSize,color:originalCard,height:1.6)))));
+    padding:const EdgeInsets.all(24),child:SelectableText('بصائر — مساحة للقراءة والبحث والتحليل المحلي.\n\nالبيانات والمحتوى الأصلي محفوظان بأسماء مصادرهما. فيما يلي نبذة المصدر التاريخية:\n\n${snapshot.data??'...'}',style:TextStyle(fontFamily:font,fontSize:fontSize,color:originalCard,height:1.6)))));
   Widget live()=>simplePage('البث المباشر',Center(child:Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
     const Icon(Icons.live_tv,color:originalGold,size:60),const SizedBox(height:20),
     const Text('البث المباشر يحتاج إلى اتصال وخدمة متاحة من الموقع الأصلي. لم يتم تأكيد توفر الخادم حالياً.',textAlign:TextAlign.center,style:TextStyle(color:originalCard,fontSize:24)),
@@ -342,6 +354,7 @@ class _LegacyHomeState extends State<LegacyHome> {
     return Theme(data:theme,child:PopScope(canPop:page=='home',onPopInvokedWithResult:(didPop,_) {if(!didPop)navigate('home');},child:Scaffold(
       appBar:page=='settings'?AppBar(backgroundColor:originalNavy,foregroundColor:originalGold,title:const Text('الإعدادات'),
         leading:IconButton(tooltip:'الرئيسية',onPressed:()=>navigate('home'),icon:const Icon(Icons.arrow_forward))):null,
+      bottomNavigationBar:BasairNavigation(index:page=='home'?0:page=='bookmarks'?3:['settings','updates','publications','about','live'].contains(page)?4:1,onSelected:(i)=>navigate(BasairNavigation.pages[i])),
       body:Column(children:[if(ordinary)header(),if(busy)const LinearProgressIndicator(color:originalGold,minHeight:2),Expanded(child:body)]),
     )));
   }

@@ -15,10 +15,40 @@ class LibraryDatabase {
   String get databasePath=>p.join(folder.path,databaseFile);
   String get downloadsPath=>p.join(folder.path,'staged_updates');
 
+  // Windows path_provider derives its folder from executable version metadata.
+  // Visible rebranding must never redirect an existing SQLite library. Prefer
+  // published legacy locations, open in place, and never copy/merge live files.
+  static Future<Directory> resolveWindowsSupportDirectory({
+    required Directory roaming,
+    required Directory currentSupport,
+  }) async {
+    final legacy = Directory(p.join(roaming.path, 'albaynat_true_rebuild'));
+    final candidates = [
+      legacy,
+      Directory(p.join(roaming.path, 'com.example', 'albaynat_true_rebuild')),
+      currentSupport,
+      Directory(p.join(roaming.path, 'com.example', 'Basair')),
+    ];
+    for (final candidate in candidates) {
+      if (await File(p.join(candidate.path, 'AlbaynatFlutterRebuiltV6', databaseFile)).exists()) {
+        return candidate;
+      }
+    }
+    // A fixed location for new installations, independent of future branding.
+    return legacy;
+  }
+
   static Future<LibraryDatabase> open({Directory? supportDirectory}) async {
     sqfliteFfiInit();
     databaseFactory=databaseFactoryFfi;
-    final support=supportDirectory ?? await getApplicationSupportDirectory();
+    var support=supportDirectory ?? await getApplicationSupportDirectory();
+    if (supportDirectory == null && Platform.isWindows) {
+      final roaming = Platform.environment['APPDATA'];
+      if (roaming != null && roaming.isNotEmpty) {
+        support = await resolveWindowsSupportDirectory(
+          roaming: Directory(roaming), currentSupport: support);
+      }
+    }
     final folder=Directory(p.join(support.absolute.path,'AlbaynatFlutterRebuiltV6'));
     await folder.create(recursive:true);
     final target=File(p.join(folder.path,databaseFile));

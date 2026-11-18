@@ -256,17 +256,54 @@ void main() {
     expect(jsonDecode(saved!.single['value'] as String)['profile'],'balanced');
     await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();expect(fake.stopped,isTrue);
   });
+  testWidgets('Basair sessions survive reopen, filter, select and delete with responsive drawer',(tester) async {
+    tester.view.physicalSize=const Size(1280,800);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    final id=await tester.runAsync(() async {
+      final id=await store.createSession('جلسة محفوظة بصائر');
+      await store.addMessage(id,'assistant','رسالة محفوظة لا تختفي بالتحديث');return id;
+    });
+    int? selected;
+    Widget page()=>MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:FakeAi(),onNavigate:(i)=>selected=i,onOpenSource:(_) async {})));
+    Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pumpAndSettle();}
+    await tester.pumpWidget(page());await tick();
+    expect(find.byKey(const Key('ai-conversation-sidebar')),findsOneWidget);
+    expect(find.byKey(const Key('ai-toggle-sidebar')),findsNothing);
+    await tester.enterText(find.byKey(const Key('ai-session-filter')),'غير موجود');await tester.pump();
+    expect(find.byKey(ValueKey('ai-session-$id')),findsNothing);
+    await tester.enterText(find.byKey(const Key('ai-session-filter')),'جلسة محفوظة');await tester.pump();
+    await tester.tap(find.byKey(ValueKey('ai-session-$id')));await tick();
+    expect(find.text('رسالة محفوظة لا تختفي بالتحديث'),findsOneWidget);
+    await tester.tap(find.byKey(const Key('ai-new-session')));await tester.pumpAndSettle();
+    expect(find.text('رسالة محفوظة لا تختفي بالتحديث'),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+    tester.view.physicalSize=const Size(800,700);
+    await tester.pumpWidget(page());await tick();
+    expect(find.byKey(const Key('ai-toggle-sidebar')),findsOneWidget);
+    await tester.tap(find.byKey(const Key('ai-toggle-sidebar')));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('ai-session-$id')));await tick();
+    expect(find.text('رسالة محفوظة لا تختفي بالتحديث'),findsOneWidget);
+    await tester.tap(find.byKey(const Key('ai-toggle-sidebar')));await tester.pumpAndSettle();
+    await tester.tap(find.text('حذف المحادثة الحالية'));await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton,'تأكيد'));await tick();
+    final saved=await tester.runAsync(()=>store.sessions());expect(saved!.any((s)=>s['id']==id),isFalse);
+    Navigator.of(tester.element(find.byKey(const Key('ai-session-filter')))).pop();await tester.pumpAndSettle();
+    tester.widget<NavigationBar>(find.byKey(const Key('basair-bottom-navigation'))).onDestinationSelected!(1);
+    expect(selected,1);expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+  });
   testWidgets('live text appears while completion is still running',(tester) async {
     tester.view.physicalSize=const Size(1024,900);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
     final fake=StreamingFakeAi();
-    await tester.pumpWidget(MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:fake,onOpenSource:(_) async {}))));
+    await tester.pumpWidget(MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:fake,onNavigate:(_){},onOpenSource:(_) async {}))));
     Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<25;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pump();}
     await tick();
     tester.widget<DropdownButton<String>>(find.byKey(const Key('ai-mode'))).onChanged!('free');await tester.pump();
     await tester.enterText(find.byKey(const Key('ai-question')),'مرحبا');await tester.tap(find.byKey(const Key('ai-send')));await tick();
     expect(fake.finish.isCompleted,isFalse);expect(find.byKey(const Key('ai-live-text')),findsOneWidget);
     expect(find.byKey(const Key('ai-cancel')),findsOneWidget);
+    expect(tester.widget<NavigationBar>(find.byKey(const Key('basair-bottom-navigation'))).onDestinationSelected,isNull);
     fake.finish.complete('إجابة نهائية');await tick();await tester.pumpAndSettle();
     expect(find.byKey(const Key('ai-live-text')),findsNothing);expect(find.textContaining('إجابة نهائية'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();expect(tester.takeException(),isNull);

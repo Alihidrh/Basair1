@@ -81,7 +81,7 @@ class TransferService {
     d.date,d.audio,d.video,d.language];
 
   Future<List<ImportEntry>> readImportFile() async {
-    final chosen=await openFile(acceptedTypeGroups:[const XTypeGroup(label:'بيانات البينات',extensions:['json','csv','xlsx'])]);
+    final chosen=await openFile(acceptedTypeGroups:[const XTypeGroup(label:'بيانات بصائر',extensions:['json','csv','xlsx'])]);
     if(chosen==null)return [];
     final data=await chosen.readAsBytes();
     if(data.length>60*1024*1024)throw StateError('حجم الملف كبير جدًا');

@@ -16,9 +16,9 @@ import 'reader_store.dart';
 
 const ink=originalNavy;
 const golden=originalGold;
-const inkGrey=Color(0xFF406075);
+const inkGrey=Color(0xFF516B68);
 const background=originalBlue;
-const soft=Color(0xFFCBD3D7);
+const soft=Color(0xFFDEEAE5);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,7 +27,7 @@ Future<void> main() async {
     runApp(AlbaynatApp(store:db));
   }catch(e){
     runApp(MaterialApp(home:Scaffold(body:Directionality(textDirection:TextDirection.rtl,
-      child:Center(child:SelectableText('تعذر فتح مكتبة البينات: $e'))))));
+      child:Center(child:SelectableText('تعذر فتح مكتبة بصائر: $e'))))));
   }
 }
 
@@ -35,7 +35,7 @@ class AlbaynatApp extends StatelessWidget {
   const AlbaynatApp({super.key,required this.store});
   final LibraryDatabase store;
   @override Widget build(BuildContext context)=>MaterialApp(
-    debugShowCheckedModeBanner:false,title:'البينات',
+    debugShowCheckedModeBanner:false,title:'بصائر',
     theme:originalTheme(),
     builder:(context,child)=>Directionality(textDirection:TextDirection.rtl,child:child??const SizedBox()),
     home:LegacyHome(store:store,workbenchBuilder:(_,page,id)=>DesktopHome(store:store,initialPage:page,initialDocumentId:id)),
@@ -119,33 +119,23 @@ class _DesktopHomeState extends State<DesktopHome> {
   @override Widget build(BuildContext context){
     final size=MediaQuery.sizeOf(context);
     final narrow=size.width<920;
-    return Theme(data:originalTheme(font:preferences['font']??'Adobe Arabic',night:preferences['night']=='true'),child:Scaffold(
-      appBar:AppBar(flexibleSpace:const DecoratedBox(decoration:BoxDecoration(image:DecorationImage(image:AssetImage('assets/images/maintop.png'),fit:BoxFit.contain))),toolbarHeight:84,titleSpacing:16,title:Row(children:[
-        Container(width:100,height:60,decoration:BoxDecoration(color:originalNavy,borderRadius:BorderRadius.circular(8)),
-          child:Image.asset('assets/images/logo.png',fit:BoxFit.contain,alignment:Alignment.center)),
-        const SizedBox(width:12),Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          const Text('البيّنات',style:TextStyle(fontWeight:FontWeight.w800,fontSize:24,letterSpacing:0.3,color:originalGold)),
-          Text('مكتبة النصوص والمحاضرات',style:TextStyle(fontSize:12,color:inkGrey)),
-        ]),const Spacer(),
-        if(!narrow)Text('${stats['documents']??0} مادة · ${stats['segments']??0} مقطع',
-          style:const TextStyle(color:inkGrey,fontSize:13)),
-        const SizedBox(width:10),IconButton(onPressed:()=>load(),tooltip:'تحديث العرض',icon:const Icon(Icons.refresh)),
-      ]),bottom:PreferredSize(preferredSize:const Size.fromHeight(3),child:Container(height:3,color:golden))),
-      body:Row(children:[
-        NavigationRail(selectedIndex:page,extended:size.width>1180,backgroundColor:originalNavy,unselectedIconTheme:const IconThemeData(color:originalCard),selectedIconTheme:const IconThemeData(color:originalGold),unselectedLabelTextStyle:const TextStyle(color:originalCard),selectedLabelTextStyle:const TextStyle(color:originalGold),
-          minWidth:72,labelType:size.width>1180?NavigationRailLabelType.none:NavigationRailLabelType.selected,
-          onDestinationSelected:(value)=>setState(()=>page=value),
-          destinations:const [
-            NavigationRailDestination(icon:Icon(Icons.menu_book_outlined),selectedIcon:Icon(Icons.menu_book),label:Text('المكتبة والمحرر')),
-            NavigationRailDestination(icon:Icon(Icons.category_outlined),selectedIcon:Icon(Icons.category),label:Text('تهيئات التصنيفات')),
-            NavigationRailDestination(icon:Icon(Icons.import_export),selectedIcon:Icon(Icons.file_download),label:Text('استيراد وتصدير')),
-            NavigationRailDestination(icon:Icon(Icons.cloud_download_outlined),selectedIcon:Icon(Icons.cloud_download),label:Text('تحديثات الإنترنت')),
-            NavigationRailDestination(icon:Icon(Icons.info_outline),selectedIcon:Icon(Icons.info),label:Text('حول البرنامج')),
-          ]),
-        const VerticalDivider(width:1),
-        Expanded(child:Material(color:preferences['night']=='true'?const Color(0xFF2B3A46):originalCard,
-          child:switch(page){0=>_library(),1=>_categoryPage(),2=>_transfersPage(),3=>_updatesPage(),_=>_aboutPage()})),
-      ]),
+    return Theme(data:originalTheme(font:preferences['font']??'Greta Arabic',night:preferences['night']=='true'),child:Scaffold(
+      appBar:AppBar(titleSpacing:16,title:Row(children:[
+        const BasairBrand(compact:true),const SizedBox(width:16),
+        if(!narrow)const Text('مساحة إدارة المكتبة',style:TextStyle(color:basairMuted,fontSize:16)),
+        const Spacer(),if(!narrow)Text('${stats['documents']??0} مادة · ${stats['segments']??0} مقطع',style:const TextStyle(color:basairMuted,fontSize:13)),
+        IconButton(onPressed:()=>load(),tooltip:'تحديث العرض',icon:const Icon(Icons.refresh)),
+      ])),
+      bottomNavigationBar:NavigationBar(key:const Key('basair-workbench-navigation'),selectedIndex:page,
+        onDestinationSelected:(value)=>setState(()=>page=value),destinations:const [
+          NavigationDestination(icon:Icon(Icons.menu_book_outlined),selectedIcon:Icon(Icons.menu_book),label:'المكتبة والمحرر'),
+          NavigationDestination(icon:Icon(Icons.category_outlined),selectedIcon:Icon(Icons.category),label:'تهيئات التصنيفات'),
+          NavigationDestination(icon:Icon(Icons.import_export),label:'استيراد وتصدير'),
+          NavigationDestination(icon:Icon(Icons.cloud_download_outlined),label:'تحديثات الإنترنت'),
+          NavigationDestination(icon:Icon(Icons.info_outline),label:'حول البرنامج'),
+        ]),
+      body:Material(color:preferences['night']=='true'?const Color(0xFF172E30):originalCard,
+        child:switch(page){0=>_library(),1=>_categoryPage(),2=>_transfersPage(),3=>_updatesPage(),_=>_aboutPage()}),
     ));
   }
 
@@ -215,7 +205,7 @@ class _DesktopHomeState extends State<DesktopHome> {
                 style:TextStyle(fontWeight:FontWeight.w700,color:ink,fontSize:20)),
               const SizedBox(height:5),Text('${d.code}  •  ${d.segmentCount} مقطع',style:const TextStyle(fontSize:11,color:inkGrey)),
               if(d.categories.isNotEmpty)Text(d.categories.map((e)=>e.name).join(' • '),
-                maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:Color(0xFF9B7612))),
+                maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:basairAccent)),
             ])),const Icon(Icons.chevron_left,color:inkGrey,size:19),
           ]))),);
       })),
@@ -252,7 +242,7 @@ class _DesktopHomeState extends State<DesktopHome> {
         final s=parts[index];
         return Card(margin:const EdgeInsets.fromLTRB(12,8,12,0),child:Padding(padding:const EdgeInsets.all(16),
           child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Row(children:[Text('المقطع ${s.sequence}',style:const TextStyle(fontWeight:FontWeight.bold,color:Color(0xFF97730D))),
+            Row(children:[Text('المقطع ${s.sequence}',style:const TextStyle(fontWeight:FontWeight.bold,color:basairAccent)),
               const Spacer(),IconButton(tooltip:'تحرير النص',onPressed:()=>editPart(s),icon:const Icon(Icons.edit_note)),
             ]),
             for(final h in headingBySeq[s.sequence]??const <String>[])Padding(padding:const EdgeInsets.only(bottom:8),
@@ -555,9 +545,9 @@ class _DesktopHomeState extends State<DesktopHome> {
   }
 
   Widget _aboutPage()=>ListView(padding:const EdgeInsets.all(20),children:[
-    _pageHeading('عن البينات','إعادة بناء تطبيق Windows باستخدام Flutter، وليست واجهة ويب محلية'),
+    _pageHeading('عن بصائر','إعادة بناء تطبيق Windows باستخدام Flutter، وليست واجهة ويب محلية'),
     Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      const Text('البيّنات — Flutter Desktop V8',style:TextStyle(fontSize:19,fontWeight:FontWeight.bold)),
+      const Text('بصائر — مكتبة وبحوث محلية · الإصدار 10',style:TextStyle(fontSize:19,fontWeight:FontWeight.bold)),
       const SizedBox(height:10),const Text('قاعدة البيانات محفوظة في مجلد خاص بهذه النسخة، ولن تعدّل بيانات التطبيق القديم أو ملف app.so.'),
       const SizedBox(height:10),SelectableText(widget.store.databasePath),
       const SizedBox(height:10),const Text('البيانات المستعادة: نسخة مُعاد بناؤها من الموارد والملفات المحفوظة. لا يمكن استعادة الشيفرة الأصلية من ملف app.so بصورة مطابقة حرفيًا.'),

@@ -331,7 +331,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
       child: Scaffold(
         backgroundColor: originalBlue,
         appBar: AppBar(
-          title: const Text('مختبر البحث والمقارنة — كل المكتبة'),
+          title: const Text('بصائر • مختبر البحث والمقارنة',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:20)),
           actions: [
             IconButton(key:const Key('research-engine-diagnostic'),tooltip:'نسخ تشخيص المحرك دون نص البحث',onPressed:widget.backend is LocalAiEngine?()=>Clipboard.setData(ClipboardData(text:(widget.backend as LocalAiEngine).diagnosticReport())):null,icon:const Icon(Icons.bug_report)),
             IconButton(

@@ -37,7 +37,8 @@ void main() {
       }
     });
     await tester.pump();
-    expect(find.text('البيّنات'), findsOneWidget);
+    expect(find.text('بصائر'), findsOneWidget);
+    expect(find.byKey(const Key('basair-workbench-navigation')),findsOneWidget);
     expect(find.textContaining('721 مادة'), findsOneWidget);
 
     for (final label in ['تهيئات التصنيفات', 'استيراد وتصدير', 'تحديثات الإنترنت', 'حول البرنامج', 'المكتبة والمحرر']) {
@@ -66,9 +67,11 @@ void main() {
     }
     await tester.pumpWidget(AlbaynatApp(store:store));
     await settleIO(()=>find.textContaining('721 مادة').evaluate().isNotEmpty);
+    expect(find.byKey(const Key('basair-bottom-navigation')),findsOneWidget);
+    expect(find.text('بصائر'),findsOneWidget);
     expect(find.text('المُحْتَوَى'),findsOneWidget);
     expect(find.text('مَفَاهِيْم قُرْآنِيّة'),findsOneWidget);
-    await tester.tap(find.byTooltip('الإعدادات'));
+    await tester.tap(find.byTooltip('الإعدادات').first);
     await tester.pumpAndSettle();
     expect(find.text('اختر نوع الخط'),findsOneWidget);
     await tester.tap(find.text('تحديث المحتوى'));
@@ -85,9 +88,9 @@ void main() {
     await settleIO(()=>find.byKey(const Key('update-source-url')).evaluate().isEmpty);
     await tester.tap(find.byTooltip('رجوع'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('الرئيسية'));
+    await tester.tap(find.byTooltip('الرئيسية').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('المُحْتَوَى'));
+    await tester.tap(find.descendant(of:find.byKey(const Key('basair-bottom-navigation')),matching:find.text('المكتبة')));
     await tester.pumpAndSettle();
     for(final dimension in ['type','year','occasion']) {
       expect(find.byKey(Key('filter-$dimension')),findsOneWidget);
