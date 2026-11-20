@@ -245,6 +245,8 @@ void main() {
       await tester.pumpAndSettle();
     }
     await settle();expect(find.byKey(const Key('ai-index')),findsOneWidget);
+    expect(tester.getSize(find.byKey(const Key('ai-composer'))).height,lessThan(170));
+    expect(tester.getSize(find.byKey(const Key('ai-conversation-sidebar'))).width,250);
     tester.widget<DropdownButton<String>>(find.byKey(const Key('ai-mode'))).onChanged!('free');await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('ai-question')),'مرحبا');await tester.tap(find.byKey(const Key('ai-send')));await settle();
     expect(find.textContaining('تحليل يستند'),findsOneWidget);expect(tester.takeException(),isNull);

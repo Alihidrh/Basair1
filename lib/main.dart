@@ -140,9 +140,9 @@ class _DesktopHomeState extends State<DesktopHome> {
   }
 
   Widget _pageHeading(String title,String subtitle,[Widget? trailing])=>Padding(
-    padding:const EdgeInsets.fromLTRB(20,18,20,12),child:Row(children:[
+    padding:const EdgeInsets.fromLTRB(12,8,12,6),child:Row(children:[
       Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text(title,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:21)),
+        Text(title,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
         const SizedBox(height:4),Text(subtitle,style:const TextStyle(fontSize:12,color:inkGrey))])),
       if(trailing!=null)trailing,
     ]));
@@ -151,17 +151,15 @@ class _DesktopHomeState extends State<DesktopHome> {
     return Column(children:[
       _pageHeading('المكتبة ومحرر البيانات','قراءة المحاضرات والبحث وتعديل المواد والمقاطع وتصنيفاتها',
         FilledButton.icon(onPressed:()=>editDocument(),icon:const Icon(Icons.add),label:const Text('مادة جديدة'))),
-      Padding(padding:const EdgeInsets.symmetric(horizontal:20),child:Wrap(spacing:10,runSpacing:10,children:[
-        SizedBox(width:240,child:TextField(controller:find,
-          onSubmitted:(_){pageOffset=0;load(refreshDetail:false);},decoration:InputDecoration(prefixIcon:const Icon(Icons.search),
-            hintText:'ابحث في النصوص والعناوين',suffixIcon:IconButton(onPressed:()=>load(refreshDetail:false),icon:const Icon(Icons.arrow_back))))),
-        SizedBox(width:MediaQuery.sizeOf(context).width-160,child:ContentFilters(categories:categoryList,
-          type:typeFilter,year:yearFilter,occasion:occasionFilter,
+      Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:LayoutBuilder(builder:(context,box){
+        final search=SizedBox(width:box.maxWidth>=960?230:box.maxWidth,child:TextField(controller:find,onSubmitted:(_){pageOffset=0;load(refreshDetail:false);},decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:'ابحث في النصوص والعناوين',suffixIcon:IconButton(tooltip:'بحث في المكتبة',onPressed:()=>load(refreshDetail:false),icon:const Icon(Icons.arrow_back)))));
+        final filters=ContentFilters(categories:categoryList,type:typeFilter,year:yearFilter,occasion:occasionFilter,
           onType:(v){setState((){typeFilter=v;pageOffset=0;});load(refreshDetail:false);},
           onYear:(v){setState((){yearFilter=v;pageOffset=0;});load(refreshDetail:false);},
           onOccasion:(v){setState((){occasionFilter=v;pageOffset=0;});load(refreshDetail:false);},
-          onReset:(){setState((){typeFilter=null;yearFilter=null;occasionFilter=null;pageOffset=0;});load(refreshDetail:false);})),
-      ])),
+          onReset:(){setState((){typeFilter=null;yearFilter=null;occasionFilter=null;pageOffset=0;});load(refreshDetail:false);});
+        return box.maxWidth>=960?Row(children:[search,const SizedBox(width:8),Expanded(child:filters)]):Column(children:[search,filters]);
+      })),
       if(selectedIds.isNotEmpty)Padding(padding:const EdgeInsets.fromLTRB(20,6,20,0),child:Card(color:soft,child:Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:6),
         child:Row(children:[Text('تم تحديد ${selectedIds.length} مادة'),const SizedBox(width:12),
           FilledButton.tonalIcon(onPressed:bulkAssign,icon:const Icon(Icons.sell_outlined),label:const Text('ربط جماعي بتصنيف')),
@@ -198,7 +196,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       ListView.builder(itemCount:docs.length,itemBuilder:(context,index){
         final d=docs[index], chosen=selectedIds.contains(d.id);
         return Material(color:active?.id==d.id?soft:Colors.transparent,child:InkWell(onTap:()=>openItem(d),
-          child:Padding(padding:const EdgeInsets.fromLTRB(8,11,10,11),child:Row(children:[
+          child:Padding(padding:const EdgeInsets.fromLTRB(8,6,10,6),child:Row(children:[
             Checkbox(value:chosen,onChanged:(checked)=>setState((){if(checked==true){selectedIds.add(d.id);}else{selectedIds.remove(d.id);}})),
             Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
               Text(d.title,maxLines:2,overflow:TextOverflow.ellipsis,
@@ -223,7 +221,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       if(seq!='000'){headingBySeq.putIfAbsent(seq,()=>[]).add(row['title'].toString());}
     }
     return Column(children:[
-      Padding(padding:const EdgeInsets.fromLTRB(18,14,18,12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Padding(padding:const EdgeInsets.fromLTRB(12,8,12,6),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(d.title,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:20)),
         if(d.subtitle.isNotEmpty)Padding(padding:const EdgeInsets.only(top:5),child:Text(d.subtitle,
           style:const TextStyle(fontSize:14,color:inkGrey))),
@@ -240,7 +238,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       ])),const Divider(height:1),
       Expanded(child:ListView.builder(itemCount:parts.length,itemBuilder:(ctx,index){
         final s=parts[index];
-        return Card(margin:const EdgeInsets.fromLTRB(12,8,12,0),child:Padding(padding:const EdgeInsets.all(16),
+        return Card(margin:const EdgeInsets.fromLTRB(12,8,12,0),child:Padding(padding:const EdgeInsets.all(10),
           child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Row(children:[Text('المقطع ${s.sequence}',style:const TextStyle(fontWeight:FontWeight.bold,color:basairAccent)),
               const Spacer(),IconButton(tooltip:'تحرير النص',onPressed:()=>editPart(s),icon:const Icon(Icons.edit_note)),
@@ -377,7 +375,7 @@ class _DesktopHomeState extends State<DesktopHome> {
   Widget _categoryPage()=>Column(children:[
     _pageHeading('تهيئات التصنيفات','أسماء عربية وفروع متداخلة، مستقلة عن الرموز القديمة',
       FilledButton.icon(onPressed:()=>editCategory(),icon:const Icon(Icons.add),label:const Text('إضافة تصنيف'))),
-    Expanded(child:ListView(padding:const EdgeInsets.all(20),children:[
+    Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[
       for(final d in ['type','occasion','year'])Card(child:Padding(padding:const EdgeInsets.all(15),child:Column(
         crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text(switch(d){'type'=>'أولًا: النوع والسلاسل','occasion'=>'ثانيًا: المناسبات',_=>'ثالثًا: العام الهجري'},
@@ -389,7 +387,7 @@ class _DesktopHomeState extends State<DesktopHome> {
                 if(!await confirm('حذف التصنيف','لا يمكن حذف التصنيفات المستخدمة أو التي لها فروع.'))return;
                 try{await widget.store.deleteCategory(c.id);await load();toast('تم الحذف');}catch(e){toast('$e');}
               },icon:const Icon(Icons.delete_outline))])),
-        ]))),const SizedBox(height:14),
+        ]))),const SizedBox(height:8),
       Card(child:ExpansionTile(title:const Text('ترحيل الرموز والوسوم القديمة إلى أسماء تصنيفات'),
         subtitle:Text('${legacyGroups.length} مجموعة من البيانات السابقة — تستخدم الرموز هنا للترحيل فقط'),
         children:[for(final g in legacyGroups.take(250))ListTile(dense:true,
@@ -448,26 +446,26 @@ class _DesktopHomeState extends State<DesktopHome> {
     }catch(e){toast('فشل حفظ التصنيف: $e');}
   }
 
-  Widget _transfersPage()=>ListView(padding:const EdgeInsets.all(20),children:[
+  Widget _transfersPage()=>ListView(padding:const EdgeInsets.all(12),children:[
     _pageHeading('استيراد وتصدير','تصدير المواد المطابقة للفلاتر أو المواد المحددة، مع التصنيفات والعناوين والمقاطع'),
-    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Text('تصدير مكتبتك',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),const SizedBox(height:8),
       Text('التحديد الحالي: ${selectedIds.length} مادة. عند عدم التحديد، يشمل التصدير جميع المواد المطابقة للفلاتر.'),
-      const SizedBox(height:14),Wrap(spacing:9,runSpacing:9,children:[
+      const SizedBox(height:8),Wrap(spacing:8,runSpacing:6,children:[
         FilledButton.icon(onPressed:()=>exportData('Excel'),icon:const Icon(Icons.grid_on),label:const Text('تصدير Excel')),
         OutlinedButton.icon(onPressed:()=>exportData('JSON'),icon:const Icon(Icons.data_object),label:const Text('تصدير JSON')),
         OutlinedButton.icon(onPressed:()=>exportData('CSV'),icon:const Icon(Icons.table_rows),label:const Text('تصدير CSV')),
       ]),
-    ]))),const SizedBox(height:14),
-    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    ]))),const SizedBox(height:8),
+    Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Text('استيراد البيانات والتصنيفات',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),const SizedBox(height:8),
       const Text('اختر Excel أو CSV أو JSON. يقبل تعدد التصنيفات في كل حقل مفصولًا بعلامة |، ويسجلها كعلاقات فعلية.'),
-      const SizedBox(height:12),Wrap(spacing:9,runSpacing:9,children:[
+      const SizedBox(height:12),Wrap(spacing:8,runSpacing:6,children:[
         FilledButton.tonalIcon(onPressed:importData,icon:const Icon(Icons.upload_file),label:const Text('استيراد ملف بيانات')),
         OutlinedButton.icon(onPressed:importOriginal,icon:const Icon(Icons.folder_zip_outlined),label:const Text('استيراد ملفات التحديث الأصلية TXT')),
       ]),
-    ]))),const SizedBox(height:14),
-    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    ]))),const SizedBox(height:8),
+    Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Text('النسخة الاحتياطية',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),const SizedBox(height:8),
       const Text('تنشئ نسخة متسقة من قاعدة SQLite في مجلد مستقل دون حذف البيانات الحالية.'),
       const SizedBox(height:10),Align(alignment:Alignment.centerRight,child:OutlinedButton.icon(onPressed:()async{
@@ -512,9 +510,9 @@ class _DesktopHomeState extends State<DesktopHome> {
     }catch(e){toast('تعذر استيراد الملفات الأصلية: $e');}
   }
 
-  Widget _updatesPage()=>ListView(padding:const EdgeInsets.all(20),children:[
+  Widget _updatesPage()=>ListView(padding:const EdgeInsets.all(12),children:[
     _pageHeading('تحديثات المحتوى عبر الإنترنت','تنزيل ودمج مباشر في قاعدة التطبيق الداخلية — دون ملفات تحديث منفصلة'),
-    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Text('خادم التطبيق الأصلي',style:TextStyle(fontWeight:FontWeight.bold,fontSize:22)),
       TextButton.icon(onPressed:downloading?null:()=>editUpdateSource(context,widget.store),
         icon:const Icon(Icons.link),label:const Text('رابط مصدر التحديث')),
@@ -544,24 +542,10 @@ class _DesktopHomeState extends State<DesktopHome> {
     finally{if(mounted)setState(()=>downloading=false);}
   }
 
-  Widget _aboutPage()=>ListView(padding:const EdgeInsets.all(20),children:[
-    _pageHeading('عن بصائر','إعادة بناء تطبيق Windows باستخدام Flutter، وليست واجهة ويب محلية'),
-    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      const Text('بصائر — مكتبة وبحوث محلية · الإصدار 10',style:TextStyle(fontSize:19,fontWeight:FontWeight.bold)),
-      const SizedBox(height:10),const Text('قاعدة البيانات محفوظة في مجلد خاص بهذه النسخة، ولن تعدّل بيانات التطبيق القديم أو ملف app.so.'),
-      const SizedBox(height:10),SelectableText(widget.store.databasePath),
-      const SizedBox(height:10),const Text('البيانات المستعادة: نسخة مُعاد بناؤها من الموارد والملفات المحفوظة. لا يمكن استعادة الشيفرة الأصلية من ملف app.so بصورة مطابقة حرفيًا.'),
-      const SizedBox(height:12),Wrap(spacing:8,children:[
-        OutlinedButton.icon(onPressed:()async{
-          await Clipboard.setData(ClipboardData(text:widget.store.databasePath));toast('تم نسخ مسار القاعدة');
-        },icon:const Icon(Icons.copy),label:const Text('نسخ مسار قاعدة البيانات')),
-        OutlinedButton.icon(onPressed:()async{
-          final path=widget.store.folder.path;
-          if(Platform.isWindows){await Process.start('explorer.exe',[path],runInShell:true);}else{toast(path);}
-        },icon:const Icon(Icons.folder_open),label:const Text('فتح مجلد البيانات')),
-      ]),
-    ]))),
-  ]);
+  Widget _aboutPage()=>BasairAbout(databasePath:widget.store.databasePath,
+    onCopyData:()async{await Clipboard.setData(ClipboardData(text:widget.store.databasePath));toast('تم نسخ مسار القاعدة');},
+    onOpenData:()async{if(Platform.isWindows){await Process.start('explorer.exe',[widget.store.folder.path],runInShell:true);}else{toast(widget.store.folder.path);}});
+
 }
 
 class SwitchPage extends StatelessWidget {

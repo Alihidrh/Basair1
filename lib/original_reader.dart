@@ -169,7 +169,7 @@ class _OriginalReaderState extends State<OriginalReader> {
     unawaited(savePosition()); scroll.dispose(); find.dispose(); super.dispose();
   }
   @override Widget build(BuildContext context) => Theme(data:originalTheme(font:font,night:night),child:Scaffold(backgroundColor:_navy,
-    appBar:AppBar(backgroundColor:_navy,foregroundColor:_gold,title:Text('${widget.item.title}\n${widget.item.date}',maxLines:2,style:const TextStyle(fontSize:20)),
+    appBar:AppBar(toolbarHeight:56,backgroundColor:_navy,foregroundColor:_gold,title:Text('${widget.item.title}\n${widget.item.date}',maxLines:2,style:const TextStyle(fontSize:18)),
       actions:[IconButton(tooltip:'العناوين الفرعية',onPressed:contents,icon:const Icon(Icons.toc)),
         IconButton(tooltip:'تصغير الخط',onPressed:()=>changeSize(-1),icon:const Icon(Icons.text_decrease)),
         IconButton(tooltip:'تكبير الخط',onPressed:()=>changeSize(1),icon:const Icon(Icons.text_increase)),
@@ -189,8 +189,8 @@ class _OriginalReaderState extends State<OriginalReader> {
       Expanded(child:Scrollbar(controller:scroll,thumbVisibility:true,child:SingleChildScrollView(controller:scroll,child:Column(children:[
         for(final part in parts) GestureDetector(key:anchors[part.id],onLongPress:()=>setState(() { if(!selected.add(part.id))selected.remove(part.id); }),
           onTap:selected.isEmpty?null:()=>setState(() { if(!selected.add(part.id))selected.remove(part.id); }),
-          child:Container(width:double.infinity,margin:const EdgeInsets.symmetric(horizontal:18,vertical:6),padding:const EdgeInsets.all(14),
-            decoration:BoxDecoration(color:paper,borderRadius:BorderRadius.circular(16),border:Border.all(color:selected.contains(part.id)?_gold:
+          child:Container(width:double.infinity,margin:const EdgeInsets.symmetric(horizontal:10,vertical:3),padding:const EdgeInsets.all(10),
+            decoration:BoxDecoration(color:paper,borderRadius:BorderRadius.circular(10),border:Border.all(color:selected.contains(part.id)?_gold:
               matchesArabicSearch(body(part),find.text,mode:widget.searchMode)?Colors.orange:Colors.transparent,width:2)),
             child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
               Align(alignment:AlignmentDirectional.centerEnd,child:Checkbox(value:selected.contains(part.id),activeColor:_gold,

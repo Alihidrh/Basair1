@@ -130,6 +130,33 @@ void main() {
     expect(tester.takeException(),isNull);
   });
 
+  testWidgets('compact home keeps shortcuts visible and Basair about and settings adapt to narrow windows',(tester) async {
+    tester.view.physicalSize=const Size(1024,768);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(AlbaynatApp(store:store));
+    await tester.runAsync(() async {for(var i=0;i<60;i++){await Future<void>.delayed(const Duration(milliseconds:50));await tester.pump();if(find.textContaining('721 مادة').evaluate().isNotEmpty)break;}});
+    await tester.pumpAndSettle();
+    final nav=find.byKey(const Key('basair-bottom-navigation'));
+    expect(tester.getSize(nav).height,60);
+    expect(tester.getBottomLeft(find.byKey(const Key('home-shortcut-ai'))).dy,lessThan(tester.getTopLeft(nav).dy));
+    await tester.tap(find.byTooltip('الإعدادات').first);await tester.pumpAndSettle();
+    expect((tester.getTopLeft(find.text('القراءة والمظهر')).dx-tester.getTopLeft(find.text('المكتبة والبيانات')).dx).abs(),greaterThan(200));
+    await tester.ensureVisible(find.text('حول التطبيق'));await tester.pumpAndSettle();await tester.tap(find.text('حول التطبيق'));await tester.pumpAndSettle();
+    expect(find.byKey(const Key('basair-about')),findsOneWidget);
+    expect(find.textContaining('مكتبة عربية للقراءة'),findsOneWidget);
+    expect(find.text('ماذا يمكنك أن تنجز؟'),findsOneWidget);
+    for(final size in [const Size(800,700),const Size(640,600)]) {
+      tester.view.physicalSize=size;await tester.pumpAndSettle();expect(tester.takeException(),isNull);
+    }
+    await tester.tap(find.byTooltip('رجوع'));await tester.pumpAndSettle();
+    final night=find.widgetWithText(ListTile,'الوضع الليلي');await tester.tap(night);await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('حول التطبيق'));await tester.pumpAndSettle();await tester.tap(find.text('حول التطبيق'));await tester.pumpAndSettle();
+    expect(tester.takeException(),isNull);
+    await tester.tap(find.byTooltip('رجوع'));await tester.pumpAndSettle();
+    await tester.ensureVisible(night);await tester.pumpAndSettle();await tester.tap(night);await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:100)));
+  });
+
   testWidgets('reader search and clipping controls preserve visible Arabic text', (tester) async {
     tester.view.physicalSize=const Size(1024,768);
     tester.view.devicePixelRatio=1;

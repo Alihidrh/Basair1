@@ -289,7 +289,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
               ),
               children: [
                 Padding(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(8),
                   child: SelectableText(evidence[i].body),
                 ),
                 TextButton(
@@ -331,7 +331,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
       child: Scaffold(
         backgroundColor: originalBlue,
         appBar: AppBar(
-          title: const Text('بصائر • مختبر البحث والمقارنة',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:20)),
+          title: const Text('بصائر • مختبر البحث والمقارنة',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:18)),
           actions: [
             IconButton(key:const Key('research-engine-diagnostic'),tooltip:'نسخ تشخيص المحرك دون نص البحث',onPressed:widget.backend is LocalAiEngine?()=>Clipboard.setData(ClipboardData(text:(widget.backend as LocalAiEngine).diagnosticReport())):null,icon:const Icon(Icons.bug_report)),
             IconButton(
@@ -361,13 +361,13 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
           children: [
             ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * .58,
+                maxHeight: MediaQuery.sizeOf(context).height * .50,
               ),
               child: SingleChildScrollView(
                 child: Material(
                   color: originalCard,
                   child: Padding(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(8),
                     child: Column(
                       children: [
                         Row(
@@ -443,7 +443,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
                           ),
                         ),
                         Wrap(
-                          spacing: 12,
+                          spacing: 8,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             SizedBox(
@@ -567,7 +567,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
                           ],
                         ),
                         Wrap(
-                          spacing: 12,
+                          spacing: 8,
                           children: [
                             SizedBox(
                               width: 300,
