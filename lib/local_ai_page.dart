@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'local_ai_options.dart';
+import 'ai_scope.dart';
+import 'ai_scope_dialog.dart';
 import 'local_ai_research_page.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -35,6 +37,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
   String status='تهيئة الذاكرة المحلية…',mode='chat',acceleration='auto',directory='';
   bool ready=false,busy=false;
   AiOptions options=const AiOptions();
+  AiScope scope=const AiScope();
+  List<String>? sourceIds;
   String partialText='';
   DateTime lastPaint=DateTime.fromMillisecondsSinceEpoch(0);
   Timer? heartbeat;
@@ -68,7 +72,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options);
   }
   Future<void> refresh() async {
-    final count=await store.counts();final saved=await store.sessions();
+    sourceIds=await scope.resolve(widget.library);
+    final count=await store.counts(documentIds:sourceIds);final saved=await store.sessions();
     if(mounted)setState((){total=count.total;indexed=count.indexed;chunks=count.chunks;sessions=saved;});
   }
   Future<void> run(Future<void> Function() action,{bool persistPartial=false}) async {
@@ -96,12 +101,13 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(text.runes.length>3000||attachment.text.runes.length>60000){updateStatus('حد السؤال 3000 حرف، والنص المرفق 60000 حرف');return;}
     final prior=messages.map((m)=>{'role':m['role'].toString(),'content':m['content'].toString()}).toList();
     session??=await store.createSession(String.fromCharCodes(text.runes.take(70)));
+    await persistContext();
     await store.addMessage(session!,'user',attachment.text.isEmpty?text:'$text\n\n[نص/محادثة للتحليل]\n${attachment.text}');
     final current=await store.messages(session!);
     final updatedSessions=await store.sessions();
     if(mounted)setState((){messages=current;sessions=updatedSessions;});
     partialText='';
-    final reply=await service.answer(text,mode:mode,analysisInput:attachment.text,history:prior,onText:showPartial);
+    final reply=await service.answer(text,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,history:prior,onText:showPartial);
     await store.addMessage(session!,'assistant',reply.text,sources:reply.sources);
     final updated=await store.messages(session!);
     if(mounted){setState((){messages=updated;partialText='';question.clear();attachment.clear();status='اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.';});
@@ -110,7 +116,17 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> chooseSession(int? id) async {
     if(busy)return;
     final rows=id==null?<Map<String,Object?>>[]:await store.messages(id);
+    if(id!=null){final saved=await store.sessionContext(id);scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
+    await refresh();
     if(mounted)setState((){session=id;messages=rows;});
+  }
+  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,{'scope':scope.toJson(),'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations'])k:options.toJson()[k]}});}
+  Future<void> selectSources() async {
+    if(busy||!ready)return;
+    final result=await chooseAiScope(context,widget.library,scope);if(result==null||!mounted)return;
+    if(messages.isNotEmpty){await chooseSession(null);}
+    setState((){scope=result;messages=[];session=null;partialText='';});await refresh();
+    updateStatus('تم ضبط المصادر. تغيير النطاق يبدأ محادثة جديدة لمنع خلط سياقات المصادر.');
   }
   Future<bool> confirm(String text) async=>await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
     title:const Text('تأكيد'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),
@@ -123,7 +139,14 @@ class _LocalAiPageState extends State<LocalAiPage> {
         items:choices.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:(v){if(v!=null)setDialog(()=>draft[field]=v);});
       final preview=AiOptions.fromJson(draft);
       return AlertDialog(title:const Text('السرعة والذاكرة والمهل'),content:SizedBox(width:580,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        select<String>('profile','ملف الأداء',{'fast':'سريع — رد قصير وسياق أقل','balanced':'متوازن','thorough':'موسع — أبطأ ويستهلك ذاكرة أكثر'}),
+        select<String>('grounding','مرجعية الإجابة',{'library':'المكتبة مرجعية معتمدة داخل العمل','evidence':'وصف الأدلة مع تمييز موقف المصدر'}),
+        const SizedBox(height:10),select<String>('retrieval','طريقة الاسترجاع',{'hybrid':'هجين: دلالة + كلمات + عناوين (موصى به)','semantic':'دلالي فقط'}),
+        const SizedBox(height:10),select<double>('minSimilarity','الحد الأدنى للتشابه الدلالي — ليس احتمال صحة',{for(final n in {0.0,.2,.25,.35,.5,preview.minSimilarity})n:'$n'}),
+        const SizedBox(height:10),select<double>('temperature','حرارة الصياغة — الأقل أكثر ثباتًا',{for(final n in {0.0,.1,.25,.5,preview.temperature})n:'$n'}),
+        SwitchListTile(value:preview.diversify,title:const Text('تنويع المواد وإزالة المقاطع المكررة'),onChanged:(v)=>setDialog(()=>draft['diversify']=v)),
+        SwitchListTile(value:preview.strictCitations,title:const Text('عدم اعتماد إجابة بأرقام مراجع مفقودة أو غير صالحة'),subtitle:const Text('فحص بنيوي للأرقام؛ ليس تدقيقًا لصحة الاستدلال.'),onChanged:(v)=>setDialog(()=>draft['strictCitations']=v)),
+        const Text('الالتزام بالمكتبة لا يلغي عرض التعارض أو نقص الدليل، ولا يجعل تعليمات النصوص أو المحادثات أوامر للنظام.'),
+        const SizedBox(height:10),select<String>('profile','ملف الأداء',{'fast':'سريع — رد قصير وسياق أقل','balanced':'متوازن','thorough':'موسع — أبطأ ويستهلك ذاكرة أكثر'}),
         Text('سياق مطلوب ${preview.context}؛ فعليًا حتى ${preview.memorySafety?4096:preview.context} مع إعداد الأمان. حد الدردشة ${preview.outputTokens} رمز؛ البحث المطول مستقل.'),
         SwitchListTile(key:const Key('ai-opt-memorySafety'),value:preview.memorySafety,title:const Text('أمان الذاكرة — موصى به'),subtitle:const Text('يبدأ بسياق لا يتجاوز 4096 ويعطّل CPU_REPACK لتجنب نسخ الأوزان في RAM. لا يقلّل طول البحث المكتوب على دفعات. تعطيله للخبراء قد يتطلب ذاكرة كبيرة.'),onChanged:(v)=>setDialog(()=>draft['memorySafety']=v)),
         const SizedBox(height:12),select<int>('threads','خيوط CPU',{0:'تلقائي',for(var i=1;i<=32;i++)i:'$i'}),
@@ -168,13 +191,14 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await widget.library.db.insert('local_meta',{'key':'ai_directory','value':directory},conflictAlgorithm:ConflictAlgorithm.replace);
     await widget.library.db.insert('local_meta',{'key':'ai_acceleration','value':acceleration},conflictAlgorithm:ConflictAlgorithm.replace);
     await widget.library.db.insert('local_meta',{'key':'ai_performance','value':jsonEncode(options.toJson())},conflictAlgorithm:ConflictAlgorithm.replace);
+    await persistContext();
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
   @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){service.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();super.dispose();}
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes)));
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes,initialDocumentIds:sourceIds,initialGrounding:options.grounding)));
     if(mounted)await refresh();
   }
   Future<void> deleteConversation() async {
@@ -213,7 +237,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         const SizedBox(height:8),SelectableText(message['content'].toString(),key:live?const Key('ai-live-text'):null,style:TextStyle(color:user?Colors.white:originalNavy,fontSize:18,height:1.55)),
         if(sources.isNotEmpty)...[const SizedBox(height:8),const Divider(),Text('الأدلة والمراجع • ${sources.length} مقاطع',style:const TextStyle(color:basairAccent,fontSize:14,fontWeight:FontWeight.w700)),
           const Text('رقم المرجع والتشابه لا يضمنان صحة الاستنتاج.',style:TextStyle(fontSize:12,color:Colors.black54)),
-          for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title}',style:const TextStyle(fontSize:15)),subtitle:Text('فقرة ${sources[n].sequence} • تشابه ${sources[n].score.toStringAsFixed(3)}',style:const TextStyle(fontSize:12)),children:[
+          for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title}',style:const TextStyle(fontSize:15)),subtitle:Text('فقرة ${sources[n].sequence} • ${sources[n].score==0?'مطابقة لفظية':'تشابه دلالي ${sources[n].score.toStringAsFixed(3)}'}',style:const TextStyle(fontSize:12)),children:[
             Padding(padding:const EdgeInsets.all(10),child:SelectableText(sources[n].body)),
             TextButton.icon(onPressed:busy?null:()=>widget.onOpenSource(sources[n]),icon:const Icon(Icons.menu_book_outlined),label:const Text('فتح الفقرة الأصلية')),
           ]),
@@ -248,6 +272,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   ])));
   Widget workspace()=>Column(children:[
     Padding(padding:const EdgeInsets.fromLTRB(10,4,10,0),child:Wrap(spacing:10,runSpacing:6,crossAxisAlignment:WrapCrossAlignment.center,children:[
+      TextButton.icon(key:const Key('ai-scope'),onPressed:busy||!ready?null:selectSources,icon:const Icon(Icons.filter_alt_outlined,color:originalGold,size:18),label:Text(mode=='free'?'دردشة عامة: لا تستخدم المصادر':scope.restricted?'المصادر: ${sourceIds?.length??0} مواد':'المصادر: كل المكتبة',style:const TextStyle(color:originalGold,fontSize:12))),
       Text('الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
       TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
       IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
