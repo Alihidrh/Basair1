@@ -56,7 +56,7 @@ class ResearchOptions {
   };
   factory ResearchOptions.fromJson(Map<String, dynamic> j) => ResearchOptions(
     exhaustive: j['exhaustive'] == true,
-    documentIds:(j['documentIds'] as List?)?.whereType<String>().toSet().toList(),grounding:j['grounding']=='evidence'?'evidence':'library',
+    documentIds:(j['documentIds'] as List?)?.whereType<String>().toSet().toList(),grounding:j['grounding']=='library'?'library':'evidence',
     candidates: ((j['candidates'] as num?)?.toInt() ?? 96).clamp(24, 240),
     sections: ((j['sections'] as num?)?.toInt() ?? 8).clamp(4, 12),
     sectionTokens: ((j['sectionTokens'] as num?)?.toInt() ?? 768).clamp(

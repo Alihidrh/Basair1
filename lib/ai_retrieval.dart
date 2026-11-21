@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:isolate';
 import 'reader_store.dart' show normalizeArabic;
 import 'local_ai_store.dart';
 import 'local_ai_options.dart';
@@ -38,15 +39,7 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
     if(cancelled?.call()==true)throw StateError('أُوقف البحث');
     final rows=await store.db.rawQuery('SELECT s.id,s.document_id,s.sequence,s.body,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id WHERE s.id>?${scopeSql(documentIds)} ORDER BY s.id LIMIT 256',[after,...scopeArgs(documentIds)]);
     if(rows.isEmpty)break;
-    for(final r in rows) {
-      final parts=semanticChunks(r['body'] as String);
-      double best=0;String bestBody='';
-      for(final part in parts) {
-        final score=lexicalRelevance(query,r['title'] as String,part);
-        if(score>best){best=score;bestBody=part;}
-      }
-      if(best>0)lexical.add((source:AiSource(documentId:r['document_id'] as String,sequence:r['sequence'] as String,title:r['title'] as String,body:bestBody,date:r['date_text'] as String,score:0),rank:best));
-    }
+    lexical.addAll(await _scorePageInBackground(rows,query,budget));
     lexical.sort((a,b)=>b.rank.compareTo(a.rank));
     if(lexical.length>budget)lexical.removeRange(budget,lexical.length);
     scanned+=rows.length;after=rows.last['id'] as int;
@@ -73,4 +66,20 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
   }
   store.lastSearchInfo='بحث هجين: $scanned فقرة ممسوحة؛ ${semantic.length} مرشح دلالي و${lexical.length} لفظي؛ ${selected.length} نتائج بعد الدمج وإزالة التكرار. الصفر الدلالي يعني مطابقة لفظية دون متجه فائز.';
   return selected;
+}
+
+Future<List<({AiSource source,double rank})>> _scorePageInBackground(List<Map<String,Object?>> rows,String query,int budget)=>Isolate.run(()=>_scorePage(rows,query,budget));
+List<({AiSource source,double rank})> _scorePage(List<Map<String,Object?>> rows,String query,int budget) {
+  final lexical=<({AiSource source,double rank})>[];
+    for(final r in rows) {
+      final parts=semanticChunks(r['body'] as String);
+      double best=0;String bestBody='';
+      for(final part in parts) {
+        final score=lexicalRelevance(query,r['title'] as String,part);
+        if(score>best){best=score;bestBody=part;}
+      }
+      if(best>0)lexical.add((source:AiSource(documentId:r['document_id'] as String,sequence:r['sequence'] as String,title:r['title'] as String,body:bestBody,date:r['date_text'] as String,score:0),rank:best));
+    }
+  lexical.sort((a,b)=>b.rank.compareTo(a.rank));
+  return lexical.take(budget).toList();
 }
