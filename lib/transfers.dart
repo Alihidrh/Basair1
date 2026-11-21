@@ -25,7 +25,7 @@ class TransferService {
   Future<String?> export({required String format,required List<LibraryItem> items}) async {
     if(items.isEmpty)throw StateError('لا توجد مواد للتصدير');
     final extension=switch(format){'Excel'=>'xlsx','JSON'=>'json',_=>'csv'};
-    final location=await getSaveLocation(suggestedName:'albaynat_${DateTime.now().millisecondsSinceEpoch}.$extension',
+    final location=await getSaveLocation(suggestedName:'Basair_${DateTime.now().millisecondsSinceEpoch}.$extension',
       acceptedTypeGroups:[XTypeGroup(label:format,extensions:[extension])]);
     if(location==null)return null;
     if(format=='Excel'){

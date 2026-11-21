@@ -9,7 +9,7 @@ const originalCard=Color(0xFFF0F6F4);
 const basairAccent=Color(0xFF176B58);
 const basairMuted=Color(0xFF9EB6B5);
 const basairBorder=Color(0xFFCFDDDA);
-const basairVersion='10.1';
+const basairVersion='11';
 const basairDescription='مكتبة عربية للقراءة والبحث والتحليل، بمساعد ذكاء اصطناعي يعمل على جهازك.';
 
 
@@ -92,7 +92,7 @@ class BasairAbout extends StatelessWidget {
       ]),
       section('خصوصيتك وحدود المساعد',const [Text('المحادثات والفهرس والبحوث محفوظة محليًا، والاستدلال يعمل على جهازك. تحديث المحتوى والروابط والبث الخارجي تحتاج اتصالًا. قد يخطئ المساعد؛ تشابه النصوص أو وجود رقم مرجع لا يثبت صحة الاستنتاج. راجع الأصل قبل الاعتماد.',style:TextStyle(fontSize:15,height:1.6))]),
       section('بياناتك واستمرارية العمل',[
-        const Text('يحافظ بصائر على بيانات الإصدارات السابقة. تغيير الهوية أو ترتيب الشاشات لا يتطلب إعادة الفهرسة أو تنزيل النماذج. احتفظ بنسخة احتياطية قبل التحديث.',style:TextStyle(fontSize:15,height:1.6)),
+        const Text('بصائر يرحّل قاعدة الإصدارات السابقة إلى Basair/basair.sqlite بنسخة SQLite متسقة وفحص سلامة، ويحتفظ بالأصل. الفهرس والمحادثات محفوظة، ولا حاجة لإعادة الفهرسة بسبب الاسم. أغلق النسخة القديمة وخذ احتياطيًا قبل التحديث.',style:TextStyle(fontSize:15,height:1.6)),
         const SizedBox(height:6),SelectableText(databasePath,style:const TextStyle(fontSize:12),textDirection:TextDirection.ltr),
         if(onCopyData!=null)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(onPressed:onCopyData,icon:const Icon(Icons.copy),label:const Text('نسخ مسار قاعدة البيانات'))),
         if(onOpenData!=null)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(onPressed:onOpenData,icon:const Icon(Icons.folder_open),label:const Text('فتح مجلد البيانات'))),

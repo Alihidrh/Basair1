@@ -24,15 +24,15 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     final db=await LibraryDatabase.open();
-    runApp(AlbaynatApp(store:db));
+    runApp(BasairApp(store:db));
   }catch(e){
     runApp(MaterialApp(home:Scaffold(body:Directionality(textDirection:TextDirection.rtl,
       child:Center(child:SelectableText('تعذر فتح مكتبة بصائر: $e'))))));
   }
 }
 
-class AlbaynatApp extends StatelessWidget {
-  const AlbaynatApp({super.key,required this.store});
+class BasairApp extends StatelessWidget {
+  const BasairApp({super.key,required this.store});
   final LibraryDatabase store;
   @override Widget build(BuildContext context)=>MaterialApp(
     debugShowCheckedModeBanner:false,title:'بصائر',
@@ -41,6 +41,9 @@ class AlbaynatApp extends StatelessWidget {
     home:LegacyHome(store:store,workbenchBuilder:(_,page,id)=>DesktopHome(store:store,initialPage:page,initialDocumentId:id)),
   );
 }
+
+// Legacy source API alias; the visible app and executable are Basair.
+typedef AlbaynatApp = BasairApp;
 
 class DesktopHome extends StatefulWidget {
   const DesktopHome({super.key,required this.store,this.initialPage=0,this.initialDocumentId});

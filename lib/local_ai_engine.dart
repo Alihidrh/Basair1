@@ -290,7 +290,7 @@ class LocalAiEngine
   String lastTiming = '';
   final stages = <String>[];
   String diagnosticReport() => [
-    'Albaynat AI 9.2.1 — محلي فقط',
+    'Basair AI 11 — محلي فقط',
     jsonEncode(options.toJson()),
     'المسرّع المطلوب: $acceleration',
     lastTiming,

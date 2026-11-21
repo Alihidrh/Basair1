@@ -27,7 +27,7 @@ Invoke-Flutter -Arguments @('analyze', 'lib', 'test', '--no-pub')
 Invoke-Flutter -Arguments @('test', '--no-pub', '--concurrency=1')
 Invoke-Flutter -Arguments @('build', 'windows', '--release', '--no-pub')
 $release = Join-Path $root 'build\windows\x64\runner\Release'
-foreach ($required in @('albaynat_true_rebuild.exe', 'flutter_windows.dll', 'data\icudtl.dat', 'data\flutter_assets\assets\initial_data\bootstrap.sqlite.gz')) {
+foreach ($required in @('Basair.exe', 'flutter_windows.dll', 'data\icudtl.dat', 'data\flutter_assets\assets\initial_data\bootstrap.sqlite.gz')) {
     if (-not (Test-Path (Join-Path $release $required))) { throw "Missing release component: $required" }
 }
 # Ship app-local MSVC runtime DLLs; users should not need Visual Studio to run the app.
@@ -44,9 +44,9 @@ foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
 }
 $outDir = Join-Path $root 'Releases'
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-$zip = Join-Path $outDir 'Albaynat_Flutter_Windows_x64.zip'
+$zip = Join-Path $outDir 'Basair_Windows_x64.zip'
 Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zip -Force
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText("$zip.sha256", "$hash  Albaynat_Flutter_Windows_x64.zip`n")
+[IO.File]::WriteAllText("$zip.sha256", "$hash  Basair_Windows_x64.zip`n")
 Write-Host "Release ready: $zip" -ForegroundColor Green
-Write-Host 'Extract the WHOLE ZIP, then run albaynat_true_rebuild.exe. Do not distribute the EXE alone.' -ForegroundColor Yellow
+Write-Host 'Extract the WHOLE ZIP, then run Basair.exe. Do not distribute the EXE alone.' -ForegroundColor Yellow

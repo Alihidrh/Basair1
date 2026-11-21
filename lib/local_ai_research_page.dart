@@ -246,7 +246,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
     try {
       final location = await getSaveLocation(
         suggestedName:
-            'Albaynat_Research_${job ?? 'draft'}.${html ? 'html' : 'md'}',
+            'Basair_Research_${job ?? 'draft'}.${html ? 'html' : 'md'}',
         acceptedTypeGroups: [
           html
               ? const XTypeGroup(label: 'بحث A4 منسق', extensions: ['html'])
