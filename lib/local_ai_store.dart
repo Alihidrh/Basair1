@@ -98,6 +98,9 @@ class LocalAiStore {
     await db.delete('ai_pending_vectors',where:'model<>?',whereArgs:[semanticModelId]);
     final cols=(await db.rawQuery('PRAGMA table_info(ai_sessions)')).map((r)=>r['name']).toSet();
     if(!cols.contains('context'))await db.execute("ALTER TABLE ai_sessions ADD COLUMN context TEXT NOT NULL DEFAULT '{}'");
+    await db.execute('CREATE TABLE IF NOT EXISTS ai_corpus_revision(id INTEGER PRIMARY KEY,value INTEGER NOT NULL)');
+    await db.rawInsert('INSERT OR IGNORE INTO ai_corpus_revision VALUES(1,0)');
+    for(final table in ['segments','documents','document_categories','category_nodes']){for(final event in ['INSERT','UPDATE','DELETE']){await db.execute('CREATE TRIGGER IF NOT EXISTS ai_corpus_${table}_$event AFTER $event ON $table BEGIN UPDATE ai_corpus_revision SET value=value+1 WHERE id=1; END');}}
     _initialized=true;
   }
   Future<Map<int,List<double>>> partialVectors(int segment,List<String> chunks) async {
@@ -187,7 +190,7 @@ class LocalAiStore {
         title:byId[winner['id']]!['title'] as String,body:byId[winner['id']]!['body'] as String,
         date:byId[winner['id']]!['date_text'] as String,score:(winner['score'] as num).toDouble())];
   }
-  Future<void> saveContext(int session,Map<String,dynamic> context)=>db.update('ai_sessions',{'context':jsonEncode(context)},where:'id=?',whereArgs:[session]);
+  Future<void> saveContext(int session,Map<String,dynamic> context) async {await db.update('ai_sessions',{'context':jsonEncode(context)},where:'id=?',whereArgs:[session]);}
   Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);return rows.isEmpty?{}:jsonDecode(rows.single['context'] as String) as Map<String,dynamic>;}
   Future<int> createSession(String title)=>db.insert('ai_sessions',{'title':title,'created_at':DateTime.now().toUtc().toIso8601String()});
   Future<List<Map<String,Object?>>> sessions()=>db.query('ai_sessions',orderBy:'id DESC');

@@ -759,7 +759,7 @@ class LocalAiEngine
         jsonEncode({
           'model': 'local-chat',
           'messages': messages,
-          'temperature': 0.25,
+          'temperature': options.temperature,
           'top_p': 0.8,
           'max_tokens': budget,
           'stream': true,
