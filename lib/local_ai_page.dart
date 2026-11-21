@@ -120,7 +120,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';});return;}
     final rows=await store.messages(id);
     if(!mounted||request!=selectionEpoch)return;
-    {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;mode=saved['mode'] as String? ?? 'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
+    {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;mode=['chat','semantic','analysis','reasoning','free'].contains(saved['mode'])?saved['mode'] as String:'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
     await refresh();
     if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;});
   }

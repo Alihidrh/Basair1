@@ -191,7 +191,7 @@ class LocalAiStore {
         date:byId[winner['id']]!['date_text'] as String,score:(winner['score'] as num).toDouble())];
   }
   Future<void> saveContext(int session,Map<String,dynamic> context) async {await db.update('ai_sessions',{'context':jsonEncode(context)},where:'id=?',whereArgs:[session]);}
-  Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);return rows.isEmpty?{}:jsonDecode(rows.single['context'] as String) as Map<String,dynamic>;}
+  Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);if(rows.isEmpty)return {};try{final data=jsonDecode(rows.single['context'] as String);return data is Map?Map<String,dynamic>.from(data):{};}on FormatException{return {};}}
   Future<int> createSession(String title)=>db.insert('ai_sessions',{'title':title,'created_at':DateTime.now().toUtc().toIso8601String()});
   Future<List<Map<String,Object?>>> sessions()=>db.query('ai_sessions',orderBy:'id DESC');
   Future<List<Map<String,Object?>>> messages(int session)=>db.query('ai_messages',where:'session_id=?',whereArgs:[session],orderBy:'id');

@@ -440,7 +440,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
                           ],
                         ),
                         Wrap(spacing:8,crossAxisAlignment:WrapCrossAlignment.center,children:[
-                          TextButton.icon(key:const Key('research-scope'),onPressed:busy||job!=null?null:()async{
+                          TextButton.icon(key:const Key('research-sources'),onPressed:busy||job!=null?null:()async{
                             final selected=await chooseAiScope(context,widget.store.library,AiScope(restricted:options.documentIds!=null,documentIds:options.documentIds??const []));
                             if(selected==null||!mounted)return;final ids=await selected.resolve(widget.store.library);if(mounted)setState(()=>options=options.copyWith(documentIds:ids,allDocuments:ids==null));
                           },icon:const Icon(Icons.filter_alt_outlined),label:Text(options.documentIds==null?'المصادر: كل المكتبة':'المصادر: ${options.documentIds!.length} مواد (لقطة ثابتة)')),

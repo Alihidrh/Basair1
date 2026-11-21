@@ -30,11 +30,11 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
   AiOptions options=const AiOptions(),bool Function()? cancelled,
 }) async {
   if(limit<=0||documentIds!=null&&documentIds.isEmpty)return [];
+  final revision=(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
   final budget=math.max(96,math.min(384,limit*4));
   final semantic=vector==null?<AiSource>[]:await store.nearest(vector,limit:budget,documentIds:documentIds,cancelled:cancelled,cacheMegabytes:options.cacheMegabytes);
   if(options.retrieval=='semantic')return semantic.where((s)=>s.score>=options.minSimilarity).take(limit).toList();
   final lexical=<({AiSource source,double rank})>[];var after=0,scanned=0;
-  final revision=(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
   while(true) {
     if(cancelled?.call()==true)throw StateError('أُوقف البحث');
     final rows=await store.db.rawQuery('SELECT s.id,s.document_id,s.sequence,s.body,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id WHERE s.id>?${scopeSql(documentIds)} ORDER BY s.id LIMIT 256',[after,...scopeArgs(documentIds)]);
