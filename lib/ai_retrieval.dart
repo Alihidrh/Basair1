@@ -61,7 +61,7 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
   for(var i=0;i<lexical.length;i++) {
     final s=lexical[i].source,key=sourceKey(s);
     // Use the best lexical chunk when semantic retrieval picked another part.
-    if(!sources.containsKey(key)||lexicalRelevance(query,sources[key]!.title,sources[key]!.body)<lexical[i].rank)sources[key]=AiSource(documentId:s.documentId,sequence:s.sequence,title:s.title,body:s.body,date:s.date,score:cosines[key]??0);
+    if(!sources.containsKey(key)||lexicalRelevance(query,sources[key]!.title,sources[key]!.body)<lexical[i].rank)sources[key]=AiSource(documentId:s.documentId,sequence:s.sequence,title:s.title,body:s.body,date:s.date,score:sources[key]?.body==s.body?(cosines[key]??0):0);
     scores[key]=(scores[key]??0)+1/(60+i)+.015*lexical[i].rank;
   }
   final remaining=sources.keys.toList();final selected=<AiSource>[],perDoc=<String,int>{};

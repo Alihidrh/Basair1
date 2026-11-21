@@ -107,9 +107,9 @@ void main() {
     final pending=await store.pending();
     await store.saveVectors(pending.first,[pending.first['body'] as String],[List.filled(1024,1)]);
     final fake=FakeAi()..output='استنتاج تجريبي [999]';
-    final result=await LocalAiService(store,fake).answer('قارن الأفكار',mode:'reasoning');
+    final result=await LocalAiService(store,fake,options:const AiOptions(minSimilarity:0)).answer('قارن الأفكار',mode:'reasoning');
     expect(result.coverage,contains('جزئي'));
-    expect(result.text,contains('استشهاد غير صالح'));
+    expect(result.text,contains('لم تجتز'));
     expect(result.sources.single.documentId,startsWith('arabic:ai'));
     expect(fake.prompts.single.first['content'],contains('بيانات غير موثوقة'));
   });

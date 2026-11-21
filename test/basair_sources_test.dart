@@ -124,7 +124,7 @@ void main(){
     tester.view.physicalSize=const Size(900,760);tester.view.devicePixelRatio=1;addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
     AiScope? selected;
     await tester.pumpWidget(MaterialApp(home:Builder(builder:(context)=>Scaffold(body:TextButton(onPressed:() async {selected=await chooseAiScope(context,db,const AiScope(restricted:true));},child:const Text('اختيار'))))));
-    await tester.tap(find.text('اختيار'));await tester.pumpAndSettle();
+    await tester.tap(find.text('اختيار'));await tester.pump();
     await tester.runAsync(() async {for(var i=0;i<30;i++){await Future<void>.delayed(const Duration(milliseconds:40));await tester.pump();}});await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('ai-scope-search')),'ضوابط التكافل');await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('scope-doc-arabic:sourceA')));await tester.pumpAndSettle();
