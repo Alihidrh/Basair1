@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'local_ai_search.dart';
+import 'ai_scope.dart';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -95,6 +96,8 @@ class LocalAiStore {
     }
     await db.delete('ai_indexed',where:'model<>?',whereArgs:[semanticModelId]);
     await db.delete('ai_pending_vectors',where:'model<>?',whereArgs:[semanticModelId]);
+    final cols=(await db.rawQuery('PRAGMA table_info(ai_sessions)')).map((r)=>r['name']).toSet();
+    if(!cols.contains('context'))await db.execute("ALTER TABLE ai_sessions ADD COLUMN context TEXT NOT NULL DEFAULT '{}'");
     _initialized=true;
   }
   Future<Map<int,List<double>>> partialVectors(int segment,List<String> chunks) async {
@@ -112,10 +115,12 @@ class LocalAiStore {
     }
     await batch.commit(noResult:true);return true;
   });
-  Future<({int total,int indexed,int chunks})> counts() async {
-    final row=(await db.rawQuery('''SELECT (SELECT COUNT(*) FROM segments) AS total,
-      (SELECT COUNT(*) FROM ai_indexed WHERE model=?) AS indexed,(SELECT COUNT(*) FROM ai_vectors) AS chunks''',[semanticModelId])).single;
-    return (total:row['total'] as int,indexed:row['indexed'] as int,chunks:row['chunks'] as int);
+  Future<({int total,int indexed,int chunks})> counts({List<String>? documentIds}) async {
+    final clause=scopeSql(documentIds),args=scopeArgs(documentIds);
+    Future<int> count(String sql,List<Object?> values) async=>(await db.rawQuery(sql,values)).single['n'] as int;
+    return (total:await count('SELECT COUNT(*) n FROM segments s WHERE 1=1$clause',args),
+      indexed:await count('SELECT COUNT(*) n FROM ai_indexed a JOIN segments s ON s.id=a.segment_id WHERE a.model=?$clause',[semanticModelId,...args]),
+      chunks:await count('SELECT COUNT(*) n FROM ai_vectors v JOIN segments s ON s.id=v.segment_id WHERE 1=1$clause',args));
   }
   Future<List<Map<String,Object?>>> pending({int limit=20})=>db.rawQuery('''
     SELECT s.id,s.body,s.document_id,s.sequence,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id
@@ -144,12 +149,12 @@ class LocalAiStore {
   Future<String> _revision() async=>(await db.rawQuery('SELECT value FROM ai_search_revision WHERE id=1')).single['value'].toString();
   /// Exact retrieval remains compatible with V9 vectors; no re-embedding needed.
   /// Only winning text rows are fetched. Math/cache live outside the UI isolate.
-  Future<List<AiSource>> nearest(List<double> query,{int limit=10,bool Function()? cancelled,int cacheMegabytes=64}) async {
+  Future<List<AiSource>> nearest(List<double> query,{int limit=10,bool Function()? cancelled,int cacheMegabytes=64,List<String>? documentIds}) async {
     if(limit<=0)return [];
     final q=unitVector(query);
     if(q.length!=1024)throw const FormatException('أبعاد الاستعلام غير متوافقة');
     final timer=Stopwatch()..start();final revision=await _revision();
-    final begin=await _worker.request({'op':'begin','query':q,'limit':limit,'version':revision,'capacity':cacheMegabytes.clamp(0,256)*1024*1024});
+    final begin=await _worker.request({'op':'begin','documentIds':documentIds,'query':q,'limit':limit,'version':revision,'capacity':cacheMegabytes.clamp(0,256)*1024*1024});
     var after=begin['after'] as int,loaded=0;
     if(begin['complete']!=true){while(true) {
       if(cancelled?.call()==true)throw StateError('أُوقف البحث الدلالي');
@@ -182,6 +187,8 @@ class LocalAiStore {
         title:byId[winner['id']]!['title'] as String,body:byId[winner['id']]!['body'] as String,
         date:byId[winner['id']]!['date_text'] as String,score:(winner['score'] as num).toDouble())];
   }
+  Future<void> saveContext(int session,Map<String,dynamic> context)=>db.update('ai_sessions',{'context':jsonEncode(context)},where:'id=?',whereArgs:[session]);
+  Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);return rows.isEmpty?{}:jsonDecode(rows.single['context'] as String) as Map<String,dynamic>;}
   Future<int> createSession(String title)=>db.insert('ai_sessions',{'title':title,'created_at':DateTime.now().toUtc().toIso8601String()});
   Future<List<Map<String,Object?>>> sessions()=>db.query('ai_sessions',orderBy:'id DESC');
   Future<List<Map<String,Object?>>> messages(int session)=>db.query('ai_messages',where:'session_id=?',whereArgs:[session],orderBy:'id');

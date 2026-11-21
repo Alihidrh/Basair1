@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -55,10 +56,12 @@ void _vectorMain(SendPort reply) {
   var used=0,capacity=0,lastCached=0;
   var cachedComplete=false,overflow=false,k=8;
   List<double> query=[];
+  Set<String>? allowed;
   final best=<({int id,String key,double score})>[];
   void score(List<int> ids,List<String> keys,ByteData vectors) {
     if(vectors.lengthInBytes!=ids.length*1024*4)throw const FormatException('Invalid vector page size');
     for(var row=0;row<ids.length;row++) {
+      if(allowed!=null&&!allowed!.contains((jsonDecode(keys[row]) as List).first))continue;
       var value=0.0;final offset=row*1024*4;
       for(var col=0;col<1024;col++){value+=query[col]*vectors.getFloat32(offset+col*4,Endian.little);}
       if(!value.isFinite)throw const FormatException('Non-finite vector score');
@@ -78,6 +81,7 @@ void _vectorMain(SendPort reply) {
           if(version!=next||capacity!=cap){cache.clear();used=0;lastCached=0;cachedComplete=false;overflow=false;version=next;capacity=cap;}
           query=(message['query'] as List).cast<double>();k=message['limit'] as int;
           if(query.length!=1024||k<1)throw const FormatException('Invalid vector query');
+          allowed=(message['documentIds'] as List?)?.cast<String>().toSet();
           best.clear();for(final page in cache){score(page.ids,page.keys,page.vectors);}
           reply.send({'request':id,'after':lastCached,'complete':cachedComplete});
         case 'page':

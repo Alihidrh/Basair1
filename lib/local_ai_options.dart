@@ -5,6 +5,12 @@ import 'dart:io';
 class AiOptions {
   const AiOptions({
     this.profile = 'fast',
+    this.grounding = 'library',
+    this.retrieval = 'hybrid',
+    this.temperature = .1,
+    this.minSimilarity = .25,
+    this.diversify = true,
+    this.strictCitations = true,
     this.threads = 0,
     this.gpuLayers = 99,
     this.embeddingBatch = 2,
@@ -14,7 +20,9 @@ class AiOptions {
     this.singleModel = true,
     this.memorySafety = true,
   });
-  final String profile;
+  final String profile,grounding,retrieval;
+  final double temperature,minSimilarity;
+  final bool diversify,strictCitations;
   final int threads,
       gpuLayers,
       embeddingBatch,
@@ -43,6 +51,7 @@ class AiOptions {
       ? math.max(1, math.min(8, Platform.numberOfProcessors))
       : threads.clamp(1, 32);
   Map<String, dynamic> toJson() => {
+    'grounding':grounding,'retrieval':retrieval,'temperature':temperature,'minSimilarity':minSimilarity,'diversify':diversify,'strictCitations':strictCitations,
     'profile': profile,
     'threads': threads,
     'gpuLayers': gpuLayers,
@@ -58,6 +67,11 @@ class AiOptions {
         ((json[key] as num?)?.toInt() ?? fallback).clamp(low, high);
     final profile = json['profile'];
     return AiOptions(
+      grounding:json['grounding']=='evidence'?'evidence':'library',
+      retrieval:json['retrieval']=='semantic'?'semantic':'hybrid',
+      temperature:((json['temperature'] as num?)?.toDouble()??.1).clamp(0,1),
+      minSimilarity:((json['minSimilarity'] as num?)?.toDouble()??.25).clamp(0,1),
+      diversify:json['diversify']!=false,strictCitations:json['strictCitations']!=false,
       profile: ['fast', 'balanced', 'thorough'].contains(profile)
           ? profile as String
           : 'fast',
