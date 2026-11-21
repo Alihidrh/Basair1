@@ -33,6 +33,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   final scaffoldKey=GlobalKey<ScaffoldState>();
   List<Map<String,Object?>> sessions=[],messages=[];
   int? session;
+  int selectionEpoch=0;
   int indexed=0,total=0,chunks=0;
   String status='تهيئة الذاكرة المحلية…',mode='chat',acceleration='auto',directory='';
   bool ready=false,busy=false;
@@ -115,12 +116,15 @@ class _LocalAiPageState extends State<LocalAiPage> {
   },persistPartial:true);
   Future<void> chooseSession(int? id) async {
     if(busy)return;
-    final rows=id==null?<Map<String,Object?>>[]:await store.messages(id);
-    if(id!=null){final saved=await store.sessionContext(id);scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
+    final request=++selectionEpoch;
+    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';});return;}
+    final rows=await store.messages(id);
+    if(!mounted||request!=selectionEpoch)return;
+    {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;mode=saved['mode'] as String? ?? 'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
     await refresh();
-    if(mounted)setState((){session=id;messages=rows;});
+    if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;});
   }
-  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,{'scope':scope.toJson(),'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations'])k:options.toJson()[k]}});}
+  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations'])k:options.toJson()[k]}});}
   Future<void> selectSources() async {
     if(busy||!ready)return;
     final result=await chooseAiScope(context,widget.library,scope);if(result==null||!mounted)return;

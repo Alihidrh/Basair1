@@ -5,6 +5,7 @@ import 'local_ai_store.dart';
 import 'local_ai_options.dart';
 import 'ai_scope.dart';
 import 'ai_retrieval.dart';
+import 'reader_store.dart' show searchExcerpt;
 
 class AiReply {
   const AiReply(this.text,this.sources,this.coverage);
@@ -140,7 +141,7 @@ class LocalAiService {
     }
     if(mode!='free')await store.initialize();
     final counts=mode=='free'?(indexed:0,total:0,chunks:0):await store.counts(documentIds:documentIds);
-    final coverage=mode=='free'?'تحليل محلي للنص المرفق؛ لم يُبحث في المكتبة.':'${documentIds==null?'كل المكتبة':'نطاق ${documentIds.length} مواد فقط'} — ${coverageText(counts.indexed,counts.total)}';
+    final coverage=mode=='free'?'تحليل محلي للنص المرفق؛ لم يُبحث في المكتبة.':'${documentIds==null?'كل المكتبة':'نطاق ${documentIds.length} مواد فقط'} — ${coverageText(counts.indexed,counts.total)}${options.retrieval=='hybrid'?' المسح اللفظي يشمل جميع فقرات النطاق ولو لم تفهرس دلاليًا.':''}';
     final sources=<AiSource>[];
     List<double>? queryVector;
     if(counts.chunks>0) {
@@ -166,7 +167,7 @@ class LocalAiService {
     }
     final external=await _summarizeInput(analysisInput.trim(),epoch);
     _check(epoch);
-    final evidence=sources.asMap().entries.map((e)=>'[${e.key+1}] المادة: ${e.value.title}\nالتاريخ: ${e.value.date}\nالفقرة: ${e.value.sequence}\nالنص: ${String.fromCharCodes(e.value.body.runes.take(options.evidenceCharacters))}').join('\n\n');
+    final evidence=sources.asMap().entries.map((e)=>'[${e.key+1}] المادة: ${e.value.title}\nالتاريخ: ${e.value.date}\nالفقرة: ${e.value.sequence}\nالنص: ${searchExcerpt(e.value.body,retrievalTerms(query).join(' '),mode:'any',maxLength:options.evidenceCharacters)}').join('\n\n');
     final task=switch(mode){'analysis'=>'حلّل النص/المحادثة: الأفكار والمواقف والافتراضات والتناقضات والدلالات. ميّز الاقتباس والاستنتاج.',
       'reasoning'=>'قارن المقاطع واستنتج الروابط والدلالات. بيّن مقدمات كل استنتاج وحدوده ولا تدّعِ الشمول.',
       'free'=>'دردشة عامة محلية. لا تنسب معلومات للمكتبة دون مقطع مرفق، وصرّح بأن المعرفة العامة قد تكون غير دقيقة.',
