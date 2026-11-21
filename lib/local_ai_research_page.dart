@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'ai_scope.dart';
+import 'ai_scope_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
@@ -16,10 +18,13 @@ class LocalAiResearchPage extends StatefulWidget {
     required this.backend,
     required this.onOpenSource,
     this.cacheMegabytes = 64,
+    this.initialDocumentIds,this.initialGrounding='library',
   });
   final LocalAiStore store;
   final AiBackend backend;
   final int cacheMegabytes;
+  final List<String>? initialDocumentIds;
+  final String initialGrounding;
   final Future<void> Function(AiSource) onOpenSource;
   @override
   State<LocalAiResearchPage> createState() => _LocalAiResearchPageState();
@@ -48,6 +53,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
   @override
   void initState() {
     super.initState();
+    options=options.copyWith(documentIds:widget.initialDocumentIds,grounding:widget.initialGrounding);
     unawaited(initialize());
   }
 
@@ -433,6 +439,13 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
                             ),
                           ],
                         ),
+                        Wrap(spacing:8,crossAxisAlignment:WrapCrossAlignment.center,children:[
+                          TextButton.icon(key:const Key('research-scope'),onPressed:busy||job!=null?null:()async{
+                            final selected=await chooseAiScope(context,widget.store.library,AiScope(restricted:options.documentIds!=null,documentIds:options.documentIds??const []));
+                            if(selected==null||!mounted)return;final ids=await selected.resolve(widget.store.library);if(mounted)setState(()=>options=options.copyWith(documentIds:ids,allDocuments:ids==null));
+                          },icon:const Icon(Icons.filter_alt_outlined),label:Text(options.documentIds==null?'المصادر: كل المكتبة':'المصادر: ${options.documentIds!.length} مواد (لقطة ثابتة)')),
+                          DropdownButton<String>(value:options.grounding,items:const [DropdownMenuItem(value:'library',child:Text('الالتزام بمرجعية المكتبة')),DropdownMenuItem(value:'evidence',child:Text('وصف الأدلة فقط'))],onChanged:busy||job!=null?null:(v)=>setState(()=>options=options.copyWith(grounding:v))),
+                        ]),
                         TextField(
                           key: const Key('research-topic'),
                           controller: topic,
