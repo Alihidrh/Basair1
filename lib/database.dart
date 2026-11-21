@@ -11,7 +11,8 @@ class LibraryDatabase {
   LibraryDatabase._(this.db,this.folder);
   final Database db;
   final Directory folder;
-  static const String databaseFile='albaynat.sqlite';
+  static const String databaseFile='basair.sqlite';
+  static const String legacyDatabaseFile='albaynat.sqlite';
   String get databasePath=>p.join(folder.path,databaseFile);
   String get downloadsPath=>p.join(folder.path,'staged_updates');
 
@@ -30,7 +31,7 @@ class LibraryDatabase {
       Directory(p.join(roaming.path, 'com.example', 'Basair')),
     ];
     for (final candidate in candidates) {
-      if (await File(p.join(candidate.path, 'AlbaynatFlutterRebuiltV6', databaseFile)).exists()) {
+      if (await File(p.join(candidate.path, 'AlbaynatFlutterRebuiltV6', legacyDatabaseFile)).exists()) {
         return candidate;
       }
     }
@@ -38,20 +39,52 @@ class LibraryDatabase {
     return legacy;
   }
 
+  /// VACUUM INTO reads a consistent SQLite snapshot, including committed WAL.
+  /// The old database is retained. A failed or interrupted copy never replaces
+  /// the canonical file, and an existing Basair database is never overwritten.
+  static Future<void> migrateLegacyDatabase(File source,File target) async {
+    if(await target.exists())return;
+    final temporary=File('${target.path}.migrating');
+    if(await temporary.exists())await temporary.delete();
+    final old=await databaseFactory.openDatabase(source.path,options:OpenDatabaseOptions(readOnly:true,singleInstance:false));
+    try {
+      await old.execute("VACUUM INTO '${temporary.path.replaceAll("'","''")}'");
+    } finally {await old.close();}
+    final check=await databaseFactory.openDatabase(temporary.path,options:OpenDatabaseOptions(readOnly:true,singleInstance:false));
+    try {
+      final result=await check.rawQuery('PRAGMA integrity_check');
+      if(result.length!=1||result.single.values.first!='ok')throw StateError('تعذر التحقق من سلامة نسخة بصائر؛ بقيت القاعدة القديمة دون استبدال.');
+      final tables=(await check.rawQuery("SELECT name FROM sqlite_master WHERE type='table'")).map((r)=>r['name']).toSet();
+      if(!tables.containsAll({'documents','segments'}))throw StateError('القاعدة القديمة ليست مكتبة متوافقة؛ لم يتم استبدال بياناتك.');
+    } finally {await check.close();}
+    if(await target.exists()){await temporary.delete();return;}
+    await temporary.rename(target.path);
+  }
+
   static Future<LibraryDatabase> open({Directory? supportDirectory}) async {
     sqfliteFfiInit();
     databaseFactory=databaseFactoryFfi;
-    var support=supportDirectory ?? await getApplicationSupportDirectory();
+    final current=supportDirectory ?? await getApplicationSupportDirectory();
+    var support=current;
+    Directory? roamingRoot;
     if (supportDirectory == null && Platform.isWindows) {
       final roaming = Platform.environment['APPDATA'];
       if (roaming != null && roaming.isNotEmpty) {
+        roamingRoot=Directory(roaming);
         support = await resolveWindowsSupportDirectory(
           roaming: Directory(roaming), currentSupport: support);
       }
     }
-    final folder=Directory(p.join(support.absolute.path,'AlbaynatFlutterRebuiltV6'));
+    final folder=Directory(p.join((roamingRoot??support).absolute.path,'Basair'));
     await folder.create(recursive:true);
     final target=File(p.join(folder.path,databaseFile));
+    final gate=await File(p.join(folder.path,'.startup.lock')).open(mode:FileMode.append);
+    await gate.lock(FileLock.blockingExclusive);
+    try {
+    if(!await target.exists()){
+      final candidates=[support,current,if(roamingRoot!=null)...[Directory(p.join(roamingRoot.path,'albaynat_true_rebuild')),Directory(p.join(roamingRoot.path,'com.example','albaynat_true_rebuild')),Directory(p.join(roamingRoot.path,'com.example','Basair'))]];
+      for(final oldSupport in candidates){final old=File(p.join(oldSupport.path,'AlbaynatFlutterRebuiltV6',legacyDatabaseFile));if(await old.exists()){await migrateLegacyDatabase(old,target);break;}}
+    }
     if(!await target.exists()){
       final bytes=await rootBundle.load('assets/initial_data/bootstrap.sqlite.gz');
       final temporary=File('${target.path}.installing');
@@ -77,6 +110,7 @@ class LibraryDatabase {
         rethrow;
       }
     }
+    } finally {await gate.unlock();await gate.close();}
     final db=await databaseFactory.openDatabase(target.path);
     await db.execute('PRAGMA foreign_keys = ON');
     final store=LibraryDatabase._(db,folder);
@@ -437,7 +471,7 @@ class LibraryDatabase {
   Future<String> backup() async {
     final dir=Directory(p.join(folder.path,'backups'));await dir.create(recursive:true);
     final timestamp=DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'),'_');
-    final target=p.join(dir.path,'backup_$timestamp.sqlite');
+    final target=p.join(dir.path,'Basair_backup_$timestamp.sqlite');
     await db.execute("VACUUM INTO '${target.replaceAll("'","''")}'");
     return target;
   }
