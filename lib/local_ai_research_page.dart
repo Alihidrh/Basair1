@@ -18,13 +18,14 @@ class LocalAiResearchPage extends StatefulWidget {
     required this.backend,
     required this.onOpenSource,
     this.cacheMegabytes = 64,
-    this.initialDocumentIds,this.initialGrounding='library',
+    this.initialDocumentIds,this.initialGrounding='library',this.initialReranking=false,
   });
   final LocalAiStore store;
   final AiBackend backend;
   final int cacheMegabytes;
   final List<String>? initialDocumentIds;
   final String initialGrounding;
+  final bool initialReranking;
   final Future<void> Function(AiSource) onOpenSource;
   @override
   State<LocalAiResearchPage> createState() => _LocalAiResearchPageState();
@@ -53,7 +54,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
   @override
   void initState() {
     super.initState();
-    options=options.copyWith(documentIds:widget.initialDocumentIds,grounding:widget.initialGrounding);
+    options=options.copyWith(documentIds:widget.initialDocumentIds,grounding:widget.initialGrounding,reranking:widget.initialReranking);
     unawaited(initialize());
   }
 

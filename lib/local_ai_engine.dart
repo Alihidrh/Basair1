@@ -3,8 +3,35 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
+
+const jaisModelBytes = 5592226016;
+const jaisModelSha256 =
+    'a8caa7fecf38d064f216f66d3d59641c1fbefdca9756af0703f4a872ab852eeb';
+
+/// Streaming validation does not load a multi-GB model into Dart memory.
+Future<void> verifyAiModel(
+  File file, {
+  required int bytes,
+  required String hash,
+}) async {
+  final before = await file.stat();
+  if (before.size != bytes)
+    throw const FormatException(
+      'حجم النموذج غير مطابق؛ قد يكون التنزيل ناقصًا',
+    );
+  final digest = await sha256.bind(file.openRead()).first;
+  final after = await file.stat();
+  if (digest.toString() != hash ||
+      after.size != before.size ||
+      after.modified != before.modified) {
+    throw const FormatException(
+      'بصمة النموذج غير مطابقة أو تغير أثناء الفحص؛ لم يعتمد الملف',
+    );
+  }
+}
 
 abstract class AiBackend {
   Future<List<double>> embed(String text);
@@ -31,6 +58,52 @@ abstract interface class AiResearchBackend {
     int maxTokens = 768,
     void Function(String text)? onText,
   });
+}
+
+/// Scores must refer to the original input indices, never generated source IDs.
+class AiRank {
+  const AiRank(this.index, this.score);
+  final int index;
+  final double score;
+}
+
+abstract interface class AiRerankBackend {
+  Future<List<AiRank>> rerank(String query, List<String> documents);
+}
+
+abstract interface class AiAnalysisBackend {
+  Future<String> completeAnalysis(
+    List<Map<String, String>> messages, {
+    int maxTokens = 1024,
+    void Function(String)? onText,
+  });
+}
+
+List<AiRank> parseAiRanks(Map<String, dynamic> result, int count) {
+  final rows = result['results'];
+  if (rows is! List || rows.length != count) {
+    throw const FormatException(
+      'عدد نتائج إعادة الترتيب غير مطابق؛ لم تعتمد النتائج',
+    );
+  }
+  final seen = <int>{};
+  final ranks = <AiRank>[];
+  for (final row in rows) {
+    if (row is! Map || row['index'] is! int || row['relevance_score'] is! num) {
+      throw const FormatException('استجابة إعادة ترتيب غير صالحة');
+    }
+    final index = row['index'] as int;
+    final score = (row['relevance_score'] as num).toDouble();
+    if (index < 0 || index >= count || !seen.add(index) || !score.isFinite) {
+      throw const FormatException('معرف أو درجة إعادة ترتيب غير صالحة');
+    }
+    ranks.add(AiRank(index, score));
+  }
+  ranks.sort((a, b) {
+    final c = b.score.compareTo(a.score);
+    return c == 0 ? a.index.compareTo(b.index) : c;
+  });
+  return ranks;
 }
 
 abstract interface class AiBatchBackend {
@@ -269,10 +342,13 @@ class LocalAiEngine
         AiBackend,
         AiStreamingBackend,
         AiBatchBackend,
-        AiResearchBackend {
+        AiResearchBackend,
+        AiRerankBackend,
+        AiAnalysisBackend {
   LocalAiEngine({
     Directory? directory,
     this.acceleration = 'auto',
+    this.jaisModelFile,
     this.onStatus,
     this.options = const AiOptions(),
     this.launchProcess = _launchAi,
@@ -282,6 +358,7 @@ class LocalAiEngine
            Directory(p.join(p.dirname(Platform.resolvedExecutable), 'ai'));
   final Directory directory;
   final String acceleration;
+  final String? jaisModelFile;
   final AiOptions options;
   final AiProcessLauncher launchProcess;
   final void Function()? onMemoryPressure;
@@ -290,7 +367,8 @@ class LocalAiEngine
   String lastTiming = '';
   final stages = <String>[];
   String diagnosticReport() => [
-    'Basair AI 11 — محلي فقط',
+    'Basair AI 12 — محلي فقط؛ دون Ollama أو Python',
+    'نموذج التحليل: ${options.chatModel}؛ إعادة الترتيب: ${options.reranking}',
     jsonEncode(options.toJson()),
     'المسرّع المطلوب: $acceleration',
     lastTiming,
@@ -315,19 +393,32 @@ class LocalAiEngine
   bool _closed = false;
   String get embeddingPath =>
       p.join(directory.path, 'models', 'embedding.gguf');
-  String get chatPath =>
-      p.join(directory.path, 'models', 'chat-00001-of-00002.gguf');
+  String get chatPath => options.usesJais
+      ? (jaisModelFile ??
+            p.join(directory.path, 'models', 'Jais-3-7B-Q4_K_M.gguf'))
+      : p.join(directory.path, 'models', 'chat-00001-of-00002.gguf');
+  String get rerankerPath => p.join(directory.path, 'models', 'reranker.gguf');
+  bool modernRole(String role) =>
+      role == 'reranker' || (role == 'chat' && options.usesJais);
+  String enginePath(String role, String mode) => p.join(
+    directory.path,
+    modernRole(role) ? 'engine-modern' : 'engine',
+    mode,
+    Platform.isWindows ? 'llama-server.exe' : 'llama-server',
+  );
 
   Future<void> checkFiles() async {
     for (final name in [
       embeddingPath,
       chatPath,
-      p.join(directory.path, 'models', 'chat-00002-of-00002.gguf'),
+      if (!options.usesJais)
+        p.join(directory.path, 'models', 'chat-00002-of-00002.gguf'),
+      if (options.reranking) rerankerPath,
     ]) {
       final file = File(name);
       if (!await file.exists()) {
         throw StateError(
-          'ملحق محلي مفقود: $name\nفك حزم التطبيق والنموذج الثلاث في المجلد نفسه. لا يجري تنزيل تلقائي.',
+          'ملحق محلي مفقود: $name\nراجع الحزمة المختارة وملف Jais المحدد من إعدادات التطبيق. لا يجري تنزيل تلقائي.',
         );
       }
       final handle = await file.open();
@@ -364,7 +455,11 @@ class LocalAiEngine
     '--model',
     model,
     '--alias',
-    role == 'embedding' ? 'local-embedding' : 'local-chat',
+    role == 'embedding'
+        ? 'local-embedding'
+        : role == 'reranker'
+        ? 'local-reranker'
+        : 'local-chat',
     '--host',
     '127.0.0.1',
     '--port',
@@ -377,13 +472,17 @@ class LocalAiEngine
     '--ctx-size',
     '${plan.context}',
     '--batch-size',
-    role == 'embedding'
+    role == 'reranker'
+        ? '${plan.context}'
+        : role == 'embedding'
         ? '${1024 * options.embeddingBatch}'
         : plan.safe
         ? '128'
         : '256',
     '--ubatch-size',
-    role == 'embedding'
+    role == 'reranker'
+        ? '${plan.context}'
+        : role == 'embedding'
         ? '${1024 * options.embeddingBatch}'
         : plan.safe
         ? '64'
@@ -394,6 +493,14 @@ class LocalAiEngine
     if (!gpu) ...['--device', 'none'],
     if (plan.safe) '--no-repack',
     if (role == 'embedding') ...['--embeddings', '--pooling', 'last'],
+    if (role == 'reranker') ...['--reranking', '--pooling', 'rank'],
+    if (role == 'chat' && options.usesJais) ...[
+      '--jinja',
+      '--reasoning-budget',
+      '256',
+      '--reasoning-format',
+      'deepseek',
+    ],
   ];
 
   Future<Map<String, dynamic>> _request(
@@ -466,10 +573,14 @@ class LocalAiEngine
       }
     }
     final epoch = _epoch;
-    final model = role == 'embedding' ? embeddingPath : chatPath;
+    final model = role == 'embedding'
+        ? embeddingPath
+        : role == 'reranker'
+        ? rerankerPath
+        : chatPath;
     if (!await File(model).exists()) {
       throw const AiEngineLoadFailure(
-        'ملف النموذج غير موجود؛ راجع اختيار مجلد ai وفك جميع ملحقات V9. لا تحتاج إعادة تنزيلها إذا كانت موجودة.',
+        'ملف النموذج المختار غير موجود. اختر ملف Jais من إعدادات المحرك أو فك ملحق إعادة الترتيب. لا يجري التحول إلى نموذج آخر سرًا.',
       );
     }
     final modes = acceleration == 'cpu' || options.gpuLayers == 0
@@ -479,12 +590,7 @@ class LocalAiEngine
         : ['vulkan', 'cpu'];
     var memoryFailed = false;
     for (final mode in modes) {
-      final executable = p.join(
-        directory.path,
-        'engine',
-        mode,
-        Platform.isWindows ? 'llama-server.exe' : 'llama-server',
-      );
+      final executable = enginePath(role, mode);
       if (!await File(executable).exists()) {
         _saveFailure('$mode: ملف المحرك مفقود');
         continue;
@@ -499,7 +605,7 @@ class LocalAiEngine
                 (p) => p.safe && p.context < remembered.context,
               ),
             ];
-      var reliefRetried=false;
+      var reliefRetried = false;
       for (var attempt = 0; attempt < plans.length; attempt++) {
         if (epoch != _epoch || _closed) throw AiCancelled();
         final plan = plans[attempt];
@@ -597,7 +703,10 @@ class LocalAiEngine
           onMemoryPressure?.call();
           // One final retry after shedding the other role/cache, even if the
           // first attempt was already at the safe context. Never loop forever.
-          if(attempt+1==plans.length&&!reliefRetried){reliefRetried=true;plans.add(AiLoadAttempt(min(plan.context,4096),true));}
+          if (attempt + 1 == plans.length && !reliefRetried) {
+            reliefRetried = true;
+            plans.add(AiLoadAttempt(min(plan.context, 4096), true));
+          }
           if (attempt + 1 < plans.length) {
             stage(
               'تعذر تخصيص الذاكرة؛ أُغلقت النماذج الأخرى. إعادة محاولة آمنة بسياق ${plans[attempt + 1].context} دون إعادة فهرسة أو فقد البحث.',
@@ -620,6 +729,43 @@ class LocalAiEngine
     failedLoads.add(text);
     if (failedLoads.length > 8) failedLoads.removeAt(0);
   }
+
+  @override
+  Future<List<AiRank>> rerank(String query, List<String> documents) async {
+    if (documents.isEmpty) return [];
+    if (documents.length > 64 ||
+        query.runes.length > 3000 ||
+        documents.any((d) => d.runes.length > 1800)) {
+      throw const FormatException('تجاوزت دفعة إعادة الترتيب الميزانية الآمنة');
+    }
+    final epoch = _epoch;
+    final session = await _session('reranker');
+    final timer = Stopwatch()..start();
+    final result = await _request(
+      session,
+      '/v1/rerank',
+      body: {
+        'model': 'local-reranker',
+        'query': query,
+        'documents': documents,
+        'top_n': documents.length,
+      },
+    );
+    if (epoch != _epoch || _closed) throw AiCancelled();
+    final ranks = parseAiRanks(result, documents.length);
+    stage(
+      'أعيد ترتيب ${documents.length} مقطعًا محليًا في ${timer.elapsedMilliseconds} ms؛ الدرجة ليست احتمال صحة',
+    );
+    return ranks;
+  }
+
+  @override
+  Future<String> completeAnalysis(
+    List<Map<String, String>> messages, {
+    int maxTokens = 1024,
+    void Function(String)? onText,
+  }) =>
+      _stream(messages, maxTokens: maxTokens.clamp(256, 2048), onText: onText);
 
   @override
   Future<List<double>> embed(String text) async =>

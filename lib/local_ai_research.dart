@@ -13,6 +13,8 @@ class ResearchOptions {
     this.exhaustive = false,
     this.documentIds,
     this.grounding='library',
+    this.reranking=false,
+    this.model='legacy',
     this.candidates = 96,
     this.sections = 8,
     this.sectionTokens = 768,
@@ -20,14 +22,16 @@ class ResearchOptions {
     this.targetPages = 0,
     this.plan = const [],
   });
-  final bool exhaustive;
+  final bool exhaustive,reranking;
   final List<String>? documentIds;
-  final String grounding;
+  final String grounding,model;
   final int candidates, sections, sectionTokens, passes, targetPages;
   final List<String> plan;
   int get targetWords => targetPages * 300;
   ResearchOptions copyWith({
     bool? exhaustive,
+    bool? reranking,
+    String? model,
     List<String>? documentIds,bool allDocuments=false,String? grounding,
     int? candidates,
     int? sections,
@@ -37,6 +41,8 @@ class ResearchOptions {
     List<String>? plan,
   }) => ResearchOptions(
     exhaustive: exhaustive ?? this.exhaustive,
+    reranking:reranking??this.reranking,
+    model:model??this.model,
     documentIds:allDocuments?null:documentIds??this.documentIds,grounding:grounding??this.grounding,
     candidates: candidates ?? this.candidates,
     sections: sections ?? this.sections,
@@ -46,7 +52,7 @@ class ResearchOptions {
     plan: plan ?? this.plan,
   );
   Map<String, dynamic> toJson() => {
-    'exhaustive': exhaustive,'documentIds':documentIds,'grounding':grounding,
+    'exhaustive': exhaustive,'reranking':reranking,'model':model,'documentIds':documentIds,'grounding':grounding,
     'candidates': candidates,
     'sections': sections,
     'sectionTokens': sectionTokens,
@@ -56,6 +62,8 @@ class ResearchOptions {
   };
   factory ResearchOptions.fromJson(Map<String, dynamic> j) => ResearchOptions(
     exhaustive: j['exhaustive'] == true,
+    reranking:j['reranking']==true,
+    model:j['model']=='jais3'?'jais3':'legacy',
     documentIds:(j['documentIds'] as List?)?.whereType<String>().toSet().toList(),grounding:j['grounding']=='library'?'library':'evidence',
     candidates: ((j['candidates'] as num?)?.toInt() ?? 96).clamp(24, 240),
     sections: ((j['sections'] as num?)?.toInt() ?? 8).clamp(4, 12),
@@ -322,6 +330,8 @@ class LocalAiResearch {
     int snapshot,
   ) async {
     final ranks = <int, double>{};
+    final fts=await store.lexicalCandidates(topic,documentIds:options.documentIds,limit:options.candidates);
+    for(var i=0;i<fts.length;i++){ranks[fts[i]['id'] as int]=1/(60+i);}
     final counts = await store.counts(documentIds:options.documentIds);
     if (counts.chunks > 0) {
       for (final angle in [
@@ -402,8 +412,23 @@ class LocalAiResearch {
       final id = lexical[i].id;
       ranks[id] = (ranks[id] ?? 0) + 1 / (60 + i);
     }
-    final sorted = ranks.keys.toList()
+    var sorted = ranks.keys.toList()
       ..sort((a, b) => ranks[b]!.compareTo(ranks[a]!));
+    if(options.reranking && sorted.isNotEmpty) {
+      // Bounded preselection. Exhaustive mode never uses this candidate pruning.
+      final pool=sorted.take(options.candidates*2).toList();
+      final idsByKey=<String,int>{};final evidence=<AiSource>[];
+      for(final id in pool) {
+        await _check(snapshot);
+        final row=(await db.rawQuery('SELECT s.document_id,s.sequence,s.body,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id WHERE s.id=?',[id])).single;
+        final source=AiSource(documentId:row['document_id'] as String,sequence:row['sequence'] as String,body:row['body'] as String,title:row['title'] as String,date:row['date_text'] as String,score:0);
+        evidence.add(source);idsByKey[sourceKey(source)]=id;
+      }
+      onStatus?.call('إعادة ترتيب ${evidence.length} مرشحًا محليًا للبحث الموسع؛ ليس استقصاءً شاملًا');
+      final ordered=await rerankEvidence(backend,topic,evidence,cancelled:(){checkCancelled?.call();return false;});
+      await _check(snapshot);
+      sorted=[for(final source in ordered)idsByKey[sourceKey(source)]!];
+    }
     // Round-robin documents: prevent one long material monopolizing the union.
     final groups = <String, List<int>>{};
     for (final id in sorted) {
@@ -437,6 +462,7 @@ class LocalAiResearch {
 
   Future<int> start(String question, ResearchOptions options) async {
     options = ResearchOptions.fromJson(options.toJson());
+    if(backend is LocalAiEngine)options=options.copyWith(model:(backend as LocalAiEngine).options.chatModel);
     final topic = question.trim();
     if (topic.isEmpty || topic.runes.length > 800) {
       throw const FormatException(
@@ -626,6 +652,9 @@ class LocalAiResearch {
         await sources(job),
         data['coverage'] as String,
       );
+    }
+    if(backend is LocalAiEngine && (backend as LocalAiEngine).options.chatModel!=options.model) {
+      throw StateError('هذا البحث بدأ بنموذج ${options.model}. أعد اختيار النموذج نفسه للاستكمال، أو ابدأ بحثًا جديدًا؛ لا نخلط ملاحظات نموذجين سرًا.');
     }
     var after = data['after_id'] as int;
     final selection = (jsonDecode(data['selection'] as String) as List)

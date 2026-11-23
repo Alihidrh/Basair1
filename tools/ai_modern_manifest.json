@@ -1,0 +1,489 @@
+{
+  "version": "12.0.0",
+  "requires": "Basair V12 update plus existing V9+ embedding/runtime bundle",
+  "engine": {
+    "tag": "b12646",
+    "commit": "f4f6f2e7d",
+    "source": "https://github.com/ggml-org/llama.cpp/tree/b12646",
+    "license": "MIT",
+    "K2_Horizon_support_merge": "4625240437c6821ee5c2da99e12d4817c6a8f07f"
+  },
+  "jais": {
+    "source": "https://huggingface.co/IFM/Jais-3-7B-GGUF",
+    "revision": "370ec6f29fb98f0bc2be0f82d32499433f973d60",
+    "filename": "Jais-3-7B-Q4_K_M.gguf",
+    "size": 5592226016,
+    "sha256": "a8caa7fecf38d064f216f66d3d59641c1fbefdca9756af0703f4a872ab852eeb",
+    "license": "Apache-2.0",
+    "included_in_addon": false,
+    "validation": "Repository metadata verified; full Jais inference not tested in 1GB build sandbox"
+  },
+  "reranker": {
+    "source": "https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+    "revision": "a02f48bb4f057028298c21fa033da2b30d7742d5",
+    "license": "Apache-2.0",
+    "validation": "Actual Windows CPU engine under Wine: Arabic /v1/rerank HTTP 200; unauthorized HTTP 401; context 512"
+  },
+  "embedding": {
+    "identity": "qwen3-embedding-0.6b-q8_0-1024-chunk650-v1",
+    "changed": false,
+    "engine": "Existing engine/cpu or engine/vulkan; no Ollama"
+  },
+  "files": [
+    {
+      "path": "JAIS_LICENSE.txt",
+      "size": 11395,
+      "sha256": "64523301ac389613265ef4ca46e6754defb05d92a552bfa4a6a7b7b4369c4909"
+    },
+    {
+      "path": "LLAMA_CPP_LICENSE.txt",
+      "size": 1078,
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+    },
+    {
+      "path": "RERANKER_LICENSE.txt",
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "engine-modern/cpu/LICENSE-LLVM-OpenMP",
+      "size": 19741,
+      "sha256": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4"
+    },
+    {
+      "path": "engine-modern/cpu/concrt140.dll",
+      "size": 324208,
+      "sha256": "2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-base.dll",
+      "size": 842240,
+      "sha256": "0767d53600434834165637773517370f0f767ecfcbe5e8ba3bbee8b9fab25b44"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-alderlake.dll",
+      "size": 1499136,
+      "sha256": "c55e99e315a948479f5bc2db8d7965a7d005fff8f54dd04e56cfc187d220a42d"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-cannonlake.dll",
+      "size": 1734144,
+      "sha256": "a8e6f4a28359cfbf52d1c9a87cd642bb9654a4dd9cc911a81fd20e7001c9da97"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-cascadelake.dll",
+      "size": 1703424,
+      "sha256": "8ef6ec69fab61e5aa55f6e0c3412f90f53e995fcf06f03a2a22221079865ae1e"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-cooperlake.dll",
+      "size": 1712640,
+      "sha256": "4d6d509c3889d6624c0206b876b7ec072b4786b689741d1dc1b1d4fa6894a50d"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-haswell.dll",
+      "size": 1505280,
+      "sha256": "b84254a66f4756de57b0a6ae8a17bd1adaca850521b431f5b4ce698a920a27ea"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-icelake.dll",
+      "size": 1711616,
+      "sha256": "e66af300885d4b0cf81672116cd820780457971744edcd90a9d0701e93af1c42"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-ivybridge.dll",
+      "size": 1372672,
+      "sha256": "86c9a42c9e545f1ffa2b267605dcd05ac79ae98f1216ec027ee0905405d9b282"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-piledriver.dll",
+      "size": 1367552,
+      "sha256": "637e043e7154bc390f66c208c57e2d8baf26305bdcb797e3d4441f50e51934b8"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-sandybridge.dll",
+      "size": 1342464,
+      "sha256": "6e19ee5e66d84f31188c6c496f829067570ab228410e8d64cc8d1d58ff3d5910"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-sapphirerapids.dll",
+      "size": 1991168,
+      "sha256": "4ccb6979805b1d03cc2986c617ea89a6562cefc1354488b598108f9c3d9a9083"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-skylakex.dll",
+      "size": 1725440,
+      "sha256": "914c88229d1f021f2be2eb53b7084024a347d81e0e27416caa883690bc3a2d04"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-sse42.dll",
+      "size": 965632,
+      "sha256": "cf509a0d86a4ffcaf17cc6417fd45fdcec19eb8ea940060598d411e7c493cfce"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-x64.dll",
+      "size": 958976,
+      "sha256": "4ec32abc89e0b73f834d8c88a72312bc204762cfe88e6ed8fd586776407c3ce5"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-cpu-zen4.dll",
+      "size": 1720832,
+      "sha256": "ee7463a18ee18bf1a4c8d4df10547a65db672e89ff162b28785d10a4ffc6c799"
+    },
+    {
+      "path": "engine-modern/cpu/ggml-rpc.dll",
+      "size": 234496,
+      "sha256": "fe3a302cb35870f4962afd1bc7c5f283558ee52839163c0edac0cfef72a477a7"
+    },
+    {
+      "path": "engine-modern/cpu/ggml.dll",
+      "size": 78848,
+      "sha256": "3ddf7982c4b0b3810576c4bff90c00288c66d7acd5b483c10ccbb15af07ecddf"
+    },
+    {
+      "path": "engine-modern/cpu/libomp.dll",
+      "size": 856064,
+      "sha256": "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
+    },
+    {
+      "path": "engine-modern/cpu/llama-batched-bench-impl.dll",
+      "size": 62464,
+      "sha256": "07843aaa660bc2716918e17909902bb3f216edad693cfd4af39b5a4806062ef6"
+    },
+    {
+      "path": "engine-modern/cpu/llama-bench-impl.dll",
+      "size": 408576,
+      "sha256": "b86e57057da67519d0f978c4e1700cd40f579e7b0ce416d4f361161695609a1f"
+    },
+    {
+      "path": "engine-modern/cpu/llama-cli-impl.dll",
+      "size": 3417088,
+      "sha256": "988143b5e92fc01408fa4cd7d9250eaa82a6394b9d897f3335bd60a668082088"
+    },
+    {
+      "path": "engine-modern/cpu/llama-common.dll",
+      "size": 8724992,
+      "sha256": "8441aa6e254793ea563ca47e603079361ea7ceed3239bb38fcf599e28a91bb42"
+    },
+    {
+      "path": "engine-modern/cpu/llama-completion-impl.dll",
+      "size": 142336,
+      "sha256": "03c7dc6ece29db723abb5471d34e1a82d247adf817517957f532bc758d7dabfd"
+    },
+    {
+      "path": "engine-modern/cpu/llama-fit-params-impl.dll",
+      "size": 48128,
+      "sha256": "5aa8f32089675a2d8b76ed28f7d7902dc6aaa0c9fd808f4f5edc27ac792fbf64"
+    },
+    {
+      "path": "engine-modern/cpu/llama-perplexity-impl.dll",
+      "size": 198656,
+      "sha256": "16479f8de1df15245330f407af4c4700a5b21d2e704ea3c938ed66545c6fdb92"
+    },
+    {
+      "path": "engine-modern/cpu/llama-quantize-impl.dll",
+      "size": 141312,
+      "sha256": "11f196fba90e14378091ecd8ea816a72625efc66476ac5d5a80732737538a78f"
+    },
+    {
+      "path": "engine-modern/cpu/llama-server-impl.dll",
+      "size": 9881600,
+      "sha256": "ba15af5de5c6dc56747d0e4d29b5cc18f8b64ae8b117e4819dda04ee4addfee6"
+    },
+    {
+      "path": "engine-modern/cpu/llama-server.exe",
+      "size": 10240,
+      "sha256": "7ae98c980b693deafdab30c415e32c8b08cfe0d9877794f117e4f0610e0aa906"
+    },
+    {
+      "path": "engine-modern/cpu/llama.dll",
+      "size": 3987968,
+      "sha256": "bb24061ff2a6dbd973629a0814af486a0223cbce3e76fe4351da34b54cccd55b"
+    },
+    {
+      "path": "engine-modern/cpu/msvcp140.dll",
+      "size": 557728,
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9"
+    },
+    {
+      "path": "engine-modern/cpu/msvcp140_1.dll",
+      "size": 35952,
+      "sha256": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d"
+    },
+    {
+      "path": "engine-modern/cpu/msvcp140_2.dll",
+      "size": 280200,
+      "sha256": "3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9"
+    },
+    {
+      "path": "engine-modern/cpu/msvcp140_atomic_wait.dll",
+      "size": 50304,
+      "sha256": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479"
+    },
+    {
+      "path": "engine-modern/cpu/msvcp140_codecvt_ids.dll",
+      "size": 31872,
+      "sha256": "f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18"
+    },
+    {
+      "path": "engine-modern/cpu/mtmd.dll",
+      "size": 3043840,
+      "sha256": "252d5ed92c2fa2165976908bd9b80a2fb409d912294c95407e07a64ba76f3900"
+    },
+    {
+      "path": "engine-modern/cpu/vcamp140.dll",
+      "size": 418944,
+      "sha256": "52af68f35476bd03d7b97752b01bef358ffdda568d150057d6ce809f77c4f704"
+    },
+    {
+      "path": "engine-modern/cpu/vccorlib140.dll",
+      "size": 352384,
+      "sha256": "19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd"
+    },
+    {
+      "path": "engine-modern/cpu/vcomp140.dll",
+      "size": 193152,
+      "sha256": "55aba23cdcd6484fbb06f4155b8ca75adfce7a881f10afd0c49457165e677164"
+    },
+    {
+      "path": "engine-modern/cpu/vcruntime140.dll",
+      "size": 124544,
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066"
+    },
+    {
+      "path": "engine-modern/cpu/vcruntime140_1.dll",
+      "size": 49792,
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+    },
+    {
+      "path": "engine-modern/cpu/vcruntime140_threads.dll",
+      "size": 38528,
+      "sha256": "219915cf20822f34d5e7c1fdd4e21ae7f3396881096c51036225fb8f84b47afa"
+    },
+    {
+      "path": "engine-modern/vulkan/LICENSE-LLVM-OpenMP",
+      "size": 19741,
+      "sha256": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4"
+    },
+    {
+      "path": "engine-modern/vulkan/concrt140.dll",
+      "size": 324208,
+      "sha256": "2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-base.dll",
+      "size": 842240,
+      "sha256": "0767d53600434834165637773517370f0f767ecfcbe5e8ba3bbee8b9fab25b44"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-alderlake.dll",
+      "size": 1499136,
+      "sha256": "c55e99e315a948479f5bc2db8d7965a7d005fff8f54dd04e56cfc187d220a42d"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-cannonlake.dll",
+      "size": 1734144,
+      "sha256": "a8e6f4a28359cfbf52d1c9a87cd642bb9654a4dd9cc911a81fd20e7001c9da97"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-cascadelake.dll",
+      "size": 1703424,
+      "sha256": "8ef6ec69fab61e5aa55f6e0c3412f90f53e995fcf06f03a2a22221079865ae1e"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-cooperlake.dll",
+      "size": 1712640,
+      "sha256": "4d6d509c3889d6624c0206b876b7ec072b4786b689741d1dc1b1d4fa6894a50d"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-haswell.dll",
+      "size": 1505280,
+      "sha256": "b84254a66f4756de57b0a6ae8a17bd1adaca850521b431f5b4ce698a920a27ea"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-icelake.dll",
+      "size": 1711616,
+      "sha256": "e66af300885d4b0cf81672116cd820780457971744edcd90a9d0701e93af1c42"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-ivybridge.dll",
+      "size": 1372672,
+      "sha256": "86c9a42c9e545f1ffa2b267605dcd05ac79ae98f1216ec027ee0905405d9b282"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-piledriver.dll",
+      "size": 1367552,
+      "sha256": "637e043e7154bc390f66c208c57e2d8baf26305bdcb797e3d4441f50e51934b8"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-sandybridge.dll",
+      "size": 1342464,
+      "sha256": "6e19ee5e66d84f31188c6c496f829067570ab228410e8d64cc8d1d58ff3d5910"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-sapphirerapids.dll",
+      "size": 1991168,
+      "sha256": "4ccb6979805b1d03cc2986c617ea89a6562cefc1354488b598108f9c3d9a9083"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-skylakex.dll",
+      "size": 1725440,
+      "sha256": "914c88229d1f021f2be2eb53b7084024a347d81e0e27416caa883690bc3a2d04"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-sse42.dll",
+      "size": 965632,
+      "sha256": "cf509a0d86a4ffcaf17cc6417fd45fdcec19eb8ea940060598d411e7c493cfce"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-x64.dll",
+      "size": 958976,
+      "sha256": "4ec32abc89e0b73f834d8c88a72312bc204762cfe88e6ed8fd586776407c3ce5"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-cpu-zen4.dll",
+      "size": 1720832,
+      "sha256": "ee7463a18ee18bf1a4c8d4df10547a65db672e89ff162b28785d10a4ffc6c799"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-rpc.dll",
+      "size": 234496,
+      "sha256": "fe3a302cb35870f4962afd1bc7c5f283558ee52839163c0edac0cfef72a477a7"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml-vulkan.dll",
+      "size": 44867072,
+      "sha256": "b9c247678600ceda159ff2288570d556a8692d316b49451f229008752074b903"
+    },
+    {
+      "path": "engine-modern/vulkan/ggml.dll",
+      "size": 78848,
+      "sha256": "3ddf7982c4b0b3810576c4bff90c00288c66d7acd5b483c10ccbb15af07ecddf"
+    },
+    {
+      "path": "engine-modern/vulkan/libomp.dll",
+      "size": 856064,
+      "sha256": "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-batched-bench-impl.dll",
+      "size": 62464,
+      "sha256": "07843aaa660bc2716918e17909902bb3f216edad693cfd4af39b5a4806062ef6"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-bench-impl.dll",
+      "size": 408576,
+      "sha256": "b86e57057da67519d0f978c4e1700cd40f579e7b0ce416d4f361161695609a1f"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-cli-impl.dll",
+      "size": 3417088,
+      "sha256": "988143b5e92fc01408fa4cd7d9250eaa82a6394b9d897f3335bd60a668082088"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-common.dll",
+      "size": 8724992,
+      "sha256": "8441aa6e254793ea563ca47e603079361ea7ceed3239bb38fcf599e28a91bb42"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-completion-impl.dll",
+      "size": 142336,
+      "sha256": "03c7dc6ece29db723abb5471d34e1a82d247adf817517957f532bc758d7dabfd"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-fit-params-impl.dll",
+      "size": 48128,
+      "sha256": "5aa8f32089675a2d8b76ed28f7d7902dc6aaa0c9fd808f4f5edc27ac792fbf64"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-perplexity-impl.dll",
+      "size": 198656,
+      "sha256": "16479f8de1df15245330f407af4c4700a5b21d2e704ea3c938ed66545c6fdb92"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-quantize-impl.dll",
+      "size": 141312,
+      "sha256": "11f196fba90e14378091ecd8ea816a72625efc66476ac5d5a80732737538a78f"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-server-impl.dll",
+      "size": 9881600,
+      "sha256": "ba15af5de5c6dc56747d0e4d29b5cc18f8b64ae8b117e4819dda04ee4addfee6"
+    },
+    {
+      "path": "engine-modern/vulkan/llama-server.exe",
+      "size": 10240,
+      "sha256": "7ae98c980b693deafdab30c415e32c8b08cfe0d9877794f117e4f0610e0aa906"
+    },
+    {
+      "path": "engine-modern/vulkan/llama.dll",
+      "size": 3987968,
+      "sha256": "bb24061ff2a6dbd973629a0814af486a0223cbce3e76fe4351da34b54cccd55b"
+    },
+    {
+      "path": "engine-modern/vulkan/msvcp140.dll",
+      "size": 557728,
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9"
+    },
+    {
+      "path": "engine-modern/vulkan/msvcp140_1.dll",
+      "size": 35952,
+      "sha256": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d"
+    },
+    {
+      "path": "engine-modern/vulkan/msvcp140_2.dll",
+      "size": 280200,
+      "sha256": "3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9"
+    },
+    {
+      "path": "engine-modern/vulkan/msvcp140_atomic_wait.dll",
+      "size": 50304,
+      "sha256": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479"
+    },
+    {
+      "path": "engine-modern/vulkan/msvcp140_codecvt_ids.dll",
+      "size": 31872,
+      "sha256": "f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18"
+    },
+    {
+      "path": "engine-modern/vulkan/mtmd.dll",
+      "size": 3043840,
+      "sha256": "252d5ed92c2fa2165976908bd9b80a2fb409d912294c95407e07a64ba76f3900"
+    },
+    {
+      "path": "engine-modern/vulkan/vcamp140.dll",
+      "size": 418944,
+      "sha256": "52af68f35476bd03d7b97752b01bef358ffdda568d150057d6ce809f77c4f704"
+    },
+    {
+      "path": "engine-modern/vulkan/vccorlib140.dll",
+      "size": 352384,
+      "sha256": "19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd"
+    },
+    {
+      "path": "engine-modern/vulkan/vcomp140.dll",
+      "size": 193152,
+      "sha256": "55aba23cdcd6484fbb06f4155b8ca75adfce7a881f10afd0c49457165e677164"
+    },
+    {
+      "path": "engine-modern/vulkan/vcruntime140.dll",
+      "size": 124544,
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066"
+    },
+    {
+      "path": "engine-modern/vulkan/vcruntime140_1.dll",
+      "size": 49792,
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+    },
+    {
+      "path": "engine-modern/vulkan/vcruntime140_threads.dll",
+      "size": 38528,
+      "sha256": "219915cf20822f34d5e7c1fdd4e21ae7f3396881096c51036225fb8f84b47afa"
+    },
+    {
+      "path": "models/reranker.gguf",
+      "size": 639153184,
+      "sha256": "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48"
+    }
+  ]
+}

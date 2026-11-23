@@ -3,6 +3,8 @@ import 'dart:isolate';
 import 'reader_store.dart' show normalizeArabic;
 import 'local_ai_store.dart';
 import 'local_ai_options.dart';
+import 'local_ai_engine.dart';
+import 'reader_store.dart' show searchExcerpt;
 import 'ai_scope.dart';
 
 String _word(String s)=>s.startsWith('ال')&&s.length>4?s.substring(2):s;
@@ -34,6 +36,7 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
   final budget=math.max(96,math.min(384,limit*4));
   final semantic=vector==null?<AiSource>[]:await store.nearest(vector,limit:budget,documentIds:documentIds,cancelled:cancelled,cacheMegabytes:options.cacheMegabytes);
   if(options.retrieval=='semantic')return semantic.where((s)=>s.score>=options.minSimilarity).take(limit).toList();
+  final fts=await store.lexicalCandidates(query,documentIds:documentIds,limit:budget);
   final lexical=<({AiSource source,double rank})>[];var after=0,scanned=0;
   while(true) {
     if(cancelled?.call()==true)throw StateError('أُوقف البحث');
@@ -57,6 +60,13 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
     if(!sources.containsKey(key)||lexicalRelevance(query,sources[key]!.title,sources[key]!.body)<lexical[i].rank)sources[key]=AiSource(documentId:s.documentId,sequence:s.sequence,title:s.title,body:s.body,date:s.date,score:sources[key]?.body==s.body?(cosines[key]??0):0);
     scores[key]=(scores[key]??0)+1/(60+i)+.015*lexical[i].rank;
   }
+  final ftsHits={for(final hit in await _scorePageInBackground(fts,query,budget))sourceKey(hit.source):hit.source};
+  for(var i=0;i<fts.length;i++) {
+    final key='${fts[i]['document_id']}\u0000${fts[i]['sequence']}';
+    final s=ftsHits[key];if(s==null)continue;
+    sources.putIfAbsent(key,()=>s);
+    scores[key]=(scores[key]??0)+1/(60+i);
+  }
   final remaining=sources.keys.toList();final selected=<AiSource>[],perDoc=<String,int>{};
   while(selected.length<limit&&remaining.isNotEmpty) {
     remaining.sort((a,b){double rank(String k)=>(scores[k]??0)/(options.diversify?1+.35*(perDoc[sources[k]!.documentId]??0):1);final c=rank(b).compareTo(rank(a));return c==0?a.compareTo(b):c;});
@@ -64,7 +74,9 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
     if(selected.any((old)=>normalizeArabic(old.body)==normalizeArabic(s.body)))continue;
     selected.add(s);perDoc[s.documentId]=(perDoc[s.documentId]??0)+1;
   }
-  store.lastSearchInfo='بحث هجين: $scanned فقرة ممسوحة؛ ${semantic.length} مرشح دلالي و${lexical.length} لفظي؛ ${selected.length} نتائج بعد الدمج وإزالة التكرار. الصفر الدلالي يعني مطابقة لفظية دون متجه فائز.';
+  store.lastSearchInfo='بحث هجين + ${store.ftsAvailable==true?'FTS5/BM25':'مسح لفظي بديل'}: $scanned فقرة ممسوحة؛ ${semantic.length} مرشح دلالي و${lexical.length} لفظي؛ ${selected.length} نتائج بعد الدمج وإزالة التكرار. الصفر الدلالي يعني مطابقة لفظية دون متجه فائز.';
+  if(cancelled?.call()==true)throw AiCancelled();
+  if((await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value']!=revision)throw StateError('تغيرت المكتبة أثناء ترتيب البحث؛ أعد المحاولة');
   return selected;
 }
 
@@ -82,4 +94,25 @@ List<({AiSource source,double rank})> _scorePage(List<Map<String,Object?>> rows,
     }
   lexical.sort((a,b)=>b.rank.compareTo(a.rank));
   return lexical.take(budget).toList();
+}
+
+/// Model reranking changes order only: source IDs, body and cosine are preserved.
+/// Failure is explicit; it is never presented as successful model reranking.
+Future<List<AiSource>> rerankEvidence(AiBackend backend, String query,
+  List<AiSource> candidates, {int batchSize=32, bool Function()? cancelled}) async {
+  if (candidates.isEmpty) return [];
+  if (backend is! AiRerankBackend) throw StateError('المحرك لا يدعم إعادة الترتيب');
+  final scores=<int,double>{};
+  for(var start=0;start<candidates.length;start+=batchSize.clamp(1,64)) {
+    if(cancelled?.call()==true) throw AiCancelled();
+    final batch=candidates.skip(start).take(batchSize.clamp(1,64)).toList();
+    final documents=[for(final s in batch)
+      '${String.fromCharCodes(s.title.runes.take(140))}\n${searchExcerpt(s.body,retrievalTerms(query).join(' '),mode:'any',maxLength:1000)}'];
+    final result=await (backend as AiRerankBackend).rerank(query,documents);
+    if(cancelled?.call()==true) throw AiCancelled();
+    final checked=parseAiRanks({'results':[for(final r in result){'index':r.index,'relevance_score':r.score}]},batch.length);
+    for(final r in checked) {scores[start+r.index]=r.score;}
+  }
+  final indices=List.generate(candidates.length,(i)=>i)..sort((a,b){final c=scores[b]!.compareTo(scores[a]!);return c==0?a.compareTo(b):c;});
+  return [for(final i in indices)candidates[i]];
 }

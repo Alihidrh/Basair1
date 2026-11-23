@@ -19,7 +19,8 @@ class LocalAiService {
   final AiBackend backend;
   final AiOptions options;
   String timingReport='';
-  Future<String> _generate(List<Map<String,String>> messages,{int maxTokens=320,void Function(String)? onText}) async {
+  Future<String> _generate(List<Map<String,String>> messages,{int maxTokens=320,bool analysis=false,void Function(String)? onText}) async {
+    if(analysis&&backend is AiAnalysisBackend)return (backend as AiAnalysisBackend).completeAnalysis(messages,maxTokens:maxTokens,onText:onText);
     if(backend is AiStreamingBackend)return (backend as AiStreamingBackend).completeStreaming(messages,maxTokens:maxTokens,onText:onText);
     final result=await backend.complete(messages,maxTokens:maxTokens);onText?.call(result);return result;
   }
@@ -155,7 +156,17 @@ class LocalAiService {
       }
       queryVector=vector;
     }
-    if(mode!='free')sources.addAll(await retrieveEvidence(store,query,vector:queryVector,documentIds:documentIds,limit:mode=='semantic'?96:options.evidenceCount,options:options,cancelled:()=>epoch!=_epoch));
+    final revision=mode=='free'?null:(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
+    if(mode!='free') {
+      final wanted=mode=='semantic'?96:options.evidenceCount;
+      var found=await retrieveEvidence(store,query,vector:queryVector,documentIds:documentIds,limit:options.reranking?options.rerankCandidates:wanted,options:options,cancelled:()=>epoch!=_epoch);
+      if(options.reranking && found.isNotEmpty) {
+        onStatus?.call('إعادة ترتيب الأدلة بنموذج محلي متخصص…');
+        found=await rerankEvidence(backend,query,found,cancelled:()=>epoch!=_epoch);
+      }
+      sources.addAll(found.take(wanted));
+      if((await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value']!=revision)throw StateError('تغيرت المكتبة أثناء إعادة الترتيب؛ أعد السؤال');
+    }
     _check(epoch);
     if(mode=='semantic') {
       final text=sources.isEmpty?'لا توجد نتائج مطابقة في النطاق الحالي. غيّر السؤال أو النطاق، أو استكمل الفهرسة.':sources.asMap().entries.map((e)=>
@@ -184,7 +195,7 @@ ${groundingInstruction(options.grounding)}
     final response=await _generate([
       {'role':'system','content':system},...prior,
       {'role':'user','content':'<library_data>\n$evidence\n</library_data>\n<user_conversation_data>\n$external\n</user_conversation_data>\nالسؤال الحالي: $query'},
-    ],maxTokens:options.outputTokens,onText:onText);
+    ],maxTokens:mode=='analysis'||mode=='reasoning'?options.analysisTokens:options.outputTokens,analysis:mode=='analysis'||mode=='reasoning',onText:onText);
     _check(epoch);
     timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
     final bad=RegExp(r'\[(\d+)\]').allMatches(response).any((m){final n=int.parse(m[1]!);return n<1||n>sources.length;});

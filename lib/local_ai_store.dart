@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'database.dart';
 import 'original_data.dart';
+import 'reader_store.dart' show normalizeArabic;
 
 const semanticModelId='qwen3-embedding-0.6b-q8_0-1024-chunk650-v1';
 
@@ -102,6 +103,48 @@ class LocalAiStore {
     await db.rawInsert('INSERT OR IGNORE INTO ai_corpus_revision VALUES(1,0)');
     for(final table in ['segments','documents','document_categories','category_nodes']){for(final event in ['INSERT','UPDATE','DELETE']){await db.execute('CREATE TRIGGER IF NOT EXISTS ai_corpus_${table}_$event AFTER $event ON $table BEGIN UPDATE ai_corpus_revision SET value=value+1 WHERE id=1; END');}}
     _initialized=true;
+  }
+  bool? ftsAvailable;
+  Future<void> ensureLexicalIndex() async {
+    if(ftsAvailable!=null)return;
+    String textSql(String value) {
+      for(final c in ['أ','إ','آ','ٱ']) {value="replace($value,'$c','ا')";}
+      value="replace($value,'ى','ي')";
+      for(final rune in [...List.generate(21,(i)=>0x64b+i),0x670,0x640]) {
+        value="replace($value,'${String.fromCharCode(rune)}','')";
+      }
+      return 'lower($value)';
+    }
+    try {
+      await db.transaction((tx) async {
+        await tx.execute("CREATE VIRTUAL TABLE IF NOT EXISTS ai_fts_v1 USING fts5(title,body,tokenize='unicode61')");
+        final title=textSql('(SELECT title FROM documents WHERE id=NEW.document_id)');
+        final body=textSql('NEW.body');
+        await tx.execute('CREATE TRIGGER IF NOT EXISTS ai_fts_insert AFTER INSERT ON segments BEGIN INSERT INTO ai_fts_v1(rowid,title,body) VALUES(NEW.id,$title,$body); END');
+        await tx.execute('CREATE TRIGGER IF NOT EXISTS ai_fts_update AFTER UPDATE OF body,document_id ON segments BEGIN DELETE FROM ai_fts_v1 WHERE rowid=OLD.id; INSERT INTO ai_fts_v1(rowid,title,body) VALUES(NEW.id,$title,$body); END');
+        await tx.execute('CREATE TRIGGER IF NOT EXISTS ai_fts_delete AFTER DELETE ON segments BEGIN DELETE FROM ai_fts_v1 WHERE rowid=OLD.id; END');
+        await tx.execute('CREATE TRIGGER IF NOT EXISTS ai_fts_title AFTER UPDATE OF title ON documents BEGIN UPDATE ai_fts_v1 SET title=${textSql('NEW.title')} WHERE rowid IN (SELECT id FROM segments WHERE document_id=NEW.id); END');
+        final ready=await tx.query('local_meta',where:'key=?',whereArgs:['ai_fts_v1_ready']);
+        if(ready.isEmpty) {
+          await tx.delete('ai_fts_v1');
+          await tx.execute('INSERT INTO ai_fts_v1(rowid,title,body) SELECT s.id,${textSql('d.title')},${textSql('s.body')} FROM segments s JOIN documents d ON d.id=s.document_id');
+          await tx.insert('local_meta',{'key':'ai_fts_v1_ready','value':'1'});
+        }
+      });
+      ftsAvailable=true;
+    } on DatabaseException catch(e) {
+      if(!e.toString().contains('no such module: fts5'))rethrow;
+      ftsAvailable=false; // The existing full lexical scan remains available.
+    }
+  }
+  Future<List<Map<String,Object?>>> lexicalCandidates(String query,{List<String>? documentIds,int limit=96}) async {
+    await ensureLexicalIndex();
+    if(ftsAvailable!=true||limit<=0)return [];
+    final terms=normalizeArabic(query).split(RegExp(r'[^\u0621-\u064Aa-z0-9]+')).where((t)=>t.length>1).toSet().take(24);
+    if(terms.isEmpty)return [];
+    // Quoted individual tokens prevent user text becoming an FTS expression.
+    final match=terms.map((t)=>'"$t"').join(' OR ');
+    return db.rawQuery('SELECT s.id,s.document_id,s.sequence,s.body,d.title,d.date_text FROM ai_fts_v1 JOIN segments s ON s.id=ai_fts_v1.rowid JOIN documents d ON d.id=s.document_id WHERE ai_fts_v1 MATCH ?${scopeSql(documentIds)} ORDER BY bm25(ai_fts_v1,2.0,1.0),s.id LIMIT ?',[match,...scopeArgs(documentIds),limit.clamp(1,384)]);
   }
   Future<Map<int,List<double>>> partialVectors(int segment,List<String> chunks) async {
     final rows=await db.query('ai_pending_vectors',where:'segment_id=? AND model=?',whereArgs:[segment,semanticModelId]);

@@ -6,6 +6,7 @@ import 'ai_scope.dart';
 import 'ai_scope_dialog.dart';
 import 'local_ai_research_page.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' show ConflictAlgorithm;
@@ -36,6 +37,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   int selectionEpoch=0;
   int indexed=0,total=0,chunks=0;
   String status='تهيئة الذاكرة المحلية…',mode='chat',acceleration='auto',directory='';
+  String jaisModelFile='';
   bool ready=false,busy=false;
   AiOptions options=const AiOptions();
   AiScope scope=const AiScope();
@@ -60,8 +62,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> initialize() async {
     try {
       await store.initialize();
-      final settings=await widget.library.db.query('local_meta',where:'key IN (?,?,?)',whereArgs:['ai_directory','ai_acceleration','ai_performance']);
-      for(final setting in settings){if(setting['key']=='ai_directory')directory=setting['value'] as String;if(setting['key']=='ai_acceleration')acceleration=setting['value'] as String;}
+      final settings=await widget.library.db.query('local_meta',where:'key IN (?,?,?,?)',whereArgs:['ai_directory','ai_acceleration','ai_performance','ai_jais_model']);
+      for(final setting in settings){if(setting['key']=='ai_jais_model')jaisModelFile=setting['value'] as String;if(setting['key']=='ai_directory')directory=setting['value'] as String;if(setting['key']=='ai_acceleration')acceleration=setting['value'] as String;}
       final performance=settings.where((s)=>s['key']=='ai_performance');
       if(performance.isNotEmpty){try{options=AiOptions.fromJson(jsonDecode(performance.single['value'] as String) as Map<String,dynamic>);}catch(_){}}
       configure();await refresh();
@@ -69,7 +71,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
   void configure() {
-    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
+    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options);
   }
   Future<void> refresh() async {
@@ -124,7 +126,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await refresh();
     if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;});
   }
-  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations'])k:options.toJson()[k]}});}
+  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}});}
   Future<void> selectSources() async {
     if(busy||!ready)return;
     final result=await chooseAiScope(context,widget.library,scope);if(result==null||!mounted)return;
@@ -143,7 +145,11 @@ class _LocalAiPageState extends State<LocalAiPage> {
         items:choices.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:(v){if(v!=null)setDialog(()=>draft[field]=v);});
       final preview=AiOptions.fromJson(draft);
       return AlertDialog(title:const Text('السرعة والذاكرة والمهل'),content:SizedBox(width:580,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        select<String>('grounding','مرجعية الإجابة',{'library':'المكتبة مرجعية معتمدة داخل العمل','evidence':'وصف الأدلة مع تمييز موقف المصدر'}),
+        Text('نموذج التحليل الحالي: ${preview.usesJais?'Jais 3 7B':'Qwen3 4B — توافق الإصدارات السابقة'}'),
+        SwitchListTile(key:const Key('ai-opt-reranking'),value:preview.reranking,title:const Text('إعادة ترتيب الأدلة بنموذج Qwen3-Reranker محلي'),subtitle:const Text('يتطلب ملحق المحرك الحديث والنموذج. الفشل يظهر صراحة دون ادعاء إعادة ترتيب ناجحة.'),onChanged:(v)=>setDialog(()=>draft['reranking']=v)),
+        select<int>('rerankCandidates','عدد مرشحي إعادة الترتيب',{for(final n in {16,24,32,40,64,preview.rerankCandidates})n:'$n'}),
+        const SizedBox(height:10),select<int>('analysisTokens','ميزانية التحليل والمقارنة — مستقلة عن الدردشة',{for(final n in {256,512,768,1024,1536,2048,preview.analysisTokens})n:'$n رمز'}),
+        const SizedBox(height:10),select<String>('grounding','مرجعية الإجابة',{'library':'المكتبة مرجعية معتمدة داخل العمل','evidence':'وصف الأدلة مع تمييز موقف المصدر'}),
         const SizedBox(height:10),select<String>('retrieval','طريقة الاسترجاع',{'hybrid':'هجين: دلالة + كلمات + عناوين (موصى به)','semantic':'دلالي فقط'}),
         const SizedBox(height:10),select<double>('minSimilarity','الحد الأدنى للتشابه الدلالي — ليس احتمال صحة',{for(final n in {0.0,.2,.25,.35,.5,preview.minSimilarity})n:'$n'}),
         const SizedBox(height:10),select<double>('temperature','حرارة الصياغة — الأقل أكثر ثباتًا',{for(final n in {0.0,.1,.25,.5,preview.temperature})n:'$n'}),
@@ -154,7 +160,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         Text('سياق مطلوب ${preview.context}؛ فعليًا حتى ${preview.memorySafety?4096:preview.context} مع إعداد الأمان. حد الدردشة ${preview.outputTokens} رمز؛ البحث المطول مستقل.'),
         SwitchListTile(key:const Key('ai-opt-memorySafety'),value:preview.memorySafety,title:const Text('أمان الذاكرة — موصى به'),subtitle:const Text('يبدأ بسياق لا يتجاوز 4096 ويعطّل CPU_REPACK لتجنب نسخ الأوزان في RAM. لا يقلّل طول البحث المكتوب على دفعات. تعطيله للخبراء قد يتطلب ذاكرة كبيرة.'),onChanged:(v)=>setDialog(()=>draft['memorySafety']=v)),
         const SizedBox(height:12),select<int>('threads','خيوط CPU',{0:'تلقائي',for(var i=1;i<=32;i++)i:'$i'}),
-        const SizedBox(height:12),select<int>('gpuLayers','طبقات GPU المطلوبة — يتطلب اختيار Vulkan',{for(final n in {0,10,20,35,99,preview.gpuLayers})n:n==0?'0 — CPU فقط':n==99?'99 — محاولة تحميل جميع الطبقات':'$n طبقة'}),
+        const SizedBox(height:12),select<int>('gpuLayers','طبقات GPU المطلوبة — يتطلب اختيار Vulkan',{for(final n in {0,4,8,10,20,35,99,preview.gpuLayers})n:n==0?'0 — CPU فقط':n==99?'99 — محاولة تحميل جميع الطبقات':'$n طبقة'}),
         const SizedBox(height:12),select<int>('embeddingBatch','حجم دفعة الفهرسة',{1:'1 — ذاكرة أقل',2:'2 — افتراضي',4:'4 — ذاكرة أكثر؛ قلّله عند فشل الدفعة'}),
         const SizedBox(height:12),select<int>('prefillSeconds','مهلة بدء النموذج/أول نص',{for(final n in {30,60,180,300,600,900,preview.prefillSeconds})n:'$n ثانية'}),
         const SizedBox(height:12),select<int>('idleSeconds','مهلة توقف النص بعد بدء البث',{for(final n in {15,60,120,300,600,preview.idleSeconds})n:'$n ثانية'}),
@@ -167,6 +173,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   Future<void> settings() async {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
+      SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
+      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
+      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'legacy'),child:const Text('العودة إلى نموذج التحليل القديم دون حذف البيانات')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'performance'),child:const Text('خيارات السرعة والذاكرة والمهل')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'diagnostic'),child:const Text('نسخ تشخيص الأداء دون النصوص')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'benchmark'),child:const Text('اختبار رد قصير — قياس فعلي على جهازك')),
@@ -183,15 +192,36 @@ class _LocalAiPageState extends State<LocalAiPage> {
       await run(() async {final result=await service.answer('أجب بكلمة واحدة فقط: جاهز',mode:'free',onText:showPartial);
         partialText='';updateStatus('اختبار الرد: ${result.text}\n${service.timingReport}');});return;
     }
+    if(choice=='jais-download') {
+      await launchUrl(Uri.parse('https://huggingface.co/IFM/Jais-3-7B-GGUF/resolve/370ec6f29fb98f0bc2be0f82d32499433f973d60/Jais-3-7B-Q4_K_M.gguf?download=true'),mode:LaunchMode.externalApplication);
+      return;
+    }
+    if(choice=='jais') {
+      if(!await confirm('اختر Jais-3-7B-Q4_K_M.gguf من المصدر الرسمي. لا يُنسخ الملف الكبير؛ احتفظ به في مكان ثابت. سيتحول التحليل إلى CPU وتفعّل إعادة الترتيب وميزانية تحليل مستقلة. يلزم ملحق المحرك الحديث. لا يُحذف الفهرس أو النموذج القديم.'))return;
+      final file=await openFile(acceptedTypeGroups:[const XTypeGroup(label:'GGUF',extensions:['gguf'])]);
+      if(file==null||!mounted)return;
+      var verified=false;
+      await run(() async {
+        updateStatus('فحص SHA256 لملف Jais الكبير؛ انتظر اكتمال القراءة دون تحميله في RAM…');
+        await verifyAiModel(File(file.path),bytes:jaisModelBytes,hash:jaisModelSha256);
+        verified=true;
+      });
+      if(!verified||!mounted)return;
+      jaisModelFile=file.path;
+      options=AiOptions.fromJson({...options.toJson(),'chatModel':'jais3','profile':'balanced','gpuLayers':0,'reranking':true,'analysisTokens':1024,'singleModel':true,'memorySafety':true,'prefillSeconds':600});
+      acceleration='cpu';
+    }
+    if(choice=='legacy')options=AiOptions.fromJson({...options.toJson(),'chatModel':'legacy','reranking':false});
     if(choice=='performance'){final result=await performanceDialog();if(result==null||!mounted)return;options=result;}
     if(choice=='verify') {
-      await run(() async {if(engine is LocalAiEngine){await (engine as LocalAiEngine).checkFiles();updateStatus('ملفات GGUF موجودة. بصمات SHA256 للمراجعة في ai/BUNDLE_MANIFEST.json.');}});return;
+      await run(() async {if(engine is LocalAiEngine){await (engine as LocalAiEngine).checkFiles();updateStatus('ترويسات GGUF موجودة؛ ليس هذا اختبار تحميل أو جودة. بصمات الملحق الحديث في ai/MODERN_BUNDLE_MANIFEST.json.');}});return;
     }
     if(choice=='folder') {
       if(!await confirm('المجلد يحتوي محركًا تنفيذيًا محليًا. اختر فقط مجلد ai المرفق بالإصدار أو حزمة تثق بها.'))return;
       final path=await getDirectoryPath();if(path==null||!mounted)return;directory=path;
-    } else if(choice!='performance'){acceleration=choice;}
+    } else if(!['performance','jais','legacy'].contains(choice)){acceleration=choice;}
     await engine.stop();
+    await widget.library.db.insert('local_meta',{'key':'ai_jais_model','value':jaisModelFile},conflictAlgorithm:ConflictAlgorithm.replace);
     await widget.library.db.insert('local_meta',{'key':'ai_directory','value':directory},conflictAlgorithm:ConflictAlgorithm.replace);
     await widget.library.db.insert('local_meta',{'key':'ai_acceleration','value':acceleration},conflictAlgorithm:ConflictAlgorithm.replace);
     await widget.library.db.insert('local_meta',{'key':'ai_performance','value':jsonEncode(options.toJson())},conflictAlgorithm:ConflictAlgorithm.replace);
@@ -202,7 +232,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes,initialDocumentIds:sourceIds,initialGrounding:options.grounding)));
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes,initialDocumentIds:sourceIds,initialGrounding:options.grounding,initialReranking:options.reranking)));
     if(mounted)await refresh();
   }
   Future<void> deleteConversation() async {
@@ -277,7 +307,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Widget workspace()=>Column(children:[
     Padding(padding:const EdgeInsets.fromLTRB(10,4,10,0),child:Wrap(spacing:10,runSpacing:6,crossAxisAlignment:WrapCrossAlignment.center,children:[
       TextButton.icon(key:const Key('ai-scope'),onPressed:busy||!ready?null:selectSources,icon:const Icon(Icons.filter_alt_outlined,color:originalGold,size:18),label:Text(mode=='free'?'دردشة عامة: لا تستخدم المصادر':scope.restricted?'المصادر: ${sourceIds?.length??0} مواد':'المصادر: كل المكتبة',style:const TextStyle(color:originalGold,fontSize:12))),
-      Text('الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
+      Text('${options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
       TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
       IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
       if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){service.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),
