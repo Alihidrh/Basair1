@@ -335,8 +335,9 @@ void main() {
   test(
     'real direct process receives only --version from a spaced Unicode path',
     () async {
-      if (Platform.isWindows)
+      if (Platform.isWindows) {
         return; // POSIX fixture, not Windows certification.
+      }
       await exe.writeAsString(
         '#!/bin/sh\n[ "\$#" -eq 1 ] && [ "\$1" = "--version" ] || exit 7\nprintf "version: 9000 (fixture)\\n"\n',
       );
