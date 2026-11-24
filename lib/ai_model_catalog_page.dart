@@ -267,13 +267,15 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
                 if (scanning)
                   OutlinedButton(
                     key: const Key('catalog-cancel'),
-                    onPressed: () {
-                      control?.cancel();
-                      setState(
-                        () => status =
-                            'طلب الإلغاء… ينتظر اكتمال قراءة الملف الجاري دون اعتماد النتائج.',
-                      );
-                    },
+                    onPressed: saving
+                        ? null
+                        : () {
+                            control?.cancel();
+                            setState(
+                              () => status =
+                                  'طلب الإلغاء… ينتظر اكتمال قراءة الملف الجاري دون اعتماد النتائج.',
+                            );
+                          },
                     child: const Text('إلغاء الاكتشاف'),
                   ),
                 if (loading)
