@@ -489,10 +489,29 @@ void main() {
     test(
       'research saves selected model and refuses mixed-model resume before generation',
       () async {
+        // Starting a local research job now fingerprints its engine bundle.
+        // These inert files are sufficient: this test must never run inference.
+        final executable = await File(
+          '${root.path}/research-engine.exe',
+        ).writeAsString('synthetic research engine');
+        var launches = 0;
+        Future<Process> refuseLaunch(
+          String executable,
+          List<String> arguments,
+          String workingDirectory,
+          Map<String, String> environment,
+        ) async {
+          launches++;
+          throw StateError('model mismatch must be rejected before generation');
+        }
+
         final jais = LocalAiEngine(
+          acceleration: 'cpu',
+          paths: AiLocalPaths(modernCpu: executable.path),
           options: const AiOptions(chatModel: 'jais3'),
+          launchProcess: refuseLaunch,
         );
-        final old = LocalAiEngine();
+        final old = LocalAiEngine(launchProcess: refuseLaunch);
         try {
           final research = LocalAiResearch(store, jais);
           final job = await research.start(
@@ -507,9 +526,21 @@ void main() {
             jsonDecode(row['options'] as String) as Map<String, dynamic>,
           );
           expect(saved.model, 'jais3');
+          expect(saved.runtimeIdentity, startsWith('basair-research-runtime-v1:'));
           await expectLater(
             LocalAiResearch(store, old).run(job),
-            throwsStateError,
+            throwsA(
+              isA<StateError>().having(
+                (error) => error.message,
+                'model mismatch reason',
+                contains('هذا البحث بدأ بنموذج jais3'),
+              ),
+            ),
+          );
+          expect(launches, 0);
+          expect(
+            (await research.jobs()).firstWhere((r) => r['id'] == job),
+            row,
           );
         } finally {
           await jais.stop();
