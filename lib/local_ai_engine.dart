@@ -77,6 +77,13 @@ abstract interface class AiResearchRuntimeBackend {
   void releaseResearchRuntime();
 }
 
+/// Chat holds the same exclusive local-files lease as research, with its own ID.
+abstract interface class AiChatRuntimeBackend {
+  Future<String> prepareChatRuntime({bool includeRetrieval = true, bool includeReranker = false});
+  Future<void> validateChatRuntime();
+  void releaseChatRuntime();
+}
+
 /// Scores must refer to the original input indices, never generated source IDs.
 class AiRank {
   const AiRank(this.index, this.score);
@@ -415,7 +422,8 @@ class LocalAiEngine
         AiResearchBackend,
         AiRerankBackend,
         AiAnalysisBackend,
-        AiResearchRuntimeBackend {
+        AiResearchRuntimeBackend,
+        AiChatRuntimeBackend {
   LocalAiEngine({
     Directory? directory,
     this.acceleration = 'auto',
@@ -494,6 +502,16 @@ class LocalAiEngine
     } on WeightCancelled { throw AiCancelled(); }
     finally { _runtimeHash = null; _preparingRuntime = false; }
   }
+
+  @override
+  Future<String> prepareChatRuntime({bool includeRetrieval = true, bool includeReranker = false}) async =>
+      chatRuntimeId(await prepareResearchRuntime(includeRetrieval: includeRetrieval, includeReranker: includeReranker));
+
+  @override
+  Future<void> validateChatRuntime() => validateResearchRuntime();
+
+  @override
+  void releaseChatRuntime() => releaseResearchRuntime();
 
   @override
   Future<void> validateResearchRuntime() async {

@@ -200,6 +200,36 @@ void main() {
     },
   );
   test(
+    'chat and research share an exclusive lease but have distinct stable IDs',
+    () async {
+      await engineFixture();
+      final local = engine();
+      final chat = await local.prepareChatRuntime(includeRetrieval: false);
+      expect(parseChatRuntimeIdentity(chat), chat);
+      await expectLater(
+        local.prepareResearchRuntime(includeRetrieval: false),
+        throwsStateError,
+      );
+      await local.validateChatRuntime();
+      local.releaseChatRuntime();
+      final research = await local.prepareResearchRuntime(
+        includeRetrieval: false,
+      );
+      expect(chatRuntimeId(research), chat);
+      local.releaseResearchRuntime();
+      expect(await local.prepareChatRuntime(includeRetrieval: false), chat);
+      local.releaseChatRuntime();
+      final configured = engine(options: const AiOptions(temperature: .5));
+      expect(
+        await configured.prepareChatRuntime(includeRetrieval: false),
+        isNot(chat),
+      );
+      configured.releaseChatRuntime();
+      await configured.stop();
+      await local.stop();
+    },
+  );
+  test(
     'missing fallback appearing and cancellation invalidate active guard',
     () async {
       await engineFixture();

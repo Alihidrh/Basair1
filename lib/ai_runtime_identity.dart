@@ -130,6 +130,29 @@ Future<AiRuntimeBundle> fingerprintAiRuntime(
   );
 }
 
+const chatRuntimeContextKey = 'chatRuntimeIdentity';
+
+String? parseChatRuntimeIdentity(Object? value) {
+  if (value == null) return null;
+  if (value is! String ||
+      !RegExp(r'^basair-chat-runtime-v1:[0-9a-f]{64}$').hasMatch(value)) {
+    throw const FormatException('بصمة بيئة المحادثة غير صالحة؛ لم تُحذف');
+  }
+  return value;
+}
+
+/// Separate purpose/version domain; does not change existing P5 research IDs.
+String chatRuntimeId(String researchIdentity) {
+  if (!RegExp(r'^basair-research-runtime-v1:[0-9a-f]{64}$')
+      .hasMatch(researchIdentity)) {
+    throw const FormatException('بصمة ملفات التشغيل غير صالحة');
+  }
+  return 'basair-chat-runtime-v1:${sha256.convert(utf8.encode(jsonEncode({
+    'purpose': 'chat-session-v1',
+    'runtime': researchIdentity,
+  })))}';
+}
+
 String researchRuntimeId(
   Map<String, AiRuntimeBundle?> bundles,
   Map<String, Object?> config,

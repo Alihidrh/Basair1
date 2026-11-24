@@ -18,6 +18,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' show ConflictAlgorithm;
 import 'database.dart';
 import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
+import 'local_ai_chat.dart';
+import 'ai_runtime_identity.dart';
 import 'local_ai_store.dart';
 import 'original_theme.dart';
 
@@ -33,6 +35,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
   late final store=LocalAiStore(widget.library);
   late AiBackend engine;
   late LocalAiService service;
+  late LocalAiChat chat;
+  String? selectedRuntimeIdentity;
   final question=TextEditingController(),attachment=TextEditingController();
   final scroll=ScrollController();
   final chatFilter=TextEditingController();
@@ -84,6 +88,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   void configure() {
     engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options);
+    chat=LocalAiChat(store,service,onStatus:updateStatus);
   }
   Future<void> refresh() async {
     sourceIds=await scope.resolve(widget.library);
@@ -113,31 +118,38 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final text=question.text.trim();
     if(text.isEmpty){updateStatus('اكتب سؤالًا أو مهمة تحليل أولًا');return;}
     if(text.runes.length>3000||attachment.text.runes.length>60000){updateStatus('حد السؤال 3000 حرف، والنص المرفق 60000 حرف');return;}
-    final prior=messages.map((m)=>{'role':m['role'].toString(),'content':m['content'].toString()}).toList();
-    session??=await store.createSession(String.fromCharCodes(text.runes.take(70)));
-    await persistContext();
-    await store.addMessage(session!,'user',attachment.text.isEmpty?text:'$text\n\n[نص/محادثة للتحليل]\n${attachment.text}');
-    final current=await store.messages(session!);
-    final updatedSessions=await store.sessions();
-    if(mounted)setState((){messages=current;sessions=updatedSessions;});
     partialText='';
-    final reply=await service.answer(text,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,history:prior,onText:showPartial);
-    await store.addMessage(session!,'assistant',reply.text,sources:reply.sources);
-    final updated=await store.messages(session!);
-    if(mounted){setState((){messages=updated;partialText='';question.clear();attachment.clear();status='اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.';});
-      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&scroll.hasClients)scroll.jumpTo(scroll.position.maxScrollExtent);});}
-  },persistPartial:true);
+    try {
+      await chat.send(text,session:session,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,
+        context:conversationContext(),onAccepted:(id) async {
+          if(mounted)setState(()=>session=id);
+          final current=await store.messages(id),saved=await store.sessionContext(id);
+          if(mounted)setState((){messages=current;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);});
+        },onText:showPartial);
+      if(mounted){setState((){question.clear();attachment.clear();status='اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.';});}
+    } finally {
+      // Rejected fingerprints add no question. Interrupted turns retain only
+      // explicitly unverified partial output, never prompt history.
+      if(session!=null){
+        final updated=await store.messages(session!);
+        final saved=await store.sessionContext(session!);
+        if(mounted)setState((){messages=updated;partialText='';selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);});
+      }
+    }
+    if(mounted)WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&scroll.hasClients)scroll.jumpTo(scroll.position.maxScrollExtent);});
+  });
   Future<void> chooseSession(int? id) async {
     if(busy)return;
     final request=++selectionEpoch;
-    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';});return;}
+    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;});return;}
     final rows=await store.messages(id);
     if(!mounted||request!=selectionEpoch)return;
-    {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;mode=['chat','semantic','analysis','reasoning','free'].contains(saved['mode'])?saved['mode'] as String:'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
+    {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);mode=['chat','semantic','analysis','reasoning','free'].contains(saved['mode'])?saved['mode'] as String:'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
     await refresh();
     if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;});
   }
-  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}});}
+  Map<String,dynamic> conversationContext()=>{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}};
+  Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,conversationContext());}
   Future<void> selectSources() async {
     if(busy||!ready)return;
     final result=await chooseAiScope(context,widget.library,scope);if(result==null||!mounted)return;
@@ -308,7 +320,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     }
     if(choice=='paths'){await pathSettings();return;}
     if(choice=='diagnostic'){await copyDiagnostic();return;}
-    if(choice=='unload'){service.cancel();store.closeSearch();updateStatus('فُرغت النماذج وذاكرة البحث؛ ستُحمّل عند الطلب دون حذف الفهرس.');return;}
+    if(choice=='unload'){chat.cancel();store.closeSearch();updateStatus('فُرغت النماذج وذاكرة البحث؛ ستُحمّل عند الطلب دون حذف الفهرس.');return;}
     if(choice=='benchmark'){
       await run(() async {final result=await service.answer('أجب بكلمة واحدة فقط: جاهز',mode:'free',onText:showPartial);
         partialText='';updateStatus('اختبار الرد: ${result.text}\n${service.timingReport}');});return;
@@ -349,7 +361,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await persistContext();
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
-  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){service.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();super.dispose();}
+  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();super.dispose();}
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
@@ -431,8 +443,14 @@ class _LocalAiPageState extends State<LocalAiPage> {
       Text('${options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
       TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
       IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
-      if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){service.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),
+      if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),
     ])),
+    if(session!=null)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(
+      key:const Key('ai-chat-runtime'),icon:const Icon(Icons.fingerprint,size:17),
+      label:Text(selectedRuntimeIdentity==null?'محادثة بلا بصمة تشغيل — لا ختم بأثر رجعي':'محادثة مرتبطة ببصمة ملفات التشغيل',style:const TextStyle(fontSize:12)),
+      onPressed:()=>showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('بيئة المحادثة'),content:SelectableText(
+        selectedRuntimeIdentity==null?'الرسائل السابقة قابلة للقراءة والنسخ. المحرك المحلي يتطلب محادثة جديدة قبل الإرسال بدل نسبة البيئة الحالية إلى رسائل سابقة.':'$selectedRuntimeIdentity\nبصمة EXE وDLL المجاورة ومرشحي الأدوار وإعدادات المحرك؛ تعاد قراءتها قبل كل رسالة. ليست هوية أوزان عامة أو تعريف GPU أو إثبات المحرك المنفذ فعليًا. تغيير الوضع أو الخيارات قد يستلزم محادثة جديدة.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))])),
+    )),
     if(busy)const LinearProgressIndicator(color:originalGold,minHeight:2),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Align(alignment:AlignmentDirectional.centerStart,child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:32),child:SingleChildScrollView(child:SelectableText('$status${busy?' • ${operationTime.elapsed.inSeconds} ث':''}',key:const Key('ai-status'),style:const TextStyle(color:basairMuted,fontSize:12)))))),
     if(mode!='free'&&indexed<total)const Padding(padding:EdgeInsets.only(top:4),child:Text('الفهرس جزئي؛ استكمل الفهرسة أو استخدم المراجعة الشاملة في مختبر البحوث.',style:TextStyle(color:originalGold,fontSize:12))),

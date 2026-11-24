@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'local_ai_search.dart';
 import 'ai_scope.dart';
+import 'ai_runtime_identity.dart';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -55,6 +56,17 @@ class AiSource {
   Map<String,dynamic> toJson()=>{'documentId':documentId,'sequence':sequence,'title':title,'body':body,'score':score,'date':date};
   factory AiSource.fromJson(Map<String,dynamic> value)=>AiSource(documentId:value['documentId'] as String,sequence:value['sequence'] as String,
     title:value['title'] as String,body:value['body'] as String,score:(value['score'] as num).toDouble(),date:value['date'] as String? ?? '');
+}
+
+/// Immutable transaction snapshot used to reject stale chat writers.
+class AiChatSnapshot {
+  AiChatSnapshot._(this.session, this.encodedContext, List<Map<String, Object?>> rows)
+      : messages = List.unmodifiable(rows.map((row) => Map<String, Object?>.unmodifiable(row)));
+  final int? session;
+  final String encodedContext;
+  final List<Map<String, Object?>> messages;
+  Map<String, dynamic> get context => LocalAiStore.decodeChatContext(encodedContext);
+  String? get runtimeIdentity => parseChatRuntimeIdentity(context[chatRuntimeContextKey]);
 }
 
 class LocalAiStore {
@@ -233,8 +245,82 @@ class LocalAiStore {
         title:byId[winner['id']]!['title'] as String,body:byId[winner['id']]!['body'] as String,
         date:byId[winner['id']]!['date_text'] as String,score:(winner['score'] as num).toDouble())];
   }
-  Future<void> saveContext(int session,Map<String,dynamic> context) async {await db.update('ai_sessions',{'context':jsonEncode(context)},where:'id=?',whereArgs:[session]);}
-  Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);if(rows.isEmpty)return {};try{final data=jsonDecode(rows.single['context'] as String);return data is Map?Map<String,dynamic>.from(data):{};}on FormatException{return {};}}
+  static Map<String, dynamic> decodeChatContext(String raw) {
+    final value = jsonDecode(raw);
+    if (value is! Map<String, dynamic>) {
+      throw const FormatException('سياق المحادثة المحفوظ غير صالح؛ لم يُحذف');
+    }
+    parseChatRuntimeIdentity(value[chatRuntimeContextKey]);
+    return value;
+  }
+
+  Future<AiChatSnapshot> _chatSnapshot(DatabaseExecutor tx, int session) async {
+    final rows = await tx.query('ai_sessions', columns: ['context'], where: 'id=?', whereArgs: [session]);
+    if (rows.isEmpty) throw StateError('المحادثة غير موجودة؛ لم تُنشأ بديلة');
+    final raw = rows.single['context'] as String;
+    decodeChatContext(raw);
+    return AiChatSnapshot._(session, raw, await tx.query('ai_messages', where: 'session_id=?', whereArgs: [session], orderBy: 'id'));
+  }
+
+  Future<AiChatSnapshot> chatSnapshot(int? session) async {
+    if (session == null) return AiChatSnapshot._(null, '{}', const []);
+    return db.transaction((tx) => _chatSnapshot(tx, session));
+  }
+
+  Future<void> _checkChatSnapshot(DatabaseExecutor tx, AiChatSnapshot expected) async {
+    if (expected.session == null) return;
+    final fresh = await _chatSnapshot(tx, expected.session!);
+    if (fresh.encodedContext != expected.encodedContext || jsonEncode(fresh.messages) != jsonEncode(expected.messages)) {
+      throw StateError('تغير سجل المحادثة أثناء الطلب؛ لم تُضف نتيجة إلى سجل مختلف');
+    }
+  }
+
+  /// Identity/context and the first user message are committed together.
+  Future<AiChatSnapshot> beginChatTurn(AiChatSnapshot expected, {
+    required String title, required String content,
+    required Map<String, dynamic> context, required String? runtimeIdentity,
+    required void Function() checkCancelled,
+  }) => db.transaction((tx) async {
+    checkCancelled();
+    await _checkChatSnapshot(tx, expected);
+    final saved = expected.runtimeIdentity;
+    parseChatRuntimeIdentity(runtimeIdentity);
+    if ((saved != null && saved != runtimeIdentity) ||
+        (saved == null && runtimeIdentity != null && expected.messages.isNotEmpty)) {
+      throw StateError('لا إعادة ختم لمحادثة قديمة أو مختلفة البيئة؛ ابدأ محادثة جديدة');
+    }
+    final next = {...expected.context, ...context}..remove(chatRuntimeContextKey);
+    if (runtimeIdentity != null) next[chatRuntimeContextKey] = runtimeIdentity;
+    final id = expected.session ?? await tx.insert('ai_sessions', {
+      'title': title, 'created_at': DateTime.now().toUtc().toIso8601String(), 'context': jsonEncode(next),
+    });
+    await tx.update('ai_sessions', {'context': jsonEncode(next)}, where: 'id=?', whereArgs: [id]);
+    await tx.insert('ai_messages', {'session_id': id, 'role': 'user', 'content': content,
+      'sources': '[]', 'created_at': DateTime.now().toUtc().toIso8601String()});
+    checkCancelled();
+    return _chatSnapshot(tx, id);
+  });
+
+  Future<void> finishChatTurn(AiChatSnapshot pending, String content, {
+    List<AiSource> sources = const [], bool partial = false,
+    required void Function() checkCancelled,
+  }) => db.transaction((tx) async {
+    checkCancelled();
+    await _checkChatSnapshot(tx, pending);
+    await tx.insert('ai_messages', {'session_id': pending.session!,
+      'role': partial ? 'assistant_partial' : 'assistant', 'content': content,
+      'sources': jsonEncode(sources.map((s) => s.toJson()).toList()),
+      'created_at': DateTime.now().toUtc().toIso8601String()});
+    checkCancelled();
+  });
+
+  Future<void> saveContext(int session, Map<String, dynamic> context) => db.transaction((tx) async {
+    final snapshot = await _chatSnapshot(tx, session);
+    // General UI settings cannot overwrite or drop the protected binding.
+    final next = {...snapshot.context, ...Map<String, dynamic>.from(context)..remove(chatRuntimeContextKey)};
+    await tx.update('ai_sessions', {'context': jsonEncode(next)}, where: 'id=?', whereArgs: [session]);
+  });
+  Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);return rows.isEmpty?{}:decodeChatContext(rows.single['context'] as String);}
   Future<int> createSession(String title)=>db.insert('ai_sessions',{'title':title,'created_at':DateTime.now().toUtc().toIso8601String()});
   Future<List<Map<String,Object?>>> sessions()=>db.query('ai_sessions',orderBy:'id DESC');
   Future<List<Map<String,Object?>>> messages(int session)=>db.query('ai_messages',where:'session_id=?',whereArgs:[session],orderBy:'id');
