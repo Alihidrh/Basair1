@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:albaynat_true_rebuild/ai_model_catalog.dart';
 import 'package:albaynat_true_rebuild/ai_model_catalog_page.dart';
+import 'package:albaynat_true_rebuild/original_theme.dart';
 
 Uint8List gguf({Map<String, Object> extra = const {}, int version = 3}) {
   final b = BytesBuilder();
@@ -341,6 +342,37 @@ void main() {
     tearDown(() async {
       await db.close();
     });
+    testWidgets(
+      'catalog uses a readable surface in Basair light and dark themes',
+      (tester) async {
+        for (final night in [false, true]) {
+          final theme = originalTheme(night: night);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: AiModelCatalogPage(store: store),
+            ),
+          );
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          });
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+            theme.colorScheme.surface,
+          );
+          final a = theme.colorScheme.surface.computeLuminance(),
+              b = theme.colorScheme.onSurface.computeLuminance();
+          expect(
+            ((a > b ? a : b) + .05) / ((a < b ? a : b) + .05),
+            greaterThan(4.5),
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
     test(
       'persistent catalog touches one meta key and invalid save preserves prior state',
       () async {

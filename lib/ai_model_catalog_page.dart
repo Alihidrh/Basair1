@@ -179,6 +179,7 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
     return PopScope(
       canPop: !scanning,
       child: Scaffold(
+        backgroundColor: Theme.of(context).colorScheme.surface,
         appBar: AppBar(title: const Text('سجل النماذج واكتشاف GGUF')),
         body: ListView(
           padding: const EdgeInsets.all(16),
