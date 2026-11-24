@@ -5,6 +5,8 @@ import 'local_ai_options.dart';
 import 'ai_model_catalog.dart';
 import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
+import 'ai_engine_probe.dart';
+import 'ai_engine_probe_page.dart';
 import 'ai_scope.dart';
 import 'ai_scope_dialog.dart';
 import 'local_ai_research_page.dart';
@@ -278,6 +280,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
       SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
       SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
+      SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('هوية المحركات وإصداراتها الفعلية — فحص اختياري')),
       SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'legacy'),child:const Text('العودة إلى نموذج التحليل القديم دون حذف البيانات')),
@@ -293,6 +296,14 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(choice==null||!mounted)return;
     if(choice=='catalog') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));
+      return;
+    }
+    if(choice=='engine-probe') {
+      final local=engine is LocalAiEngine?engine as LocalAiEngine:LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),paths:localPaths);
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEngineProbePage(store:AiEngineProbeStore(widget.library.db),paths:{
+        'cpu':local.enginePath('embedding','cpu'),'vulkan':local.enginePath('embedding','vulkan'),
+        'modernCpu':local.enginePath('reranker','cpu'),'modernVulkan':local.enginePath('reranker','vulkan'),
+      })));
       return;
     }
     if(choice=='paths'){await pathSettings();return;}
