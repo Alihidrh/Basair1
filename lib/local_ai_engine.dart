@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'ai_model_identity.dart';
+import 'ai_runtime_identity.dart';
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -67,6 +68,13 @@ abstract interface class AiResearchBackend {
     int maxTokens = 768,
     void Function(String text)? onText,
   });
+}
+
+/// A scoped, local-files guard. A fingerprint is not a capability certificate.
+abstract interface class AiResearchRuntimeBackend {
+  Future<String> prepareResearchRuntime({bool includeRetrieval = true, bool includeReranker = false});
+  Future<void> validateResearchRuntime();
+  void releaseResearchRuntime();
 }
 
 /// Scores must refer to the original input indices, never generated source IDs.
@@ -406,7 +414,8 @@ class LocalAiEngine
         AiBatchBackend,
         AiResearchBackend,
         AiRerankBackend,
-        AiAnalysisBackend {
+        AiAnalysisBackend,
+        AiResearchRuntimeBackend {
   LocalAiEngine({
     Directory? directory,
     this.acceleration = 'auto',
@@ -430,6 +439,77 @@ class LocalAiEngine
   final AiLocalPaths paths;
   final _verifiedRelocatedRoles = <String>{};
   WeightHashControl? _weightCheck;
+  WeightHashControl? _runtimeHash;
+  bool _preparingRuntime = false;
+  int? _runtimeEpoch;
+  final _runtimeBundles = <AiRuntimeBundle>[];
+  final _runtimeMissing = <String>[];
+
+  @override
+  Future<String> prepareResearchRuntime({bool includeRetrieval = true, bool includeReranker = false}) async {
+    if (_closed) throw AiCancelled();
+    if (_preparingRuntime || _runtimeBundles.isNotEmpty) {
+      throw StateError('هناك فحص/بحث آخر يستخدم بيئة المحرك؛ أنهه أولًا');
+    }
+    _preparingRuntime = true;
+    final epoch = ++_epoch, control = WeightHashControl();
+    _runtimeHash = control;
+    try {
+      // Never label a previously loaded process with a newly read executable.
+      final sessions = _sessions.values.toList();
+      _sessions.clear(); _workingPlans.clear(); _verifiedRelocatedRoles.clear();
+      _weightCheck?.cancel();
+      await Future.wait(sessions.map((s) => s.close()));
+      final modes = acceleration == 'cpu' || options.gpuLayers == 0 ? ['cpu']
+          : acceleration == 'gpu' ? ['vulkan'] : ['vulkan', 'cpu'];
+      final roles = ['chat', if (includeRetrieval) 'embedding', if (includeReranker) 'reranker'];
+      final bundles = <String, AiRuntimeBundle?>{}, byPath = <String, AiRuntimeBundle>{};
+      final missing = <String>[];
+      for (final role in roles) {
+        var available = false;
+        for (final mode in modes) {
+          if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
+          final executable = enginePath(role, mode);
+          if (!await File(executable).exists()) {
+            if (paths.executable(modernRole(role), mode).isNotEmpty) {
+              throw AiEngineLoadFailure('ملف المحرك المحدد غير متاح: $executable. صحح المسار دون fallback صامت.');
+            }
+            bundles['$role:$mode'] = null; missing.add(executable); continue;
+          }
+          stage('فحص بصمة ملف $role/$mode وDLL المجاورة؛ لا تحميل أوزان…');
+          final bundle = byPath[executable] ?? await fingerprintAiRuntime(executable, control: control);
+          byPath[executable] = bundle; bundles['$role:$mode'] = bundle; available = true;
+        }
+        if (!available) throw AiEngineLoadFailure('لا محرك متاح لدور $role؛ صحح المسارات قبل بدء البحث');
+      }
+      if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
+      for (final b in byPath.values) { await b.assertUnchanged(); }
+      if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
+      _runtimeEpoch = epoch;
+      _runtimeBundles.addAll(byPath.values); _runtimeMissing.addAll(missing);
+      return researchRuntimeId(bundles, {
+        'policy': 'llama.cpp-bundled-role-config-v1', 'acceleration': acceleration,
+        'generation': options.toJson(), 'effectiveThreads': options.effectiveThreads,
+      });
+    } on WeightCancelled { throw AiCancelled(); }
+    finally { _runtimeHash = null; _preparingRuntime = false; }
+  }
+
+  @override
+  Future<void> validateResearchRuntime() async {
+    if (_preparingRuntime) throw StateError('انتظر انتهاء فحص بيئة البحث');
+    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch)) throw AiCancelled();
+    for (final bundle in _runtimeBundles) { await bundle.assertUnchanged(); }
+    for (final path in _runtimeMissing) {
+      if (await File(path).exists()) throw StateError('تغيرت المحركات المتاحة أثناء البحث؛ أعد التحقق قبل الاستكمال');
+    }
+  }
+
+  @override
+  void releaseResearchRuntime() {
+    _runtimeEpoch = null;
+    _runtimeBundles.clear(); _runtimeMissing.clear();
+  }
   Future<void> _verifyRoleFile(
     File file, {
     required int bytes,
@@ -663,6 +743,7 @@ class LocalAiEngine
 
   Future<_EngineSession> _session(String role) async {
     if (_closed) throw AiCancelled();
+    await validateResearchRuntime();
     final existing = _sessions[role];
     if (existing != null && existing.exit == null) return existing;
     if (existing != null) {
@@ -1124,6 +1205,7 @@ class LocalAiEngine
 
   @override
   void cancel() {
+    _runtimeHash?.cancel();
     _weightCheck?.cancel();
     _verifiedRelocatedRoles.clear();
     _epoch++;
@@ -1136,6 +1218,8 @@ class LocalAiEngine
 
   @override
   Future<void> stop() async {
+    _runtimeHash?.cancel();
+    releaseResearchRuntime();
     _weightCheck?.cancel();
     _verifiedRelocatedRoles.clear();
     _closed = true;

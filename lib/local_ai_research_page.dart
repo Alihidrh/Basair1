@@ -86,7 +86,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
         report = '';
         evidence = [];
         plan.clear();
-        options = options.copyWith(plan: const []);
+        options = options.copyWith(plan: const [],clearRuntimeIdentity:true);
       });
       return;
     }
@@ -103,7 +103,9 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
             jsonDecode(data['options'] as String) as Map<String, dynamic>,
           );
           plan.text = options.plan.join('\n');
-          status = 'بحث محفوظ — استكماله يتطلب عدم تغير المكتبة منذ بدئه.';
+          status = options.runtimeIdentity==null
+              ? 'بحث قديم بلا بصمة ملفات تشغيل؛ يمكن عرضه وتصديره، لكن المحرك المحلي يتطلب بحثًا جديدًا لتوثيق البيئة.'
+              : 'بحث محفوظ — يتطلب الاستكمال ثبات المكتبة وملفات المحركات وDLL المجاورة وإعدادات التشغيل.';
         });
       }
     } catch (e) {
@@ -169,7 +171,12 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
       if (job == null) {
         job = await research.start(topic.text, options);
         final saved = await research.jobs();
-        if (mounted) setState(() => jobs = saved);
+        if (mounted) {
+          setState(() {
+          jobs = saved;
+          options = ResearchOptions.fromJson(jsonDecode(saved.firstWhere((r)=>r['id']==job)['options'] as String) as Map<String,dynamic>);
+        });
+        }
       }
       final result = await research.run(
         job!,
@@ -733,7 +740,7 @@ class _LocalAiResearchPageState extends State<LocalAiResearchPage> {
                 child: Padding(
                   padding: const EdgeInsets.all(8),
                   child: SelectableText(
-                    '$status${busy ? '\nالزمن: ${watch.elapsed.inSeconds} ثانية' : ''}',
+                    '$status${options.runtimeIdentity==null?'':'\nبصمة ملفات التشغيل والإعدادات: ${options.runtimeIdentity} — ليست هوية تعريف GPU أو اعتماد جودة'}${busy ? '\nالزمن: ${watch.elapsed.inSeconds} ثانية' : ''}',
                     key: const Key('research-status'),
                     style: const TextStyle(color: originalGold),
                   ),

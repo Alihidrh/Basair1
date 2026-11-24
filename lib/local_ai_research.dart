@@ -15,6 +15,7 @@ class ResearchOptions {
     this.grounding='library',
     this.reranking=false,
     this.model='legacy',
+    this.runtimeIdentity,
     this.candidates = 96,
     this.sections = 8,
     this.sectionTokens = 768,
@@ -25,6 +26,7 @@ class ResearchOptions {
   final bool exhaustive,reranking;
   final List<String>? documentIds;
   final String grounding,model;
+  final String? runtimeIdentity;
   final int candidates, sections, sectionTokens, passes, targetPages;
   final List<String> plan;
   int get targetWords => targetPages * 300;
@@ -32,6 +34,8 @@ class ResearchOptions {
     bool? exhaustive,
     bool? reranking,
     String? model,
+    String? runtimeIdentity,
+    bool clearRuntimeIdentity=false,
     List<String>? documentIds,bool allDocuments=false,String? grounding,
     int? candidates,
     int? sections,
@@ -43,6 +47,7 @@ class ResearchOptions {
     exhaustive: exhaustive ?? this.exhaustive,
     reranking:reranking??this.reranking,
     model:model??this.model,
+    runtimeIdentity:clearRuntimeIdentity?null:runtimeIdentity??this.runtimeIdentity,
     documentIds:allDocuments?null:documentIds??this.documentIds,grounding:grounding??this.grounding,
     candidates: candidates ?? this.candidates,
     sections: sections ?? this.sections,
@@ -53,6 +58,7 @@ class ResearchOptions {
   );
   Map<String, dynamic> toJson() => {
     'exhaustive': exhaustive,'reranking':reranking,'model':model,'documentIds':documentIds,'grounding':grounding,
+    if(runtimeIdentity!=null)'runtimeIdentity':runtimeIdentity,
     'candidates': candidates,
     'sections': sections,
     'sectionTokens': sectionTokens,
@@ -64,6 +70,7 @@ class ResearchOptions {
     exhaustive: j['exhaustive'] == true,
     reranking:j['reranking']==true,
     model:j['model']=='jais3'?'jais3':'legacy',
+    runtimeIdentity:_parseResearchRuntime(j['runtimeIdentity']),
     documentIds:(j['documentIds'] as List?)?.whereType<String>().toSet().toList(),grounding:j['grounding']=='library'?'library':'evidence',
     candidates: ((j['candidates'] as num?)?.toInt() ?? 96).clamp(24, 240),
     sections: ((j['sections'] as num?)?.toInt() ?? 8).clamp(4, 12),
@@ -83,6 +90,14 @@ class ResearchOptions {
               .toList()
         : const [],
   );
+}
+
+String? _parseResearchRuntime(dynamic value) {
+  if(value==null)return null;
+  if(value is! String || !RegExp(r'^basair-research-runtime-v1:[0-9a-f]{64}$').hasMatch(value)) {
+    throw const FormatException('هوية بيئة البحث المحفوظة غير صالحة؛ لم تُحذف');
+  }
+  return value;
 }
 
 class ResearchResult {
@@ -109,6 +124,7 @@ class LocalAiResearch {
   final int cacheMegabytes;
   Database get db => store.db;
   bool _ready = false;
+  bool _operationActive = false, _runtimeAcquired = false;
   String _grounding='library';
   Future<void> initialize() async {
     if (_ready) return;
@@ -249,6 +265,7 @@ class LocalAiResearch {
     void Function(String)? onText,
   }) async {
     await _check(snapshot);
+    await _validateRuntime();
     final prompt = [
       {
         'role': 'system',
@@ -275,6 +292,7 @@ class LocalAiResearch {
       onText?.call(result);
     }
     await _check(snapshot);
+    await _validateRuntime();
     if (result.trim().isEmpty) {
       throw StateError(
         'أعاد النموذج استخراجًا فارغًا؛ يمكن استكمال البحث لإعادة هذه الخطوة.',
@@ -289,6 +307,7 @@ class LocalAiResearch {
     String content,
     int snapshot,
   ) async {
+    await _validateRuntime();
     await db.transaction((tx) async {
       checkCancelled?.call();
       final r = (await tx.rawQuery(
@@ -460,8 +479,30 @@ class LocalAiResearch {
     return chosen;
   }
 
+  Future<void> _validateRuntime() async {
+    if(backend is AiResearchRuntimeBackend)await (backend as AiResearchRuntimeBackend).validateResearchRuntime();
+  }
+
+  Future<String> _prepareRuntime(ResearchOptions options) async {
+    final id=await (backend as AiResearchRuntimeBackend).prepareResearchRuntime(includeRetrieval:!options.exhaustive,includeReranker:!options.exhaustive&&options.reranking);
+    _runtimeAcquired=true;
+    return id;
+  }
+
+  void _releaseRuntime() {
+    if(_runtimeAcquired)(backend as AiResearchRuntimeBackend).releaseResearchRuntime();
+    _runtimeAcquired=false; _operationActive=false;
+  }
+
   Future<int> start(String question, ResearchOptions options) async {
-    options = ResearchOptions.fromJson(options.toJson());
+    if(_operationActive)throw StateError('هناك عملية بحث قيد التنفيذ');
+    _operationActive=true;
+    try { return await _start(question, options); }
+    finally { _releaseRuntime(); }
+  }
+
+  Future<int> _start(String question, ResearchOptions options) async {
+    options = ResearchOptions.fromJson(options.toJson()).copyWith(clearRuntimeIdentity:true);
     if(backend is LocalAiEngine)options=options.copyWith(model:(backend as LocalAiEngine).options.chatModel);
     final topic = question.trim();
     if (topic.isEmpty || topic.runes.length > 800) {
@@ -473,10 +514,16 @@ class LocalAiResearch {
     _grounding=options.grounding;
     final snapshot = await revision();
     final counts = await store.counts(documentIds:options.documentIds);
+    if(backend is AiResearchRuntimeBackend) {
+      onStatus?.call('توثيق بصمة ملفات المحركات وإعداداتها لهذا البحث؛ لا تحميل أوزان أثناء الفحص…');
+      final identity=await _prepareRuntime(options);
+      options=options.copyWith(runtimeIdentity:_parseResearchRuntime(identity));
+    }
     final selection = options.exhaustive
         ? <int>[]
         : await _select(topic, options, snapshot);
     await _check(snapshot);
+    await _validateRuntime();
     return db.insert('ai_research_jobs', {
       'question': topic,
       'options': jsonEncode(options.toJson()),
@@ -629,6 +676,13 @@ class LocalAiResearch {
   }
 
   Future<ResearchResult> run(int job, {void Function(String)? onText}) async {
+    if(_operationActive)throw StateError('هناك عملية بحث قيد التنفيذ');
+    _operationActive=true;
+    try { return await _run(job,onText:onText); }
+    finally { _releaseRuntime(); }
+  }
+
+  Future<ResearchResult> _run(int job, {void Function(String)? onText}) async {
     await initialize();
     final jobs = await db.query(
       'ai_research_jobs',
@@ -655,6 +709,17 @@ class LocalAiResearch {
     }
     if(backend is LocalAiEngine && (backend as LocalAiEngine).options.chatModel!=options.model) {
       throw StateError('هذا البحث بدأ بنموذج ${options.model}. أعد اختيار النموذج نفسه للاستكمال، أو ابدأ بحثًا جديدًا؛ لا نخلط ملاحظات نموذجين سرًا.');
+    }
+    if(backend is AiResearchRuntimeBackend || options.runtimeIdentity!=null) {
+      if(options.runtimeIdentity==null) {
+        throw StateError('هذا البحث القديم بلا بصمة ملفات تشغيل. تبقى مسودته قابلة للعرض والتصدير؛ ابدأ بحثًا جديدًا لتوثيق البيئة بدل نسبتها للملاحظات السابقة.');
+      }
+      if(backend is! AiResearchRuntimeBackend)throw StateError('المحرك الحالي لا يستطيع إثبات بيئة البحث المحفوظة؛ لا استكمال صامت.');
+      onStatus?.call('إعادة فحص بصمة ملفات التشغيل قبل استكمال البحث…');
+      final actual=await _prepareRuntime(options);
+      if(actual!=options.runtimeIdentity) {
+        throw StateError('تغيرت ملفات المحركات/DLL المجاورة أو إعدادات التشغيل منذ بدء البحث. أعد البيئة السابقة أو ابدأ بحثًا جديدًا؛ المسودة ونقاط الاستكمال لم تُحذف.');
+      }
     }
     var after = data['after_id'] as int;
     final selection = (jsonDecode(data['selection'] as String) as List)

@@ -65,6 +65,18 @@ class ResearchFake implements AiBackend, AiResearchBackend {
   Future<void> stop() async {}
 }
 
+class RuntimeResearchFake extends ResearchFake implements AiResearchRuntimeBackend {
+  String identity='basair-research-runtime-v1:${'a'*64}';
+  bool active=false, changed=false;
+  int preparations=0, releases=0;
+  @override Future<String> prepareResearchRuntime({bool includeRetrieval=true,bool includeReranker=false}) async {
+    if(active)throw StateError('another runtime owner');
+    active=true;preparations++;return identity;
+  }
+  @override Future<void> validateResearchRuntime() async { if(active&&changed)throw StateError('runtime changed'); }
+  @override void releaseResearchRuntime(){active=false;releases++;}
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory support;
@@ -98,6 +110,69 @@ void main() {
     store.closeSearch();
     await library.close();
     await support.delete(recursive: true);
+  });
+  test('runtime binding persists, rejects changed runtime without altering checkpoints, then resumes same environment',() async {
+    await paragraph('002','دليل ثان');
+    final fake=RuntimeResearchFake()..failAt=2;
+    final r=LocalAiResearch(store,fake);
+    final job=await r.start('التكافل',const ResearchOptions(exhaustive:true,sections:4));
+    final initial=(await library.db.query('ai_research_jobs',where:'id=?',whereArgs:[job])).single;
+    expect(jsonDecode(initial['options'] as String)['runtimeIdentity'],fake.identity);
+    expect(fake.active,isFalse);
+    await expectLater(r.run(job),throwsA(isA<AiCancelled>()));
+    final saved=await library.db.query('ai_research_items');expect(saved.length,1);
+    final identity=fake.identity;fake.identity='basair-research-runtime-v1:${'b'*64}';
+    await expectLater(r.run(job),throwsStateError);
+    expect(await library.db.query('ai_research_items'),saved);expect(fake.maps,2);expect(fake.active,isFalse);
+    fake.identity=identity;fake.failAt=null;
+    expect((await r.run(job)).sources.length,2);expect(fake.maps,3);
+    final preparations=fake.preparations;fake.identity='basair-research-runtime-v1:${'c'*64}';
+    await r.run(job);expect(fake.preparations,preparations,reason:'Completed report is readable without reloading or rebinding');
+  });
+  test('legacy unbound drafts remain readable but cannot be silently stamped as verified',() async {
+    final old=LocalAiResearch(store,ResearchFake());
+    final job=await old.start('التكافل',const ResearchOptions(exhaustive:true));
+    final fake=RuntimeResearchFake();
+    final current=LocalAiResearch(store,fake);
+    expect((await current.draft(job)).text,contains('غير مكتمل'));
+    await expectLater(current.run(job),throwsStateError);
+    final row=(await library.db.query('ai_research_jobs',where:'id=?',whereArgs:[job])).single;
+    expect(jsonDecode(row['options'] as String).containsKey('runtimeIdentity'),isFalse);
+    expect(fake.preparations,0);
+  });
+  test('bound checkpoints cannot resume through a backend that omits runtime verification',() async {
+    final fake=RuntimeResearchFake()..failAt=1;
+    final r=LocalAiResearch(store,fake),plain=ResearchFake();
+    final job=await r.start('التكافل',const ResearchOptions(exhaustive:true));
+    await expectLater(r.run(job),throwsA(isA<AiCancelled>()));
+    await expectLater(LocalAiResearch(store,plain).run(job),throwsStateError);expect(plain.maps,0);
+  });
+  test('runtime change during generation rejects the in-flight note',() async {
+    final fake=RuntimeResearchFake()..blocked=Completer<String>();
+    final r=LocalAiResearch(store,fake);
+    final job=await r.start('التكافل',const ResearchOptions(exhaustive:true));
+    final running=r.run(job);final assertion=expectLater(running,throwsStateError);
+    while(fake.maps==0){await Future<void>.delayed(const Duration(milliseconds:1));}
+    fake.changed=true;fake.blocked!.complete('{"relevant":true,"note":"must not persist"}');
+    await assertion;expect(await library.db.query('ai_research_items'),isEmpty);expect(fake.active,isFalse);
+  });
+  test('a rejected second operation never releases the first runtime lease',() async {
+    final fake=RuntimeResearchFake()..blocked=Completer<String>();
+    final first=LocalAiResearch(store,fake);
+    final job=await first.start('التكافل',const ResearchOptions(exhaustive:true,sections:4));
+    final running=first.run(job);
+    while(fake.maps==0){await Future<void>.delayed(const Duration(milliseconds:1));}
+    await expectLater(first.run(job),throwsStateError);
+    await expectLater(LocalAiResearch(store,fake).run(job),throwsStateError);
+    expect(fake.active,isTrue);
+    fake.blocked!.complete('{"relevant":true,"note":"safe"}');fake.blocked=null;
+    await running;expect(fake.active,isFalse);
+  });
+  test('malformed saved runtime identity is rejected instead of discarded',() {
+    expect(()=>ResearchOptions.fromJson({'runtimeIdentity':'renamed-model'}),throwsFormatException);
+    final opts=ResearchOptions(runtimeIdentity:'basair-research-runtime-v1:${'a'*64}');
+    expect(ResearchOptions.fromJson(opts.toJson()).runtimeIdentity,opts.runtimeIdentity);
+    expect(opts.copyWith(clearRuntimeIdentity:true).runtimeIdentity,isNull);
   });
   test(
     'exhaustive review covers unindexed paragraphs and every last chunk with long independent sections',
