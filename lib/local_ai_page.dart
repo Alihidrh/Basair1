@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'local_ai_options.dart';
+import 'ai_model_catalog.dart';
+import 'ai_model_catalog_page.dart';
 import 'ai_scope.dart';
 import 'ai_scope_dialog.dart';
 import 'local_ai_research_page.dart';
@@ -245,6 +247,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   Future<void> settings() async {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
+      SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
       SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
       SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
@@ -259,6 +262,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'verify'),child:const Text('فحص وجود ملفات النماذج')),
     ]));
     if(choice==null||!mounted)return;
+    if(choice=='catalog') {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'')));
+      return;
+    }
     if(choice=='paths'){await pathSettings();return;}
     if(choice=='diagnostic'){await copyDiagnostic();return;}
     if(choice=='unload'){service.cancel();store.closeSearch();updateStatus('فُرغت النماذج وذاكرة البحث؛ ستُحمّل عند الطلب دون حذف الفهرس.');return;}
