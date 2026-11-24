@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'local_ai_options.dart';
 import 'ai_model_catalog.dart';
+import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
 import 'ai_scope.dart';
 import 'ai_scope_dialog.dart';
@@ -185,6 +186,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     const labels={'directory':'مجلد ai الأساسي','models':'مجلد النماذج — يحوي الملفات الحالية بأسمائها',
       'cpu':'ملف محرك CPU القديم','vulkan':'ملف محرك Vulkan القديم',
       'modernCpu':'ملف محرك CPU الحديث','modernVulkan':'ملف محرك Vulkan الحديث',
+      'embedding':'ملف التضمين المطابق للحزمة — اختياري','reranker':'ملف إعادة الترتيب المطابق — اختياري','legacyChat':'الجزء الأول للمحادثة القديمة — اسمه القياسي مطلوب',
       'jais':'ملف Jais المعتمد — لإعادة الربط فقط'};
     final result=await showDialog<Map<String,String>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
       Future<void> check() async {
@@ -245,6 +247,33 @@ class _LocalAiPageState extends State<LocalAiPage> {
     localPaths=updated;directory=result['directory']!.trim();jaisModelFile=result['jais']!.trim();
     if(mounted){configure();updateStatus('تم حفظ المسارات دون نقل الملفات. عند تعذر قرص افتح إعدادات المسارات وأعد الربط. المكتبة والفهرس لم يتغيرا.');}
   }
+  Future<void> activateCatalogModel(CatalogModel model,ModelCatalog next) async {
+    final identity=model.identity;
+    final role=identity==null?null:knownWeightRole(identity);
+    if(role==null)throw const FormatException('الأوزان ليست ضمن الحزمة المعروفة؛ لا تفعيل بالاسم أو الترويسة');
+    if(role=='legacy'&&!model.paths.first.endsWith('chat-00001-of-00002.gguf'))throw const FormatException('المحادثة القديمة تتطلب الاسمين القياسيين؛ لا نعيد تسمية الأوزان أو نسخها');
+    ModelCatalog.decode(next.encode());
+    final pathDraft=localPaths.toJson();
+    var nextJais=jaisModelFile,nextAcceleration=acceleration;
+    final performance=options.toJson();
+    if(role=='jais3') {
+      nextJais=model.paths.single;nextAcceleration='cpu';
+      performance.addAll({'chatModel':'jais3','profile':'balanced','gpuLayers':0,'singleModel':true,'memorySafety':true,'prefillSeconds':600,'analysisTokens':1024});
+    } else if(role=='legacy') {pathDraft['legacyChat']=model.paths.first;performance['chatModel']='legacy';}
+    else {pathDraft[role]=model.paths.single;if(role=='reranker')performance['reranking']=true;}
+    final nextPaths=AiLocalPaths.fromJson(pathDraft),nextOptions=AiOptions.fromJson(performance);
+    await engine.stop();
+    try {
+      await widget.library.db.transaction((txn) async {
+        final rows=await txn.query('local_meta',where:'key=?',whereArgs:['ai_weight_bindings_v1']);
+        final bindings=rows.isEmpty?<String,dynamic>{}:Map<String,dynamic>.from(jsonDecode(rows.single['value'] as String) as Map);
+        bindings[role]={'paths':model.paths,'identity':identity!.toJson(),'registryId':model.id,'engineFamily':'llama.cpp; bundled role configuration'};
+        final values={catalogMetaKey:next.encode(),'ai_weight_bindings_v1':jsonEncode(bindings),'ai_local_paths_v1':jsonEncode(nextPaths.toJson()),'ai_jais_model':nextJais,'ai_acceleration':nextAcceleration,'ai_performance':jsonEncode(nextOptions.toJson())};
+        for(final entry in values.entries){await txn.insert('local_meta',{'key':entry.key,'value':entry.value},conflictAlgorithm:ConflictAlgorithm.replace);}
+      });
+      localPaths=nextPaths;options=nextOptions;jaisModelFile=nextJais;acceleration=nextAcceleration;
+    } finally {if(mounted){configure();setState((){});}}
+  }
   Future<void> settings() async {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
       SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
@@ -263,7 +292,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     ]));
     if(choice==null||!mounted)return;
     if(choice=='catalog') {
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'')));
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));
       return;
     }
     if(choice=='paths'){await pathSettings();return;}

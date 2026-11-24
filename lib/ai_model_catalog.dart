@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'ai_model_identity.dart';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -235,12 +236,23 @@ class CatalogModel {
     required this.expectedParts,
     required this.metadata,
     required this.warnings,
+    this.identity,
   });
   final String
   id; // Registry identity only, NEVER an embedding or weight identity.
   final List<String> paths, warnings;
   final int bytes, expectedParts;
   final Map<String, Object> metadata;
+  final WeightIdentity? identity;
+  CatalogModel withIdentity(WeightIdentity value) => CatalogModel(
+    id: id,
+    paths: paths,
+    bytes: bytes,
+    expectedParts: expectedParts,
+    metadata: metadata,
+    warnings: warnings,
+    identity: value,
+  );
   bool get complete => paths.length == expectedParts && warnings.isEmpty;
   String get locationKey {
     final match = RegExp(
@@ -262,6 +274,7 @@ class CatalogModel {
     'expectedParts': expectedParts,
     'metadata': metadata,
     'warnings': warnings,
+    if (identity != null) 'identity': identity!.toJson(),
   };
   factory CatalogModel.fromJson(Map<String, dynamic> j) {
     final paths = List<String>.from(j['paths'] as List);
@@ -272,6 +285,8 @@ class CatalogModel {
     if (count < 1 || count > 1024 || bytes < 0 || (j['id'] as String).isEmpty) {
       throw const FormatException('سجل نموذج غير صالح');
     }
+    final identity=j['identity']==null?null:WeightIdentity.fromJson(Map<String,dynamic>.from(j['identity'] as Map));
+    if(identity!=null&&(identity.parts.length!=paths.length || identity.parts.fold<int>(0,(n,p)=>n+p.bytes)!=bytes))throw const FormatException('هوية الأوزان لا تطابق أجزاء السجل أو حجمه');
     return CatalogModel(
       id: j['id'] as String,
       paths: paths,
@@ -279,6 +294,11 @@ class CatalogModel {
       expectedParts: count,
       metadata: Map<String, Object>.from(j['metadata'] as Map),
       warnings: List<String>.from(j['warnings'] as List),
+      identity: j['identity'] == null
+          ? null
+          : WeightIdentity.fromJson(
+              Map<String, dynamic>.from(j['identity'] as Map),
+            ),
     );
   }
 }
@@ -313,6 +333,23 @@ class ModelCatalog {
     }
     return ModelCatalog(roots: roots, models: models);
   }
+  ModelCatalog replace(CatalogModel updated) {
+    if (!models.any((m) => m.id == updated.id)) {
+      throw const FormatException('تغير سجل النموذج؛ أعد فتح الشاشة');
+    }
+    if (models.any(
+      (m) => m.id != updated.id && m.locationKey == updated.locationKey,
+    )) {
+      throw const FormatException(
+        'الموقع مسجل لنموذج آخر؛ أزل تسجيله المكرر أولًا دون حذف الأوزان',
+      );
+    }
+    return ModelCatalog(
+      roots: roots,
+      models: [for (final m in models) m.id == updated.id ? updated : m],
+    );
+  }
+
   ModelCatalog merge(List<CatalogModel> found) {
     final result = {for (final m in models) m.locationKey: m};
     for (final m in found) {
@@ -333,6 +370,89 @@ class ModelCatalog {
     }
     return ModelCatalog(roots: roots, models: result.values.toList());
   }
+}
+
+Future<CatalogModel> verifyCatalogWeights(
+  CatalogModel model, {
+  required WeightHashControl control,
+  void Function(int done, int total)? onProgress,
+}) async {
+  if (!model.complete) {
+    throw const FormatException(
+      'أكمل الأجزاء وعالج تعارض بياناتها قبل اعتماد هوية الأوزان',
+    );
+  }
+  final identity = await hashModelWeights(
+    model.paths,
+    control: control,
+    onProgress: onProgress,
+  );
+  if (identity.parts.fold<int>(0, (n, p) => n + p.bytes) != model.bytes) {
+    throw const FormatException('تغير حجم النموذج؛ حدّث الاكتشاف قبل اعتماده');
+  }
+  return model.withIdentity(identity);
+}
+
+Future<CatalogModel> relinkCatalogWeights(
+  CatalogModel previous,
+  String firstFile, {
+  required WeightHashControl control,
+  void Function(int done, int total)? onProgress,
+}) async {
+  final expected = previous.identity;
+  if (expected == null) {
+    throw const FormatException(
+      'يلزم فحص كامل محفوظ للموقع القديم قبل إعادة الربط؛ لا نخمن الهوية من الاسم',
+    );
+  }
+  final paths = <String>[];
+  if (previous.expectedParts == 1) {
+    paths.add(p.absolute(firstFile));
+  } else {
+    final match = RegExp(
+      r'^(.*)-00001-of-(\d{5})\.gguf$',
+      caseSensitive: false,
+    ).firstMatch(p.basename(firstFile));
+    if (match == null || int.parse(match[2]!) != previous.expectedParts) {
+      throw const FormatException(
+        'اختر الجزء الأول من المجموعة القياسية ذات العدد نفسه',
+      );
+    }
+    for (var i = 1; i <= previous.expectedParts; i++) {
+      paths.add(
+        p.join(
+          p.dirname(p.absolute(firstFile)),
+          '${match[1]}-${i.toString().padLeft(5, '0')}-of-${match[2]}.gguf',
+        ),
+      );
+    }
+  }
+  final scan = await scanGgufModels(paths, control: ModelScanControl());
+  if (control.cancelled) throw WeightCancelled();
+  if (scan.limited || scan.models.length != 1 || scan.issues.isNotEmpty) {
+    throw const FormatException(
+      'تعذر جمع الملفات الجديدة كاملة؛ لم يتغير التسجيل القديم',
+    );
+  }
+  final checked = await verifyCatalogWeights(
+    scan.models.single,
+    control: control,
+    onProgress: onProgress,
+  );
+  if (checked.identity!.id != expected.id) {
+    throw const FormatException(
+      'الأوزان الجديدة مختلفة عن البصمة المحفوظة؛ رُفض تغيير المسار',
+    );
+  }
+  return CatalogModel(
+    id: previous.id,
+    paths: checked.paths,
+    bytes: checked.bytes,
+    expectedParts: checked.expectedParts,
+    metadata: checked.metadata,
+    warnings: checked.warnings,
+    identity: checked.identity,
+  );
 }
 
 class ModelCatalogStore {

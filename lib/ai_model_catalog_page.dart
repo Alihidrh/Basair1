@@ -2,17 +2,22 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'ai_model_catalog.dart';
+import 'ai_model_identity.dart';
 import 'local_ai_engine.dart' show resolveAiPath;
 
-/// Discovery and inventory only. This page cannot select an inference backend.
+/// Discovery is passive. Only freshly verified, pinned bundle roles can be
+/// activated explicitly through the owning page's atomic settings callback.
 class AiModelCatalogPage extends StatefulWidget {
   const AiModelCatalogPage({
     super.key,
     required this.store,
     this.initialRoot = '',
+    this.onActivate,
   });
   final ModelCatalogStore store;
   final String initialRoot;
+  final Future<void> Function(CatalogModel model, ModelCatalog next)?
+  onActivate;
   @override
   State<AiModelCatalogPage> createState() => _AiModelCatalogPageState();
 }
@@ -21,6 +26,9 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
   ModelCatalog catalog = ModelCatalog();
   final input = TextEditingController();
   ModelScanControl? control;
+  WeightHashControl? weightControl;
+  int weightDone = 0, weightTotal = 0;
+  bool verifying = false;
   bool loading = true, scanning = false, saving = false;
   String status = 'قراءة سجل النماذج…';
   List<String> issues = [];
@@ -136,6 +144,170 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
     }
   }
 
+  Future<void> weights(
+    CatalogModel model, {
+    bool relink = false,
+    bool activate = false,
+  }) async {
+    String? path;
+    if (relink) {
+      var candidate = '';
+      path = await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) => AlertDialog(
+            title: const Text('إعادة الربط بعد نقل الأوزان'),
+            content: SizedBox(
+              width: 600,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'اختر الملف الجديد، أو الجزء الأول إذا كان النموذج مجزأً. ستُقرأ الأوزان كاملة ويُرفض الربط إن اختلفت عن البصمة المحفوظة. لا نقل أو نسخ أو تعديل للفهرس. الربط في السجل لا يغير المسار التشغيلي النشط؛ فعّله صراحة بعد الربط.',
+                  ),
+                  TextFormField(
+                    key: ValueKey('weight-new-path-$candidate'),
+                    initialValue: candidate,
+                    textDirection: TextDirection.ltr,
+                    onChanged: (v) => candidate = v,
+                    decoration: const InputDecoration(
+                      labelText: 'مسار ملف GGUF الجديد',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final file = await openFile(
+                        acceptedTypeGroups: [
+                          const XTypeGroup(label: 'GGUF', extensions: ['gguf']),
+                        ],
+                      );
+                      if (file != null && ctx.mounted) {
+                        update(() => candidate = file.path);
+                      }
+                    },
+                    child: const Text('اختيار ملف'),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, candidate),
+                child: const Text('فحص وربط'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (path == null || path.trim().isEmpty || !mounted) return;
+      path = resolveAiPath(
+        path.trim(),
+        File(Platform.resolvedExecutable).parent.path,
+      );
+    } else {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            activate ? 'تفعيل نموذج الحزمة المطابق' : 'فحص SHA256 كامل',
+          ),
+          content: Text(
+            'ستُقرأ ${(model.bytes / 1048576).toStringAsFixed(1)} MiB كاملة في عامل مستقل، بلا نسخة إضافية. يمكنك الإلغاء. ${activate ? 'سيعاد فحص الملفات قبل ربط نموذج الحزمة المطابق بدوره المعروف فقط. قد تتوقف النماذج المحملة، ولا يبدأ تحميل الأوزان إلا عند طلبك. لا ضمان لجودة النموذج أو GPU.' : 'البصمة تثبت محتوى الملفات وقت الفحص، لا سلامة المصدر أو قدرات النموذج. تحديث الاكتشاف يمسح اعتماد البصمة السابقة بدل إبقائها صامتًا.'}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('بدء الفحص'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true || !mounted) return;
+    }
+    final token = WeightHashControl();
+    weightControl = token;
+    setState(() {
+      verifying = true;
+      weightDone = 0;
+      weightTotal = 0;
+      status = 'قراءة الأوزان كاملة وحساب SHA256…';
+    });
+    try {
+      void progress(int done, int total) {
+        if (mounted) {
+          setState(() {
+            weightDone = done;
+            weightTotal = total;
+            status = 'فحص الأوزان: $done / $total بايت — لا نسخ للملفات';
+          });
+        }
+      }
+
+      final checked = relink
+          ? await relinkCatalogWeights(
+              model,
+              path!,
+              control: token,
+              onProgress: progress,
+            )
+          : await verifyCatalogWeights(
+              model,
+              control: token,
+              onProgress: progress,
+            );
+      if (!mounted || token.cancelled) return;
+      final next = catalog.replace(
+        checked,
+      ); // Reject a duplicate destination before any activation.
+      if (activate) {
+        if (knownWeightRole(checked.identity!) == null ||
+            widget.onActivate == null) {
+          throw const FormatException(
+            'الأوزان غير معروفة للحزمة؛ حُظر التفعيل دون توافق مثبت',
+          );
+        }
+        setState(
+          () => saving = true,
+        ); // Cancellation is unavailable during the atomic settings change.
+        await widget.onActivate!(checked, next);
+        if (!mounted) return;
+        setState(() {
+          catalog = next;
+          status =
+              'تم حفظ السجل والربط التشغيلي معًا. لا تحميل حتى الطلب؛ الفهرس لم يتغير.';
+        });
+        return;
+      }
+      final stored = await save(next);
+      if (mounted && stored) {
+        setState(
+          () => status = activate
+              ? 'تم ربط نموذج الحزمة بدوره المعروف. لا تحميل حتى الطلب؛ لا تغيير للفهرس.'
+              : relink
+              ? 'تطابقت الأوزان كاملة وحُفظ الموقع الجديد بنفس معرف التسجيل والهوية. المسار التشغيلي السابق لم يتغير تلقائيًا.'
+              : 'حُفظت بصمة الأوزان الكاملة. لا تفعيل تلقائي ولا إثبات لقدرات النموذج.',
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => status = 'لم تُعتمد العملية: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          verifying = false;
+          saving = false;
+        });
+      }
+    }
+  }
+
   Future<void> remove(CatalogModel model) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -169,15 +341,16 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
   @override
   void dispose() {
     control?.cancel();
+    weightControl?.cancel();
     input.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final blocked = loading || scanning || saving;
+    final blocked = loading || scanning || verifying || saving;
     return PopScope(
-      canPop: !scanning,
+      canPop: !scanning && !verifying && !saving,
       child: Scaffold(
         backgroundColor: Theme.of(context).colorScheme.surface,
         appBar: AppBar(title: const Text('سجل النماذج واكتشاف GGUF')),
@@ -185,7 +358,7 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
           padding: const EdgeInsets.all(16),
           children: [
             const Text(
-              'هذا سجل اكتشاف، وليس اختيار نموذج للتوليد. اكتمال الأجزاء وبيانات الترويسة لا يثبتان سلامة الأوزان أو دعم المحرك أو التفكير أو الصور أو طول السياق الفعلي. لا تتغير إعدادات المحادثة أو التضمين أو الفهرس هنا.',
+              'الاكتشاف وحده لا يغير النموذج النشط أو الفهرس. بيانات الترويسة لا تثبت سلامة الأوزان أو قدرات التفكير أو الصور أو السياق الفعلي. يمكن فحص SHA256 كاملًا وإعادة ربط الأوزان؛ التفعيل زر صريح لا يظهر إلا لنماذج الحزمة المطابقة ببصمتها، وليس لأي نموذج يحمل الاسم نفسه.',
             ),
             const SizedBox(height: 12),
             Row(
@@ -279,6 +452,16 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
                           },
                     child: const Text('إلغاء الاكتشاف'),
                   ),
+                if (verifying)
+                  OutlinedButton(
+                    key: const Key('weight-cancel'),
+                    onPressed: saving
+                        ? null
+                        : () {
+                            weightControl?.cancel();
+                          },
+                    child: const Text('إلغاء فحص الأوزان'),
+                  ),
                 if (loading)
                   TextButton(
                     onPressed: load,
@@ -288,7 +471,12 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
             ),
             const SizedBox(height: 8),
             SelectableText(status, key: const Key('catalog-status')),
-            if (scanning || saving) const LinearProgressIndicator(),
+            if (scanning || saving || verifying)
+              LinearProgressIndicator(
+                value: verifying && !saving && weightTotal > 0
+                    ? weightDone / weightTotal
+                    : null,
+              ),
             const Text(
               'حدود الفحص: 32 مسارًا، 512 ملفًا، 20000 عنصر، عمق 6، و30 ثانية تفحص بين عمليات الإدخال/الإخراج. لا تُتبع الروابط الرمزية. تُقرأ حتى 8MiB من كل ترويسة وتُحلل خارج خيط الواجهة. عند بلوغ حد اختر نطاقًا أصغر؛ لا تُعرض نتائج جزئية على أنها فحص شامل.',
             ),
@@ -323,8 +511,44 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
                         'سياق معلن: ${model.header.context ?? 'غير متاح'}؛ معاملات معلنة: ${model.metadata['general.parameter_count'] ?? model.metadata['general.size_label'] ?? 'غير متاح'}. القدرات والتوافق: غير مختبرة.',
                       ),
                     ),
-                    SelectableText(
-                      'معرف التسجيل فقط: ${model.id} — ليس بصمة أوزان ولا هوية فهرس.',
+                    SelectableText('معرف التسجيل: ${model.id}'),
+                    if (model.identity != null)
+                      Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: SelectableText(
+                          'آخر بصمة كاملة: ${model.identity!.id}\nوقت الفحص: ${model.identity!.verifiedAt.toLocal()}\nهذه نتيجة تاريخية؛ يعاد الفحص عند التفعيل أو الربط، ولا تثبت قدرات النموذج.',
+                        ),
+                      ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton(
+                          key: ValueKey('weight-verify-${model.id}'),
+                          onPressed: blocked || !model.complete
+                              ? null
+                              : () => weights(model),
+                          child: const Text('فحص SHA256 كامل'),
+                        ),
+                        TextButton(
+                          key: ValueKey('weight-relink-${model.id}'),
+                          onPressed: blocked || model.identity == null
+                              ? null
+                              : () => weights(model, relink: true),
+                          child: const Text('إعادة ربط الأوزان المنقولة'),
+                        ),
+                        if (model.identity != null &&
+                            knownWeightRole(model.identity!) != null &&
+                            widget.onActivate != null)
+                          FilledButton(
+                            key: ValueKey('weight-activate-${model.id}'),
+                            onPressed: blocked
+                                ? null
+                                : () => weights(model, activate: true),
+                            child: Text(
+                              'فحص وتفعيل دور الحزمة: ${knownWeightRole(model.identity!)}',
+                            ),
+                          ),
+                      ],
                     ),
                     for (final path in model.paths)
                       Padding(

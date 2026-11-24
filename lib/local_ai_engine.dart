@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import 'package:crypto/crypto.dart';
+import 'ai_model_identity.dart';
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -16,6 +16,7 @@ Future<void> verifyAiModel(
   File file, {
   required int bytes,
   required String hash,
+  WeightHashControl? control,
 }) async {
   final before = await file.stat();
   if (before.size != bytes) {
@@ -23,9 +24,16 @@ Future<void> verifyAiModel(
       'حجم النموذج غير مطابق؛ قد يكون التنزيل ناقصًا',
     );
   }
-  final digest = await sha256.bind(file.openRead()).first;
+  late WeightIdentity identity;
+  try {
+    identity = await hashModelWeights([
+      file.path,
+    ], control: control ?? WeightHashControl());
+  } on WeightCancelled {
+    throw AiCancelled();
+  }
   final after = await file.stat();
-  if (digest.toString() != hash ||
+  if (identity.parts.single.sha256 != hash ||
       after.size != before.size ||
       after.modified != before.modified) {
     throw const FormatException(
@@ -344,8 +352,18 @@ class AiLocalPaths {
     this.vulkan = '',
     this.modernCpu = '',
     this.modernVulkan = '',
+    this.embedding = '',
+    this.reranker = '',
+    this.legacyChat = '',
   });
-  final String models, cpu, vulkan, modernCpu, modernVulkan;
+  final String models,
+      cpu,
+      vulkan,
+      modernCpu,
+      modernVulkan,
+      embedding,
+      reranker,
+      legacyChat;
   factory AiLocalPaths.fromJson(Map<String, dynamic> json) {
     String value(String key) =>
         json[key] is String ? (json[key] as String).trim() : '';
@@ -355,6 +373,9 @@ class AiLocalPaths {
       vulkan: value('vulkan'),
       modernCpu: value('modernCpu'),
       modernVulkan: value('modernVulkan'),
+      embedding: value('embedding'),
+      reranker: value('reranker'),
+      legacyChat: value('legacyChat'),
     );
   }
   Map<String, String> toJson() => {
@@ -363,6 +384,9 @@ class AiLocalPaths {
     'vulkan': vulkan,
     'modernCpu': modernCpu,
     'modernVulkan': modernVulkan,
+    'embedding': embedding,
+    'reranker': reranker,
+    'legacyChat': legacyChat,
   };
   String executable(bool modern, String mode) => modern
       ? (mode == 'cpu' ? modernCpu : modernVulkan)
@@ -405,6 +429,21 @@ class LocalAiEngine
   final String applicationRoot;
   final AiLocalPaths paths;
   final _verifiedRelocatedRoles = <String>{};
+  WeightHashControl? _weightCheck;
+  Future<void> _verifyRoleFile(
+    File file, {
+    required int bytes,
+    required String hash,
+  }) async {
+    final token = WeightHashControl();
+    _weightCheck = token;
+    try {
+      await verifyAiModel(file, bytes: bytes, hash: hash, control: token);
+    } finally {
+      if (identical(_weightCheck, token)) _weightCheck = null;
+    }
+  }
+
   final String acceleration;
   final String? jaisModelFile;
   final AiOptions options;
@@ -442,13 +481,21 @@ class LocalAiEngine
   String get modelsDirectory => paths.models.isEmpty
       ? p.join(directory.path, 'models')
       : resolveAiPath(paths.models, applicationRoot);
-  String get embeddingPath => p.join(modelsDirectory, 'embedding.gguf');
+  String get embeddingPath => paths.embedding.isEmpty
+      ? p.join(modelsDirectory, 'embedding.gguf')
+      : resolveAiPath(paths.embedding, applicationRoot);
   String get chatPath => options.usesJais
       ? (jaisModelFile == null || jaisModelFile!.isEmpty
             ? p.join(modelsDirectory, 'Jais-3-7B-Q4_K_M.gguf')
             : resolveAiPath(jaisModelFile!, applicationRoot))
-      : p.join(modelsDirectory, 'chat-00001-of-00002.gguf');
-  String get rerankerPath => p.join(modelsDirectory, 'reranker.gguf');
+      : (paths.legacyChat.isEmpty
+            ? p.join(modelsDirectory, 'chat-00001-of-00002.gguf')
+            : resolveAiPath(paths.legacyChat, applicationRoot));
+  String get legacySecondPath =>
+      p.join(p.dirname(chatPath), 'chat-00002-of-00002.gguf');
+  String get rerankerPath => paths.reranker.isEmpty
+      ? p.join(modelsDirectory, 'reranker.gguf')
+      : resolveAiPath(paths.reranker, applicationRoot);
   bool modernRole(String role) =>
       role == 'reranker' || (role == 'chat' && options.usesJais);
   String enginePath(String role, String mode) {
@@ -467,8 +514,7 @@ class LocalAiEngine
     for (final name in [
       embeddingPath,
       chatPath,
-      if (!options.usesJais)
-        p.join(modelsDirectory, 'chat-00002-of-00002.gguf'),
+      if (!options.usesJais) legacySecondPath,
       if (options.reranking) rerankerPath,
     ]) {
       final file = File(name);
@@ -626,6 +672,7 @@ class LocalAiEngine
     if (options.singleModel) {
       for (final key in _sessions.keys.where((k) => k != role).toList()) {
         await _sessions.remove(key)!.close();
+        _verifiedRelocatedRoles.remove(key);
       }
     }
     final epoch = _epoch;
@@ -641,37 +688,45 @@ class LocalAiEngine
     }
     // Relinking is not model import: preserve index and research identities.
     // Hash streams avoid loading multi-GB weights into Dart memory.
-    if (paths.models.isNotEmpty && !_verifiedRelocatedRoles.contains(role)) {
+    final explicitModel = role == 'embedding'
+        ? paths.embedding
+        : role == 'reranker'
+        ? paths.reranker
+        : options.usesJais
+        ? (jaisModelFile ?? '')
+        : paths.legacyChat;
+    if ((paths.models.isNotEmpty || explicitModel.isNotEmpty) &&
+        !_verifiedRelocatedRoles.contains(role)) {
       stage('فحص SHA256 لهوية $role المعاد ربطه؛ لا تُنسخ الأوزان…');
       if (role == 'embedding') {
-        await verifyAiModel(
+        await _verifyRoleFile(
           File(model),
           bytes: 639150592,
           hash:
               '06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439',
         );
       } else if (role == 'reranker') {
-        await verifyAiModel(
+        await _verifyRoleFile(
           File(model),
           bytes: 639153184,
           hash:
               '22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48',
         );
       } else if (options.usesJais) {
-        await verifyAiModel(
+        await _verifyRoleFile(
           File(model),
           bytes: jaisModelBytes,
           hash: jaisModelSha256,
         );
       } else {
-        await verifyAiModel(
+        await _verifyRoleFile(
           File(model),
           bytes: 1703690816,
           hash:
               '0a149e64caa2dc036e43ad36867c8a31e303b58540c3fc45e65f759cc514bb52',
         );
-        await verifyAiModel(
-          File(p.join(modelsDirectory, 'chat-00002-of-00002.gguf')),
+        await _verifyRoleFile(
+          File(legacySecondPath),
           bytes: 793590496,
           hash:
               '280768059eff3bbdb7ae1a42a035d0fe77fcb6c84da97aafa7d7ddf3000e539a',
@@ -801,6 +856,7 @@ class LocalAiEngine
           // Free the other model even if the user requested keeping both.
           for (final key in _sessions.keys.toList()) {
             await _sessions.remove(key)!.close();
+            _verifiedRelocatedRoles.remove(key);
           }
           onMemoryPressure?.call();
           // One final retry after shedding the other role/cache, even if the
@@ -1068,6 +1124,8 @@ class LocalAiEngine
 
   @override
   void cancel() {
+    _weightCheck?.cancel();
+    _verifiedRelocatedRoles.clear();
     _epoch++;
     final sessions = _sessions.values.toList();
     _sessions.clear();
@@ -1078,6 +1136,8 @@ class LocalAiEngine
 
   @override
   Future<void> stop() async {
+    _weightCheck?.cancel();
+    _verifiedRelocatedRoles.clear();
     _closed = true;
     _epoch++;
     final sessions = _sessions.values.toList();
