@@ -18,10 +18,11 @@ Future<void> verifyAiModel(
   required String hash,
 }) async {
   final before = await file.stat();
-  if (before.size != bytes)
+  if (before.size != bytes) {
     throw const FormatException(
       'حجم النموذج غير مطابق؛ قد يكون التنزيل ناقصًا',
     );
+  }
   final digest = await sha256.bind(file.openRead()).first;
   final after = await file.stat();
   if (digest.toString() != hash ||
@@ -335,7 +336,44 @@ class _EngineSession {
   }
 }
 
-/// Bundled llama.cpp only. No remote URL, cloud API, model downloader or shell.
+/// Operational paths only; internal database and index locations stay unchanged.
+class AiLocalPaths {
+  const AiLocalPaths({
+    this.models = '',
+    this.cpu = '',
+    this.vulkan = '',
+    this.modernCpu = '',
+    this.modernVulkan = '',
+  });
+  final String models, cpu, vulkan, modernCpu, modernVulkan;
+  factory AiLocalPaths.fromJson(Map<String, dynamic> json) {
+    String value(String key) =>
+        json[key] is String ? (json[key] as String).trim() : '';
+    return AiLocalPaths(
+      models: value('models'),
+      cpu: value('cpu'),
+      vulkan: value('vulkan'),
+      modernCpu: value('modernCpu'),
+      modernVulkan: value('modernVulkan'),
+    );
+  }
+  Map<String, String> toJson() => {
+    'models': models,
+    'cpu': cpu,
+    'vulkan': vulkan,
+    'modernCpu': modernCpu,
+    'modernVulkan': modernVulkan,
+  };
+  String executable(bool modern, String mode) => modern
+      ? (mode == 'cpu' ? modernCpu : modernVulkan)
+      : (mode == 'cpu' ? cpu : vulkan);
+}
+
+/// Resolve relative paths against the executable, never the changing process cwd.
+String resolveAiPath(String path, String applicationRoot) =>
+    p.normalize(p.isAbsolute(path) ? path : p.join(applicationRoot, path));
+
+/// Local llama.cpp only. No remote URL, cloud API, model downloader or shell.
 /// Every child binds loopback, uses a fresh secret, and is stopped by the owner.
 class LocalAiEngine
     implements
@@ -349,14 +387,24 @@ class LocalAiEngine
     Directory? directory,
     this.acceleration = 'auto',
     this.jaisModelFile,
+    this.paths = const AiLocalPaths(),
+    String? applicationRoot,
     this.onStatus,
     this.options = const AiOptions(),
     this.launchProcess = _launchAi,
     this.onMemoryPressure,
-  }) : directory =
-           directory ??
-           Directory(p.join(p.dirname(Platform.resolvedExecutable), 'ai'));
+  }) : applicationRoot =
+           applicationRoot ?? p.dirname(Platform.resolvedExecutable),
+       directory = Directory(
+         resolveAiPath(
+           directory?.path ?? 'ai',
+           applicationRoot ?? p.dirname(Platform.resolvedExecutable),
+         ),
+       );
   final Directory directory;
+  final String applicationRoot;
+  final AiLocalPaths paths;
+  final _verifiedRelocatedRoles = <String>{};
   final String acceleration;
   final String? jaisModelFile;
   final AiOptions options;
@@ -391,28 +439,36 @@ class LocalAiEngine
   final _sessions = <String, _EngineSession>{};
   int _epoch = 0;
   bool _closed = false;
-  String get embeddingPath =>
-      p.join(directory.path, 'models', 'embedding.gguf');
+  String get modelsDirectory => paths.models.isEmpty
+      ? p.join(directory.path, 'models')
+      : resolveAiPath(paths.models, applicationRoot);
+  String get embeddingPath => p.join(modelsDirectory, 'embedding.gguf');
   String get chatPath => options.usesJais
-      ? (jaisModelFile ??
-            p.join(directory.path, 'models', 'Jais-3-7B-Q4_K_M.gguf'))
-      : p.join(directory.path, 'models', 'chat-00001-of-00002.gguf');
-  String get rerankerPath => p.join(directory.path, 'models', 'reranker.gguf');
+      ? (jaisModelFile == null || jaisModelFile!.isEmpty
+            ? p.join(modelsDirectory, 'Jais-3-7B-Q4_K_M.gguf')
+            : resolveAiPath(jaisModelFile!, applicationRoot))
+      : p.join(modelsDirectory, 'chat-00001-of-00002.gguf');
+  String get rerankerPath => p.join(modelsDirectory, 'reranker.gguf');
   bool modernRole(String role) =>
       role == 'reranker' || (role == 'chat' && options.usesJais);
-  String enginePath(String role, String mode) => p.join(
-    directory.path,
-    modernRole(role) ? 'engine-modern' : 'engine',
-    mode,
-    Platform.isWindows ? 'llama-server.exe' : 'llama-server',
-  );
+  String enginePath(String role, String mode) {
+    final selected = paths.executable(modernRole(role), mode);
+    return selected.isNotEmpty
+        ? resolveAiPath(selected, applicationRoot)
+        : p.join(
+            directory.path,
+            modernRole(role) ? 'engine-modern' : 'engine',
+            mode,
+            Platform.isWindows ? 'llama-server.exe' : 'llama-server',
+          );
+  }
 
   Future<void> checkFiles() async {
     for (final name in [
       embeddingPath,
       chatPath,
       if (!options.usesJais)
-        p.join(directory.path, 'models', 'chat-00002-of-00002.gguf'),
+        p.join(modelsDirectory, 'chat-00002-of-00002.gguf'),
       if (options.reranking) rerankerPath,
     ]) {
       final file = File(name);
@@ -580,8 +636,49 @@ class LocalAiEngine
         : chatPath;
     if (!await File(model).exists()) {
       throw const AiEngineLoadFailure(
-        'ملف النموذج المختار غير موجود. اختر ملف Jais من إعدادات المحرك أو فك ملحق إعادة الترتيب. لا يجري التحول إلى نموذج آخر سرًا.',
+        'ملف النموذج المختار غير موجود. افتح «المحركات والنماذج ومسارات التخزين» لتصحيح المسار. لا يجري التحول إلى نموذج آخر أو تنزيله سرًا.',
       );
+    }
+    // Relinking is not model import: preserve index and research identities.
+    // Hash streams avoid loading multi-GB weights into Dart memory.
+    if (paths.models.isNotEmpty && !_verifiedRelocatedRoles.contains(role)) {
+      stage('فحص SHA256 لهوية $role المعاد ربطه؛ لا تُنسخ الأوزان…');
+      if (role == 'embedding') {
+        await verifyAiModel(
+          File(model),
+          bytes: 639150592,
+          hash:
+              '06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439',
+        );
+      } else if (role == 'reranker') {
+        await verifyAiModel(
+          File(model),
+          bytes: 639153184,
+          hash:
+              '22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48',
+        );
+      } else if (options.usesJais) {
+        await verifyAiModel(
+          File(model),
+          bytes: jaisModelBytes,
+          hash: jaisModelSha256,
+        );
+      } else {
+        await verifyAiModel(
+          File(model),
+          bytes: 1703690816,
+          hash:
+              '0a149e64caa2dc036e43ad36867c8a31e303b58540c3fc45e65f759cc514bb52',
+        );
+        await verifyAiModel(
+          File(p.join(modelsDirectory, 'chat-00002-of-00002.gguf')),
+          bytes: 793590496,
+          hash:
+              '280768059eff3bbdb7ae1a42a035d0fe77fcb6c84da97aafa7d7ddf3000e539a',
+        );
+      }
+      if (_closed || epoch != _epoch) throw AiCancelled();
+      _verifiedRelocatedRoles.add(role);
     }
     final modes = acceleration == 'cpu' || options.gpuLayers == 0
         ? ['cpu']
@@ -592,6 +689,11 @@ class LocalAiEngine
     for (final mode in modes) {
       final executable = enginePath(role, mode);
       if (!await File(executable).exists()) {
+        if (paths.executable(modernRole(role), mode).isNotEmpty) {
+          throw AiEngineLoadFailure(
+            'ملف المحرك المحدد غير متاح: $executable. افتح «المحركات والنماذج ومسارات التخزين» لإعادة الربط.',
+          );
+        }
         _saveFailure('$mode: ملف المحرك مفقود');
         continue;
       }

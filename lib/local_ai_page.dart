@@ -38,6 +38,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   int indexed=0,total=0,chunks=0;
   String status='تهيئة الذاكرة المحلية…',mode='chat',acceleration='auto',directory='';
   String jaisModelFile='';
+  AiLocalPaths localPaths=const AiLocalPaths();
   bool ready=false,busy=false;
   AiOptions options=const AiOptions();
   AiScope scope=const AiScope();
@@ -62,16 +63,21 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> initialize() async {
     try {
       await store.initialize();
-      final settings=await widget.library.db.query('local_meta',where:'key IN (?,?,?,?)',whereArgs:['ai_directory','ai_acceleration','ai_performance','ai_jais_model']);
+      final settings=await widget.library.db.query('local_meta',where:'key IN (?,?,?,?,?)',whereArgs:['ai_directory','ai_acceleration','ai_performance','ai_jais_model','ai_local_paths_v1']);
       for(final setting in settings){if(setting['key']=='ai_jais_model')jaisModelFile=setting['value'] as String;if(setting['key']=='ai_directory')directory=setting['value'] as String;if(setting['key']=='ai_acceleration')acceleration=setting['value'] as String;}
       final performance=settings.where((s)=>s['key']=='ai_performance');
       if(performance.isNotEmpty){try{options=AiOptions.fromJson(jsonDecode(performance.single['value'] as String) as Map<String,dynamic>);}catch(_){}}
+      final savedPaths=settings.where((s)=>s['key']=='ai_local_paths_v1');
+      if(savedPaths.isNotEmpty) {
+        try {localPaths=AiLocalPaths.fromJson(jsonDecode(savedPaths.single['value'] as String) as Map<String,dynamic>);}
+        catch(_) {throw const FormatException('إعداد المسارات المحفوظ غير صالح؛ لم يُحذف. استعد نسخة إعدادات سليمة.');}
+      }
       configure();await refresh();
       if(mounted)setState((){ready=true;status='محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
   void configure() {
-    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
+    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options);
   }
   Future<void> refresh() async {
@@ -171,8 +177,75 @@ class _LocalAiPageState extends State<LocalAiPage> {
         FilledButton(key:const Key('ai-save-performance'),onPressed:()=>Navigator.pop(ctx,AiOptions.fromJson(draft)),child:const Text('حفظ وتطبيق'))]);
     }));
   }
+  Future<void> pathSettings() async {
+    final draft=localPaths.toJson()..addAll({'directory':directory,'jais':jaisModelFile});
+    String validation='';
+    const labels={'directory':'مجلد ai الأساسي','models':'مجلد النماذج — يحوي الملفات الحالية بأسمائها',
+      'cpu':'ملف محرك CPU القديم','vulkan':'ملف محرك Vulkan القديم',
+      'modernCpu':'ملف محرك CPU الحديث','modernVulkan':'ملف محرك Vulkan الحديث',
+      'jais':'ملف Jais المعتمد — لإعادة الربط فقط'};
+    final result=await showDialog<Map<String,String>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+      Future<void> check() async {
+        final errors=<String>[];
+        for(final entry in draft.entries.where((e)=>e.value.trim().isNotEmpty)) {
+          final path=resolveAiPath(entry.value.trim(),File(Platform.resolvedExecutable).parent.path);
+          try {
+            if(['directory','models'].contains(entry.key)) {
+              if(!await Directory(path).exists())throw const FileSystemException('المجلد غير متاح');
+              // Open the listing rather than only testing existence/permissions bits.
+              await Directory(path).list(followLinks:false).take(1).drain<void>();
+            } else {
+              final handle=await File(path).open();await handle.close();
+            }
+          } catch(e) {errors.add('${labels[entry.key]}: $path\n$e');}
+        }
+        if(ctx.mounted)update(()=>validation=errors.isEmpty?'المسارات المدخلة قابلة للقراءة. هذا ليس اختبار توليد أو توافق محرك.':errors.join('\n'));
+      }
+      return AlertDialog(title:const Text('المحركات والنماذج ومسارات التخزين'),content:SizedBox(width:680,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('اترك الحقل فارغًا لاستخدام الحزمة الافتراضية. المسار النسبي يبدأ من مجلد Basair.exe، لا من مجلد العمل. لا تُنقل أو تُنسخ أو تُحذف الأوزان، ولا تتغير قاعدة البيانات أو المحادثات. اختر ملفات تشغيل موثوقة فقط؛ فهي برامج تنفيذية.'),
+        const Text('هذه المرحلة تعيد ربط النماذج الحالية فقط وليست استيراد نموذج جديد. أسماء ملفات المجلد ثابتة حاليًا. التضمين المنقول يفحص SHA256 قبل استخدام الفهرس. لتفعيل Jais لأول مرة استخدم زر التفعيل المعتمد.'),
+        for(final entry in labels.entries)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Row(children:[
+          Expanded(child:TextFormField(key:ValueKey('ai-path-${entry.key}-${draft[entry.key]}'),initialValue:draft[entry.key],textDirection:TextDirection.ltr,
+            decoration:InputDecoration(labelText:entry.value),onChanged:(v)=>draft[entry.key]=v)),
+          IconButton(tooltip:'اختيار ${entry.value}',icon:const Icon(Icons.folder_open),onPressed:() async {
+            final folder=['directory','models'].contains(entry.key);
+            final selected=folder?await getDirectoryPath():(await openFile())?.path;
+            if(selected!=null&&ctx.mounted)update(()=>draft[entry.key]=selected);
+          }),
+        ])),
+        if(validation.isNotEmpty)SelectableText(validation,key:const Key('ai-path-validation')),
+        const Text('اتصالات Ollama وLM Studio وملفات التشغيل المتعددة والاكتشاف التلقائي ستضاف في مراحل لاحقة. لا اتصال خارجي ولا تنزيل تلقائي هنا.'),
+      ]))),actions:[
+        TextButton(key:const Key('ai-check-paths'),onPressed:check,child:const Text('فحص القراءة')),
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),
+        FilledButton(key:const Key('ai-save-paths'),onPressed:()=>Navigator.pop(ctx,draft),child:const Text('حفظ وإعادة الربط')),
+      ]);
+    }));
+    if(result==null||!mounted)return;
+    if(!await confirm('سيُعتمد المسار المدخل حتى إن كان القرص مفصولًا، ولن يُستبدل بمسار آخر سرًا. قد تُشغّل الملفات التنفيذية المختارة عند الطلب؛ هل تثق بها؟ لا يتم نقل ملفات أو حذف فهرس.'))return;
+    final newJais=result['jais']!.trim();
+    if(newJais.isNotEmpty&&newJais!=jaisModelFile) {
+      var verified=false;
+      await run(() async {
+        updateStatus('فحص بصمة Jais المعاد ربطه؛ لا تُنسخ الأوزان…');
+        await verifyAiModel(File(resolveAiPath(newJais,File(Platform.resolvedExecutable).parent.path)),bytes:jaisModelBytes,hash:jaisModelSha256);
+        verified=true;
+      });
+      if(!verified||!mounted)return;
+    }
+    await engine.stop();
+    final updated=AiLocalPaths.fromJson(result);
+    await widget.library.db.transaction((txn) async {
+      for(final entry in {'ai_local_paths_v1':jsonEncode(updated.toJson()),'ai_directory':result['directory']!.trim(),'ai_jais_model':result['jais']!.trim()}.entries) {
+        await txn.insert('local_meta',{'key':entry.key,'value':entry.value},conflictAlgorithm:ConflictAlgorithm.replace);
+      }
+    });
+    localPaths=updated;directory=result['directory']!.trim();jaisModelFile=result['jais']!.trim();
+    if(mounted){configure();updateStatus('تم حفظ المسارات دون نقل الملفات. عند تعذر قرص افتح إعدادات المسارات وأعد الربط. المكتبة والفهرس لم يتغيرا.');}
+  }
   Future<void> settings() async {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
+      SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
       SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'legacy'),child:const Text('العودة إلى نموذج التحليل القديم دون حذف البيانات')),
@@ -186,6 +259,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'verify'),child:const Text('فحص وجود ملفات النماذج')),
     ]));
     if(choice==null||!mounted)return;
+    if(choice=='paths'){await pathSettings();return;}
     if(choice=='diagnostic'){await copyDiagnostic();return;}
     if(choice=='unload'){service.cancel();store.closeSearch();updateStatus('فُرغت النماذج وذاكرة البحث؛ ستُحمّل عند الطلب دون حذف الفهرس.');return;}
     if(choice=='benchmark'){

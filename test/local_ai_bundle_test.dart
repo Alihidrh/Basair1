@@ -72,6 +72,135 @@ class RankProcess extends FakeProcess {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('operational paths round-trip without exposing database settings', () {
+    final paths = AiLocalPaths.fromJson({
+      'models': ' نماذجي ',
+      'cpu': 'runtime/cpu.exe',
+      'vulkan': null,
+      'modernCpu': 99,
+      'modernVulkan': 'حديث/server.exe',
+      'database': 'ignored',
+    });
+    expect(paths.models, 'نماذجي');
+    expect(paths.vulkan, isEmpty);
+    expect(paths.modernCpu, isEmpty);
+    expect(
+      AiLocalPaths.fromJson(
+        jsonDecode(jsonEncode(paths.toJson())) as Map<String, dynamic>,
+      ).toJson(),
+      paths.toJson(),
+    );
+    expect(paths.toJson(), isNot(contains('database')));
+  });
+  test('relative Arabic paths resolve from executable root, not cwd', () {
+    final e = LocalAiEngine(
+      applicationRoot: '/portable/Basair',
+      directory: Directory('ai'),
+      paths: const AiLocalPaths(
+        models: '../نماذج عربية',
+        cpu: 'محركات قديمة/cpu.exe',
+        modernCpu: 'محركات حديثة/cpu.exe',
+        modernVulkan: '/disk2/gpu.exe',
+      ),
+      jaisModelFile: '../نماذج عربية/JAIS.gguf',
+      options: const AiOptions(chatModel: 'jais3'),
+    );
+    expect(e.embeddingPath, '/portable/نماذج عربية/embedding.gguf');
+    expect(e.chatPath, '/portable/نماذج عربية/JAIS.gguf');
+    expect(
+      e.enginePath('embedding', 'cpu'),
+      '/portable/Basair/محركات قديمة/cpu.exe',
+    );
+    expect(
+      e.enginePath('chat', 'cpu'),
+      '/portable/Basair/محركات حديثة/cpu.exe',
+    );
+    expect(e.enginePath('reranker', 'vulkan'), '/disk2/gpu.exe');
+    expect(e.directory.path, '/portable/Basair/ai');
+  });
+  test(
+    'missing explicit engine does not silently fall back or launch',
+    () async {
+      final temp = await Directory(
+        '.test-data',
+      ).absolute.createTemp('path_missing_');
+      var launches = 0;
+      final model = File('${temp.path}/models/chat-00001-of-00002.gguf');
+      await model.parent.create(recursive: true);
+      await model.writeAsString('GGUF test');
+      final e = LocalAiEngine(
+        directory: temp,
+        paths: AiLocalPaths(cpu: '${temp.path}/قرص مفصول/server.exe'),
+        options: const AiOptions(gpuLayers: 0),
+        launchProcess: (exe, args, cwd, env) async {
+          launches++;
+          throw StateError('must not launch');
+        },
+      );
+      try {
+        await expectLater(
+          e.complete([
+            {'role': 'user', 'content': 'اختبار'},
+          ]),
+          throwsA(
+            isA<AiEngineLoadFailure>().having(
+              (e) => e.message,
+              'repair action',
+              contains('إعادة الربط'),
+            ),
+          ),
+        );
+        expect(launches, 0);
+        expect(await model.readAsString(), 'GGUF test');
+      } finally {
+        await e.stop();
+        await temp.delete(recursive: true);
+      }
+    },
+  );
+  test(
+    'relinked embedding cannot reuse an incompatible index identity',
+    () async {
+      final temp = await Directory(
+        '.test-data',
+      ).absolute.createTemp('path_identity_');
+      final model = File('${temp.path}/embedding.gguf');
+      await model.writeAsString('GGUF wrong weights');
+      final e = LocalAiEngine(paths: AiLocalPaths(models: temp.path));
+      try {
+        await expectLater(e.embed('سؤال'), throwsFormatException);
+        expect(await model.readAsString(), 'GGUF wrong weights');
+      } finally {
+        await e.stop();
+        await temp.delete(recursive: true);
+      }
+    },
+  );
+  test(
+    'relink and restart preserve selected absolute paths without copying',
+    () async {
+      final temp = await Directory(
+        '.test-data',
+      ).absolute.createTemp('path_relink_');
+      final source = Directory('${temp.path}/قرص أول/نماذج');
+      await source.create(recursive: true);
+      final model = File('${source.path}/embedding.gguf');
+      await model.writeAsString('GGUF fixture');
+      final moved = await source.rename('${temp.path}/نماذج منقولة');
+      final saved = jsonEncode(AiLocalPaths(models: moved.path).toJson());
+      final restarted = LocalAiEngine(
+        paths: AiLocalPaths.fromJson(jsonDecode(saved) as Map<String, dynamic>),
+      );
+      expect(restarted.embeddingPath, '${moved.path}/embedding.gguf');
+      expect(
+        await File(restarted.embeddingPath).readAsString(),
+        'GGUF fixture',
+      );
+      expect(await source.exists(), isFalse);
+      await restarted.stop();
+      await temp.delete(recursive: true);
+    },
+  );
   test('old options stay legacy; new role settings round-trip and clamp', () {
     expect(AiOptions.fromJson({}).usesJais, isFalse);
     expect(AiOptions.fromJson({}).reranking, isFalse);
@@ -210,42 +339,54 @@ void main() {
       }
     },
   );
-  test(
-    'authenticated local rerank request and unload lifecycle use bundled server only',
-    () => HttpOverrides.runWithHttpOverrides(() async {
-      final dir = await Directory('.test-data').absolute.createTemp('ranks_');
-      RankProcess? process;
-      final serverFile = File(
-        '${dir.path}/engine-modern/cpu/${Platform.isWindows ? 'llama-server.exe' : 'llama-server'}',
-      );
-      await serverFile.parent.create(recursive: true);
-      await serverFile.writeAsString('placeholder');
-      await Directory('${dir.path}/models').create();
-      await File('${dir.path}/models/reranker.gguf').writeAsString('GGUF');
-      final e = LocalAiEngine(
-        directory: dir,
-        acceleration: 'cpu',
-        launchProcess: (exe, args, cwd, env) async {
-          expect(exe, serverFile.path);
-          process = RankProcess(args)..secret = env['LLAMA_API_KEY'];
-          await process!.begin();
-          return process!;
-        },
-      );
-      try {
-        final result = await e.rerank('السؤال', ['الأول', 'الثاني']);
-        expect(result.first.index, 1);
-        expect(process!.rankedRequest!['top_n'], 2);
-        expect(process!.rankedRequest!['documents'], ['الأول', 'الثاني']);
-        expect(e.diagnosticReport(), isNot(contains(process!.secret!)));
-        await e.stop();
-        expect(process!.done.isCompleted, isTrue);
-      } finally {
-        await e.stop();
-        await dir.delete(recursive: true);
-      }
-    }, RealHttp()),
-  );
+  for (final relinked in [false, true]) {
+    test(
+      'authenticated local rerank launcher and unload lifecycle (relinked=$relinked)',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final dir = await Directory('.test-data').absolute.createTemp('ranks_');
+        RankProcess? process;
+        final serverFile = File(
+          relinked
+              ? '${dir.path}/محرك خارجي/server.exe'
+              : '${dir.path}/engine-modern/cpu/${Platform.isWindows ? 'llama-server.exe' : 'llama-server'}',
+        );
+        await serverFile.parent.create(recursive: true);
+        await serverFile.writeAsString('placeholder');
+        await Directory('${dir.path}/models').create();
+        await File('${dir.path}/models/reranker.gguf').writeAsString('GGUF');
+        final e = LocalAiEngine(
+          directory: dir,
+          acceleration: 'cpu',
+          paths: relinked
+              ? AiLocalPaths(modernCpu: serverFile.path)
+              : const AiLocalPaths(),
+          launchProcess: (exe, args, cwd, env) async {
+            expect(exe, serverFile.path);
+            expect(cwd, serverFile.parent.path);
+            expect(
+              args[args.indexOf('--model') + 1],
+              '${dir.path}/models/reranker.gguf',
+            );
+            process = RankProcess(args)..secret = env['LLAMA_API_KEY'];
+            await process!.begin();
+            return process!;
+          },
+        );
+        try {
+          final result = await e.rerank('السؤال', ['الأول', 'الثاني']);
+          expect(result.first.index, 1);
+          expect(process!.rankedRequest!['top_n'], 2);
+          expect(process!.rankedRequest!['documents'], ['الأول', 'الثاني']);
+          expect(e.diagnosticReport(), isNot(contains(process!.secret!)));
+          await e.stop();
+          expect(process!.done.isCompleted, isTrue);
+        } finally {
+          await e.stop();
+          await dir.delete(recursive: true);
+        }
+      }, RealHttp()),
+    );
+  }
   group('scoped corpus integration', () {
     late Directory root;
     late LibraryDatabase db;

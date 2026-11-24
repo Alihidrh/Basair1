@@ -258,6 +258,35 @@ void main() {
     expect(jsonDecode(saved!.single['value'] as String)['profile'],'balanced');
     await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();expect(fake.stopped,isTrue);
   });
+  testWidgets('path settings persist offline Arabic paths after reopening without losing chats',(tester) async {
+    tester.view.physicalSize=const Size(1100,900);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pumpAndSettle();}
+    Widget page()=>MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:FakeAi(),onOpenSource:(_) async {})));
+    final id=await tester.runAsync(()=>store.createSession('محادثة لا تتغير عند إعادة الربط'));
+    await tester.pumpWidget(page());await tick();
+    Future<void> openPaths() async {
+      await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-path-settings')));await tester.pumpAndSettle();
+    }
+    await openPaths();
+    final models=find.byWidgetPredicate((w)=>w is TextFormField&&w.key.toString().contains('ai-path-models-'));
+    await tester.ensureVisible(models);await tester.enterText(models,'قرص مفصول/نماذج عربية');
+    await tester.tap(find.byKey(const Key('ai-check-paths')));await tick();
+    expect(find.textContaining('المجلد غير متاح'),findsOneWidget);
+    await tester.tap(find.byKey(const Key('ai-save-paths')));await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton,'تأكيد'));await tick();
+    final saved=await tester.runAsync(()=>library.db.query('local_meta',where:'key=?',whereArgs:['ai_local_paths_v1']));
+    expect(jsonDecode(saved!.single['value'] as String)['models'],'قرص مفصول/نماذج عربية');
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+    await tester.pumpWidget(page());await tick();await openPaths();
+    expect(tester.widget<TextFormField>(models).initialValue,'قرص مفصول/نماذج عربية');
+    expect((await tester.runAsync(()=>store.sessions()))!.any((s)=>s['id']==id),isTrue);
+    Navigator.of(tester.element(find.byKey(const Key('ai-save-paths')))).pop();await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+    await tester.runAsync(()=>library.db.delete('local_meta',where:'key=?',whereArgs:['ai_local_paths_v1']));
+    expect(tester.takeException(),isNull);
+  });
   testWidgets('Basair sessions survive reopen, filter, select and delete with responsive drawer',(tester) async {
     tester.view.physicalSize=const Size(1280,800);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
