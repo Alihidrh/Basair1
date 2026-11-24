@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
+import 'package:albaynat_true_rebuild/ai_model_catalog.dart';
+import 'package:albaynat_true_rebuild/ai_model_catalog_page.dart';
+import 'package:albaynat_true_rebuild/ai_model_identity.dart';
 import 'package:albaynat_true_rebuild/local_ai_search.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -234,6 +237,33 @@ void main() {
     await expectLater(task,throwsA(isA<TimeoutException>()));await source.close();
     await expectLater(readAiSse(Stream.value(utf8.encode('data: ${jsonEncode({'choices':[{'delta':{'content':'ناقص'}}]})}\n\n')),
       firstTokenTimeout:const Duration(seconds:1),idleTimeout:const Duration(seconds:1)),throwsStateError);
+  });
+  testWidgets('known binding transaction rolls back catalog and settings together on failure',(tester) async {
+    tester.view.physicalSize=const Size(1200,1000);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pumpAndSettle();}
+    final before=(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')))!;
+    await tester.pumpWidget(MaterialApp(home:LocalAiPage(library:library,backend:FakeAi(),onOpenSource:(_)async{})));await tick();
+    await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('ai-model-catalog')));await tick();
+    final page=tester.widget<AiModelCatalogPage>(find.byType(AiModelCatalogPage));
+    // This tests the transaction boundary with an already-verified DTO. Real
+    // hashing and rejection of unknown weights are tested independently.
+    final identity=WeightIdentity([const WeightPart(639153184,'22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48')],DateTime.now());
+    final item=CatalogModel(id:'atomic-binding-test',paths:['/test/verified-reranker.gguf'],bytes:639153184,expectedParts:1,metadata:{},warnings:[],identity:identity);
+    final next=ModelCatalog(models:[item]);
+    await tester.runAsync(()=>library.db.execute("CREATE TEMP TRIGGER reject_test_binding BEFORE INSERT ON local_meta WHEN NEW.key='ai_weight_bindings_v1' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"));
+    try {await tester.runAsync(() async {await expectLater(page.onActivate!(item,next),throwsA(isA<Exception>()));});}
+    finally {await tester.runAsync(()=>library.db.execute('DROP TRIGGER reject_test_binding'));}
+    expect(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')),before);
+    await tester.runAsync(()=>page.onActivate!(item,next));await tick();
+    final saved=(await tester.runAsync(()=>library.db.query('local_meta',where:'key=?',whereArgs:['ai_local_paths_v1'])))!;
+    expect(jsonDecode(saved.single['value'] as String)['reranker'],item.paths.single);
+    expect((await tester.runAsync(()=>ModelCatalogStore(library.db).load()))!.models.single.identity!.id,identity.id);
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+    // Restore only this suite's disposable test database, never user data.
+    await tester.runAsync(()=>library.db.transaction((txn) async {await txn.delete('local_meta');for(final row in before){await txn.insert('local_meta',row);}}));
+    expect(tester.takeException(),isNull);
   });
   testWidgets('Arabic offline assistant renders and creates a chat without dropdown or lifecycle errors',(tester) async {
     tester.view.physicalSize=const Size(1024,900);tester.view.devicePixelRatio=1;
