@@ -9,7 +9,7 @@ const originalCard=Color(0xFFF0F6F4);
 const basairAccent=Color(0xFF176B58);
 const basairMuted=Color(0xFF9EB6B5);
 const basairBorder=Color(0xFFCFDDDA);
-const basairVersion='12.5';
+const basairVersion='12.6';
 const basairDescription='مكتبة عربية للقراءة والبحث والتحليل، بمساعد ذكاء اصطناعي يعمل على جهازك.';
 
 
