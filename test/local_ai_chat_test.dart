@@ -389,6 +389,11 @@ void main() {
       await tester.tap(find.byKey(const Key('ai-send')));
       await tick();
       expect(find.byKey(const Key('ai-chat-runtime')), findsOneWidget);
+      expect(
+        tester.widget<TextButton>(find.byKey(const Key('ai-chat-runtime')))
+            .style!.foregroundColor!.resolve({}),
+        const Color(0xFF83DFC0),
+      );
       await tester.tap(find.byKey(const Key('ai-chat-runtime')));
       await tester.pumpAndSettle();
       expect(find.textContaining(fake.identity), findsOneWidget);

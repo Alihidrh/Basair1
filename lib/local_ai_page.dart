@@ -446,7 +446,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),
     ])),
     if(session!=null)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(
-      key:const Key('ai-chat-runtime'),icon:const Icon(Icons.fingerprint,size:17),
+      key:const Key('ai-chat-runtime'),style:TextButton.styleFrom(foregroundColor:originalGold),icon:const Icon(Icons.fingerprint,size:17),
       label:Text(selectedRuntimeIdentity==null?'محادثة بلا بصمة تشغيل — لا ختم بأثر رجعي':'محادثة مرتبطة ببصمة ملفات التشغيل',style:const TextStyle(fontSize:12)),
       onPressed:()=>showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('بيئة المحادثة'),content:SelectableText(
         selectedRuntimeIdentity==null?'الرسائل السابقة قابلة للقراءة والنسخ. المحرك المحلي يتطلب محادثة جديدة قبل الإرسال بدل نسبة البيئة الحالية إلى رسائل سابقة.':'$selectedRuntimeIdentity\nبصمة EXE وDLL المجاورة ومرشحي الأدوار وإعدادات المحرك؛ تعاد قراءتها قبل كل رسالة. ليست هوية أوزان عامة أو تعريف GPU أو إثبات المحرك المنفذ فعليًا. تغيير الوضع أو الخيارات قد يستلزم محادثة جديدة.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))])),
