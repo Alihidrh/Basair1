@@ -73,7 +73,7 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
           ),
           content: Text(
             ollama
-                ? 'المجلد الذي حددته: ${environment!.settings.ollamaStorage}\nستقرأ manifests المسطحة وملفات blobs المشار إليها كاملة، ثم جميع أوزان GGUF المسجلة. الحجم الكلي يعرف بعد قراءة المراجع؛ قد يستغرق طويلًا ويمكن الإلغاء. لا اتصال بخادم أو إرسال نصوص. المسار المرجعي ليس إثباتًا أنه مخزن endpoint النشط. لا نسخ أو حذف أو تشغيل أو تغيير فهرس. القوائم/الصيغ غير المدعومة ترفض الجولة كاملة؛ لا فحص لكل المستهلكين ولا صلاحية تنظيف.'
+                ? 'المجلد الذي حددته: ${environment!.settings.ollamaStorage}\nستقرأ manifests المسطحة وقوائم Ollama ذات مستوى واحد وجميع أبنائها المضمنين أو المشار إليهم ببصمة، وملفات blobs المشار إليها كاملة، ثم جميع أوزان GGUF المسجلة. الحجم الكلي يعرف بعد قراءة المراجع؛ قد يستغرق طويلًا ويمكن الإلغاء. لا اتصال بخادم أو إرسال نصوص. المسار المرجعي ليس إثباتًا أنه مخزن endpoint النشط. لا نسخ أو حذف أو تشغيل أو تغيير فهرس. القوائم المتداخلة وسلاسل المراجع والصيغ غير المدعومة ترفض الجولة كاملة؛ لا فحص لكل المستهلكين ولا صلاحية تنظيف.'
                 : 'ستُقرأ جميع أجزاء ${snapshot!.catalog.models.length} تسجيل محلي، بمجموع معلن ${snapshot!.catalog.models.fold<int>(0, (n, m) => n + m.bytes)} بايت (قد تكرر القراءة للمسارات المشتركة). قد يستغرق طويلًا ويمكن الإلغاء. لا نسخ أو نقل أو حذف أو تشغيل نماذج أو تغيير الفهرس. تسجيلات Ollama لا تفحص كأوزان محلية هنا، ولا تثبت بياناتها وحدها تكرارها مع GGUF.',
           ),
           actions: [
@@ -242,9 +242,19 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
               ),
             if (ollamaReport != null) ...[
               SelectableText(
-                'تقرير مخزن محلي للقراءة فقط عند ${ollamaReport!.checkedAt.toIso8601String()}\n${ollamaReport!.root}\nmanifests: ${ollamaReport!.manifests.length} — blobs فريدة موثقة: ${ollamaReport!.blobs.length}\nأحجام blobs منطقيًا: ${ollamaReport!.uniqueBlobBytes} بايت؛ ليست مساحة قابلة للتحرير.\nblobs لطبقة model ذات أجزاء محلية متطابقة: ${ollamaReport!.matchedBlobs}\nالمطابقة بايتات أجزاء فقط؛ ليست تكافؤ نموذج كامل متعدد الطبقات أو إعدادات/template/system/thinking أو جودة. لا ربط تلقائي بخادم inventory أو دمج/تفعيل أو سلطة حذف.',
+                'تقرير مخزن محلي للقراءة فقط عند ${ollamaReport!.checkedAt.toIso8601String()}\n${ollamaReport!.root}\nملفات manifests مقروءة: ${ollamaReport!.manifests.length} — مسماة: ${ollamaReport!.namedManifests} — روابط أبناء: ${ollamaReport!.children.length}\nblobs طبقات فريدة موثقة: ${ollamaReport!.blobs.length}\nأحجام blobs منطقيًا: ${ollamaReport!.uniqueBlobBytes} بايت؛ ليست مساحة قابلة للتحرير.\nblobs لطبقة model ذات أجزاء محلية متطابقة: ${ollamaReport!.matchedBlobs}\nالمطابقة بايتات أجزاء فقط؛ ليست تكافؤ نموذج كامل متعدد الطبقات أو إعدادات/template/system/thinking أو جودة. لا ربط تلقائي بخادم inventory أو دمج/تفعيل أو سلطة حذف.',
                 key: const Key('storage-ollama-report'),
               ),
+              if (ollamaReport!.children.isNotEmpty) ...[
+                const Text(
+                  'كل فروع القائمة مفحوصة؛ runner/format بيانات معلنة فقط، لا اختيار محرك أو تفعيل. ملفات manifests الابن منفصلة عن أحجام blobs الطبقات.',
+                ),
+                for (final child in ollamaReport!.children)
+                  SelectableText(
+                    '${child.parent} [child ${child.index + 1}]\n${child.digest == null ? 'inline — no invented canonical digest' : child.path}\n${child.digest ?? ''}\nrunner: ${child.runner} — format: ${child.format}',
+                    textDirection: TextDirection.ltr,
+                  ),
+              ],
               for (final blob in ollamaReport!.blobs)
                 Card(
                   child: Padding(
@@ -258,7 +268,7 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
                         ),
                         for (final ref in blob.references)
                           SelectableText(
-                            '${ref.manifest}\n${ref.index < 0 ? 'config' : 'layer ${ref.index}'} — ${ref.mediaType}',
+                            '${ref.origin.isEmpty ? '' : '${ref.origin}\n'}${ref.manifest}\n${ref.index < 0 ? 'config' : 'layer ${ref.index}'} — ${ref.mediaType}',
                             textDirection: TextDirection.ltr,
                           ),
                         for (final match in blob.matches)

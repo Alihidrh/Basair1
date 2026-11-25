@@ -10,15 +10,38 @@ import 'ai_model_storage.dart';
 
 const ollamaModelLayer = 'application/vnd.ollama.image.model';
 const _manifestType = 'application/vnd.docker.distribution.manifest.v2+json';
+const ollamaManifestListType = 'application/vnd.ollama.manifest.list.v2+json';
 
 String _key(String path) =>
     Platform.isWindows ? p.normalize(path).toLowerCase() : p.normalize(path);
 
 class OllamaLayerReference {
-  const OllamaLayerReference(this.manifest, this.index, this.mediaType);
+  const OllamaLayerReference(
+    this.manifest,
+    this.index,
+    this.mediaType, {
+    this.origin = '',
+  });
   final String manifest, mediaType;
+  // Named parent + child index, independent of the referenced file path.
+  final String origin;
   // -1 means config, never a weight match.
   final int index;
+}
+
+class OllamaManifestChild {
+  const OllamaManifestChild(
+    this.parent,
+    this.index,
+    this.path,
+    this.digest,
+    this.runner,
+    this.format,
+  );
+  final String parent, path, runner, format;
+  final int index;
+  // null for inline children: no invented Go-canonical digest for inline JSON.
+  final String? digest;
 }
 
 class OllamaPartMatch {
@@ -53,8 +76,12 @@ class OllamaStorageAudit {
     this.checkedAt,
     this.manifests,
     this.blobs,
-    this.local,
-  );
+    this.local, {
+    this.children = const [],
+    this.namedManifests = 0,
+  });
+  final List<OllamaManifestChild> children;
+  final int namedManifests;
   final String root;
   final DateTime checkedAt;
   // Actual manifest byte hashes, distinct from weight hashes.
@@ -77,8 +104,8 @@ Future<dynamic> _json(List<int> bytes) =>
     Isolate.run(() => jsonDecode(utf8.decode(bytes)));
 
 /// Read-only audit of one explicitly configured disk store, not of an endpoint.
-/// Supports flat schemaVersion=2 manifests only; rejects lists/references instead
-/// of silently skipping them or claiming all consumers have been discovered.
+/// Flat schema2 or one Ollama list level, with inline or digest-verified flat
+/// children. No runner selection, nested lists or silent skipping of consumers.
 class OllamaStorageService {
   OllamaStorageService(this.local);
   final ModelStorageService local;
@@ -221,8 +248,9 @@ class OllamaStorageService {
       await walk(manifestsRoot, 0);
       files.sort();
       final manifests = <String, String>{}, blobs = <String, _Blob>{};
+      final children = <OllamaManifestChild>[];
       var metadataBytes = 0, references = 0;
-      void layer(Object? raw, String path, int index) {
+      void layer(Object? raw, String path, int index, String origin) {
         if (raw is! Map<String, dynamic> ||
             raw['digest'] is! String ||
             raw['size'] is! int ||
@@ -246,33 +274,143 @@ class OllamaStorageService {
         if (blob.bytes != size) {
           throw const FormatException('حجم متعارض لنفس بصمة blob');
         }
-        blob.references.add(OllamaLayerReference(path, index, media));
+        blob.references.add(
+          OllamaLayerReference(path, index, media, origin: origin),
+        );
       }
 
-      for (final file in files) {
-        final bytes = await manifestBytes(file);
-        metadataBytes += bytes.length;
-        if (metadataBytes > 8388608) {
-          throw const FormatException('مجموع manifests يتجاوز8MiB');
+      final parsed = <String, Map<String, dynamic>>{};
+      Future<Map<String, dynamic>> readManifest(
+        String path, {
+        String? digest,
+        int? size,
+      }) async {
+        final key = _key(path);
+        if (!parsed.containsKey(key)) {
+          if (parsed.length >= 1536) {
+            throw const FormatException('حد ملفات manifests وأبنائها1536');
+          }
+          final bytes = await manifestBytes(path);
+          metadataBytes += bytes.length;
+          if (metadataBytes > 8388608) {
+            throw const FormatException('مجموع manifests وأبنائها يتجاوز8MiB');
+          }
+          final j = await _json(bytes);
+          check();
+          if (j is! Map<String, dynamic>) {
+            throw const FormatException('manifest ليس كائن JSON');
+          }
+          manifests[path] = sha256.convert(bytes).toString();
+          parsed[key] = j;
         }
-        final j = await _json(bytes);
-        check();
-        if (j is! Map<String, dynamic> ||
-            j['schemaVersion'] != 2 ||
+        // Validate every reference, even when its child file is already cached.
+        final canonicalPath = before[key]!.$1;
+        if ((digest != null &&
+                manifests[canonicalPath] != digest.substring(7)) ||
+            (size != null && before[key]!.$2.size != size)) {
+          throw const FormatException(
+            'بصمة/حجم محتوى manifest الابن لا يطابق مرجعه',
+          );
+        }
+        return parsed[key]!;
+      }
+
+      void flat(Map<String, dynamic> j, String path, String origin) {
+        if (j['schemaVersion'] != 2 ||
             j['mediaType'] != _manifestType ||
             j.containsKey('manifests') ||
             j.containsKey('digest') ||
             j['layers'] is! List ||
             (j['layers'] as List).length > 128) {
           throw const FormatException(
-            'صيغة manifest غير مدعومة: schema2 مسطح فقط؛ لا قوائم أو مراجع متداخلة أو تقرير جزئي',
+            'manifest مسطح schema2 مطلوب؛ لا قوائم متداخلة أو سلاسل مراجع أو تقرير جزئي',
           );
         }
-        manifests[file] = sha256.convert(bytes).toString();
-        layer(j['config'], file, -1);
+        layer(j['config'], path, -1, origin);
         final layers = j['layers'] as List;
         for (var i = 0; i < layers.length; i++) {
-          layer(layers[i], file, i);
+          layer(layers[i], path, i, origin);
+        }
+      }
+
+      String label(Map<String, dynamic> j, String key) {
+        final v = j[key];
+        if (v == null) return '';
+        if (v is! String ||
+            v.length > 128 ||
+            RegExp(r'[\x00-\x1f\x7f]').hasMatch(v)) {
+          throw const FormatException('بيانات runner/format معلنة غير صالحة');
+        }
+        return v;
+      }
+
+      for (final file in files) {
+        final j = await readManifest(file);
+        if (j['mediaType'] != ollamaManifestListType) {
+          flat(j, file, '');
+          continue;
+        }
+        if (j['schemaVersion'] != 2 ||
+            j.containsKey('config') ||
+            j.containsKey('layers') ||
+            j.containsKey('digest') ||
+            j['manifests'] is! List ||
+            (j['manifests'] as List).isEmpty ||
+            (j['manifests'] as List).length > 32) {
+          throw const FormatException(
+            'قائمة Ollama schema2 غير صالحة؛ من1إلى32ابنًا بلا طبقات مختلطة',
+          );
+        }
+        final entries = j['manifests'] as List;
+        for (var i = 0; i < entries.length; i++) {
+          check();
+          if (children.length >= 1024 || ++references > 8192) {
+            throw const FormatException('تجاوز حد1024ابن أو8192مرجعًا');
+          }
+          final child = entries[i];
+          if (child is! Map<String, dynamic> ||
+              child['mediaType'] == ollamaManifestListType) {
+            throw const FormatException(
+              'ابن manifest غير صالح؛ القوائم المتداخلة مرفوضة',
+            );
+          }
+          final runner = label(child, 'runner'),
+              format = label(child, 'format');
+          final origin = '$file [child ${i + 1}]';
+          var path = file;
+          String? digest;
+          Map<String, dynamic> resolved = child;
+          if (child.containsKey('digest')) {
+            final value = child['digest'], size = child['size'];
+            if (value is! String ||
+                !RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(value) ||
+                child.containsKey('config') ||
+                child.containsKey('layers') ||
+                child.containsKey('manifests') ||
+                (child['schemaVersion'] != null &&
+                    child['schemaVersion'] != 2) ||
+                (child['mediaType'] != null &&
+                    child['mediaType'] != '' &&
+                    child['mediaType'] != _manifestType) ||
+                (size != null &&
+                    (size is! int || size <= 0 || size > 262144))) {
+              throw const FormatException(
+                'مرجع manifest ابن غير صالح؛ SHA256 فقط بلا اجتياز أو وصف مختلط',
+              );
+            }
+            digest = value;
+            path = p.join(blobsRoot, digest.replaceFirst(':', '-'));
+            resolved = await readManifest(
+              path,
+              digest: digest,
+              size: size as int?,
+            );
+          }
+          // All branches are audited; runner/format never select or execute one.
+          flat(resolved, path, origin);
+          children.add(
+            OllamaManifestChild(file, i, path, digest, runner, format),
+          );
         }
       }
       // Round-wide baseline covers local files before any blob is hashed.
@@ -380,6 +518,8 @@ class OllamaStorageService {
         Map.unmodifiable(manifests),
         List.unmodifiable(results),
         fresh,
+        children: List.unmodifiable(children),
+        namedManifests: files.length,
       );
     } catch (_) {
       if (expired) {

@@ -91,6 +91,27 @@ void main() {
     timeout: timeout,
   );
   Future<void> save() => manifest.writeAsString(jsonEncode(descriptor));
+  Future<Map<String, dynamic>> reference({
+    Map<String, dynamic>? content,
+  }) async {
+    final bytes = utf8.encode(jsonEncode(content ?? descriptor));
+    final hash = sha256.convert(bytes).toString();
+    await File('${store.path}/blobs/sha256-$hash').writeAsBytes(bytes);
+    return {
+      'mediaType': 'application/vnd.docker.distribution.manifest.v2+json',
+      'digest': 'sha256:$hash',
+      'runner': 'llamacpp',
+      'format': 'gguf',
+    };
+  }
+
+  Future<void> writeList(List<Object> entries) => manifest.writeAsString(
+    jsonEncode({
+      'schemaVersion': 2,
+      'mediaType': ollamaManifestListType,
+      'manifests': entries,
+    }),
+  );
 
   test(
     'fresh blob and GGUF bytes match with actual manifest hash and no DB or file writes',
@@ -288,7 +309,7 @@ void main() {
     },
   );
   test(
-    'manifest lists reference-only and unsupported schemas are explicitly refused',
+    'mixed list descriptors top-level reference-only and unsupported schemas are refused',
     () async {
       final good = jsonEncode(descriptor);
       for (final edit in [
@@ -525,9 +546,226 @@ void main() {
       await expectLater(audit(), throwsFormatException);
     },
   );
+  test(
+    'inline list audits every declared runner without inventing a canonical child digest',
+    () async {
+      await writeList([
+        {...descriptor, 'runner': 'mlx', 'format': 'safetensors'},
+        {...descriptor, 'runner': 'llamacpp', 'format': 'gguf'},
+      ]);
+      final before = await db.query('local_meta', orderBy: 'key'),
+          raw = await manifest.readAsBytes();
+      final r = await audit();
+      expect(r.namedManifests, 1);
+      expect(r.manifests.length, 1);
+      expect(r.children.length, 2);
+      expect(r.blobs.length, 2);
+      expect(r.matchedBlobs, 1);
+      expect(r.children.every((c) => c.digest == null), isTrue);
+      expect(r.blobs.first.references.map((v) => v.origin).toSet().length, 2);
+      expect(r.children.first.runner, 'mlx');
+      expect(await manifest.readAsBytes(), raw);
+      expect(await db.query('local_meta', orderBy: 'key'), before);
+    },
+  );
+  test(
+    'shared referenced child keeps parent tag and child-index provenance on every layer',
+    () async {
+      final ref = await reference();
+      await writeList([ref, ref]);
+      await File(
+        '${manifest.parent.path}/second',
+      ).writeAsBytes(await manifest.readAsBytes());
+      final r = await audit();
+      expect(r.namedManifests, 2);
+      expect(r.manifests.length, 3);
+      expect(r.children.length, 4);
+      expect(r.blobs.length, 2);
+      final b = r.blobs.singleWhere((b) => b.matches.isNotEmpty);
+      expect(b.references.length, 4);
+      expect(b.references.map((v) => v.origin).toSet().length, 4);
+      expect(b.references.map((v) => v.manifest).toSet().length, 1);
+      expect(r.children.map((v) => v.digest).toSet(), {ref['digest']});
+    },
+  );
+  test(
+    'mixed inline and referenced children preserve both forms and omit endpoint binding',
+    () async {
+      final ref = await reference();
+      ref.remove('mediaType');
+      ref.remove('runner');
+      ref.remove('format');
+      await writeList([descriptor, ref]);
+      final r = await audit();
+      expect(r.children.first.digest, isNull);
+      expect(r.children.last.digest, isNotNull);
+      expect(r.children.last.runner, isEmpty);
+      expect(r.matchedBlobs, 1);
+    },
+  );
+  test(
+    'missing referenced manifest fails whole list rather than skipping unavailable runner',
+    () async {
+      final ref = await reference();
+      await File(
+        '${store.path}/blobs/${(ref['digest'] as String).replaceFirst(':', '-')}',
+      ).delete();
+      await writeList([descriptor, ref]);
+      await expectLater(audit(), throwsA(anything));
+      expect((await local.snapshot()).catalogRaw, snapshot.catalogRaw);
+    },
+  );
+  test(
+    'referenced child content digest is checked even at unchanged filename and length',
+    () async {
+      final ref = await reference();
+      final f = File(
+        '${store.path}/blobs/${(ref['digest'] as String).replaceFirst(':', '-')}',
+      );
+      final bytes = await f.readAsBytes();
+      bytes[bytes.length - 2] ^= 1;
+      await f.writeAsBytes(bytes);
+      await writeList([ref]);
+      await expectLater(audit(), throwsA(anything));
+    },
+  );
+  test('cached child size is rechecked for every reference', () async {
+    final ref = await reference();
+    await writeList([
+      ref,
+      {...ref, 'size': 1},
+    ]);
+    await expectLater(audit(), throwsFormatException);
+    final f = File(
+      '${store.path}/blobs/${(ref['digest'] as String).replaceFirst(':', '-')}',
+    );
+    await writeList([
+      {...ref, 'size': await f.length()},
+    ]);
+    expect((await audit()).children.length, 1);
+  });
+  test(
+    'nested inline lists referenced lists and chained references are rejected without recursion',
+    () async {
+      final list = {
+        'schemaVersion': 2,
+        'mediaType': ollamaManifestListType,
+        'manifests': [descriptor],
+      };
+      await writeList([list]);
+      await expectLater(audit(), throwsFormatException);
+      final ref = await reference(content: list);
+      await writeList([ref]);
+      await expectLater(audit(), throwsFormatException);
+      final chained = await reference(content: await reference());
+      await writeList([chained]);
+      await expectLater(audit(), throwsFormatException);
+    },
+  );
+  test(
+    'unsafe or ambiguous child descriptors and untrusted runner values fail closed',
+    () async {
+      final ref = await reference();
+      for (final bad in [
+        {...ref, 'digest': '../../outside'},
+        {...ref, 'config': descriptor['config']},
+        {...ref, 'layers': []},
+        {...ref, 'mediaType': ollamaManifestListType},
+        {...ref, 'size': '1'},
+        {...ref, 'runner': 1},
+        {...ref, 'format': 'bad\u0000'},
+        {...ref, 'schemaVersion': 3},
+      ]) {
+        await writeList([bad]);
+        await expectLater(audit(), throwsA(anything));
+      }
+    },
+  );
+  test(
+    'empty lists and per-list32 global1024 child limits reject partial coverage',
+    () async {
+      await writeList([]);
+      await expectLater(audit(), throwsFormatException);
+      await writeList(List.filled(33, descriptor));
+      await expectLater(audit(), throwsFormatException);
+      final ref = await reference();
+      await writeList(List.filled(32, ref));
+      for (var i = 0; i < 32; i++) {
+        await File(
+          '${manifest.parent.path}/tag$i',
+        ).writeAsBytes(await manifest.readAsBytes());
+      }
+      await expectLater(audit(), throwsFormatException);
+    },
+  );
+  test(
+    'referenced manifest symlink oversized file and malformed JSON are rejected',
+    () async {
+      final ref = await reference();
+      final f = File(
+        '${store.path}/blobs/${(ref['digest'] as String).replaceFirst(':', '-')}',
+      );
+      await writeList([ref]);
+      if (!Platform.isWindows) {
+        await f.delete();
+        await Link(f.path).create(model.path);
+        await expectLater(audit(), throwsA(anything));
+        await Link(f.path).delete();
+      }
+      await f.writeAsString(' ' * 262145);
+      await expectLater(audit(), throwsFormatException);
+      final bad = await reference(content: {'config': 1});
+      await writeList([bad]);
+      await expectLater(audit(), throwsFormatException);
+    },
+  );
+  test(
+    'referenced metadata mutations after parsing invalidate the final report',
+    () async {
+      final ref = await reference();
+      final f = File(
+        '${store.path}/blobs/${(ref['digest'] as String).replaceFirst(':', '-')}',
+      );
+      await writeList([ref]);
+      var changed = false;
+      await expectLater(
+        audit(
+          progress: (d, t) {
+            if (!changed) {
+              changed = true;
+              f.setLastModifiedSync(DateTime.utc(2000));
+            }
+          },
+        ),
+        throwsA(anything),
+      );
+    },
+  );
+  test(
+    'list cancellation timeout and later retry retain stored catalog and environment',
+    () async {
+      final ref = await reference();
+      await writeList([ref, descriptor]);
+      final before = await db.query('local_meta', orderBy: 'key');
+      final c = WeightHashControl();
+      await expectLater(
+        audit(control: c, progress: (d, t) => c.cancel()),
+        throwsA(isA<WeightCancelled>()),
+      );
+      await expectLater(
+        audit(timeout: Duration.zero),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect((await audit()).children.length, 2);
+      expect(await db.query('local_meta', orderBy: 'key'), before);
+    },
+  );
   testWidgets(
     'UI no auto audit requires consent displays verified part matches and works in both themes',
     (tester) async {
+      await tester.runAsync(() async {
+        await writeList([descriptor, await reference()]);
+      });
       Future<void> tick() async {
         await tester.runAsync(() async {
           for (var i = 0; i < 80; i++) {
@@ -575,6 +813,8 @@ void main() {
         find.textContaining('blobs لطبقة model ذات أجزاء محلية متطابقة: 1'),
         findsOneWidget,
       );
+      expect(find.textContaining('روابط أبناء: 2'), findsOneWidget);
+      expect(find.textContaining('كل فروع القائمة مفحوصة'), findsOneWidget);
       expect(find.byIcon(Icons.delete), findsNothing);
       await tester.runAsync(
         () => File('${store.path}/blobs/sha256-$digest').delete(),
