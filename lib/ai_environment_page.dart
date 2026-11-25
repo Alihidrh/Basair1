@@ -220,6 +220,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
+        backgroundColor: Theme.of(context).colorScheme.surface,
         appBar: AppBar(title: const Text('مركز النماذج والمحركات')),
         body: ListView(
           padding: const EdgeInsets.all(16),

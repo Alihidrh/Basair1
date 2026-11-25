@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:albaynat_true_rebuild/ai_environment.dart';
 import 'package:albaynat_true_rebuild/ai_environment_page.dart';
+import 'package:albaynat_true_rebuild/original_theme.dart';
 
 Map<String, dynamic> model([String name = 'basair-qwen']) => {
   'name': name,
@@ -410,7 +411,8 @@ void main() {
         await tester.pump();
       }
 
-      Widget page() => MaterialApp(
+      Widget page({bool night = false}) => MaterialApp(
+        theme: originalTheme(night: night),
         home: AiEnvironmentPage(
           store: store,
           openGguf: () async {},
@@ -419,6 +421,10 @@ void main() {
       );
       await tester.pumpWidget(page());
       await tick();
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        originalTheme().colorScheme.surface,
+      );
       expect(calls, isEmpty);
       await tester.ensureVisible(find.byKey(const Key('environment-discover')));
       await tester.tap(find.byKey(const Key('environment-discover')));
@@ -437,8 +443,12 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
       await tester.binding.setSurfaceSize(const Size(440, 850));
-      await tester.pumpWidget(page());
+      await tester.pumpWidget(page(night: true));
       await tick();
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        originalTheme(night: true).colorScheme.surface,
+      );
       expect(calls.length, 2);
       expect(tester.takeException(), isNull);
     },
