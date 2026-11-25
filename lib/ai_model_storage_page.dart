@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'ai_model_identity.dart';
+import 'ai_environment.dart';
+import 'ai_ollama_storage.dart';
 import 'ai_model_storage.dart';
 
 class AiModelStoragePage extends StatefulWidget {
@@ -17,6 +19,9 @@ class AiModelStoragePage extends StatefulWidget {
 class _AiModelStoragePageState extends State<AiModelStoragePage> {
   ModelRegistrySnapshot? snapshot;
   StorageAudit? report;
+  OllamaStorageAudit? ollamaReport;
+  EnvironmentRecord? environment;
+  late final ollamaService = OllamaStorageService(widget.service);
   WeightHashControl? control;
   bool busy = false;
   int done = 0, total = 0;
@@ -31,13 +36,17 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
     setState(() {
       busy = true;
       report = null;
+      ollamaReport = null;
+      environment = null;
       snapshot = null;
     });
     try {
       final loaded = await widget.service.snapshot();
+      final settings = await AiEnvironmentStore(widget.service.db).load();
       if (mounted) {
         setState(() {
           snapshot = loaded;
+          environment = settings;
           status =
               'عرض تاريخي من المصادر الحالية؛ لا فحص أوزان أو اتصال أو تفعيل عند الفتح.';
         });
@@ -51,15 +60,21 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
     }
   }
 
-  Future<void> audit() async {
+  Future<void> audit({bool ollama = false}) async {
     setState(() => busy = true);
     try {
       final yes = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('فحص تكرار SHA256 كامل — قراءة فقط'),
+          title: Text(
+            ollama
+                ? 'فحص مخزن Ollama المحلي — قراءة فقط'
+                : 'فحص تكرار SHA256 كامل — قراءة فقط',
+          ),
           content: Text(
-            'ستُقرأ جميع أجزاء ${snapshot!.catalog.models.length} تسجيل محلي، بمجموع معلن ${snapshot!.catalog.models.fold<int>(0, (n, m) => n + m.bytes)} بايت (قد تكرر القراءة للمسارات المشتركة). قد يستغرق طويلًا ويمكن الإلغاء. لا نسخ أو نقل أو حذف أو تشغيل نماذج أو تغيير الفهرس. تسجيلات Ollama لا تفحص كأوزان محلية هنا، ولا تثبت بياناتها وحدها تكرارها مع GGUF.',
+            ollama
+                ? 'المجلد الذي حددته: ${environment!.settings.ollamaStorage}\nستقرأ manifests المسطحة وملفات blobs المشار إليها كاملة، ثم جميع أوزان GGUF المسجلة. الحجم الكلي يعرف بعد قراءة المراجع؛ قد يستغرق طويلًا ويمكن الإلغاء. لا اتصال بخادم أو إرسال نصوص. المسار المرجعي ليس إثباتًا أنه مخزن endpoint النشط. لا نسخ أو حذف أو تشغيل أو تغيير فهرس. القوائم/الصيغ غير المدعومة ترفض الجولة كاملة؛ لا فحص لكل المستهلكين ولا صلاحية تنظيف.'
+                : 'ستُقرأ جميع أجزاء ${snapshot!.catalog.models.length} تسجيل محلي، بمجموع معلن ${snapshot!.catalog.models.fold<int>(0, (n, m) => n + m.bytes)} بايت (قد تكرر القراءة للمسارات المشتركة). قد يستغرق طويلًا ويمكن الإلغاء. لا نسخ أو نقل أو حذف أو تشغيل نماذج أو تغيير الفهرس. تسجيلات Ollama لا تفحص كأوزان محلية هنا، ولا تثبت بياناتها وحدها تكرارها مع GGUF.',
           ),
           actions: [
             TextButton(
@@ -67,7 +82,9 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
               child: const Text('إلغاء'),
             ),
             FilledButton(
-              key: const Key('storage-audit-consent'),
+              key: Key(
+                ollama ? 'storage-ollama-consent' : 'storage-audit-consent',
+              ),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('فحص للقراءة فقط'),
             ),
@@ -79,25 +96,42 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
       control = token;
       setState(() {
         report = null;
+        ollamaReport = null;
         done = 0;
         total = 0;
         status = 'قراءة الترويسات وبصمات الأجزاء كاملة؛ لا حذف…';
       });
-      final result = await widget.service.audit(
-        snapshot!,
-        control: token,
-        onProgress: (d, t) {
-          if (mounted) {
-            setState(() {
-              done = d;
-              total = t;
-            });
-          }
-        },
-      );
+      void progress(int d, int t) {
+        if (mounted) {
+          setState(() {
+            done = d;
+            total = t;
+          });
+        }
+      }
+
+      final OllamaStorageAudit? external;
+      final StorageAudit result;
+      if (ollama) {
+        external = await ollamaService.audit(
+          snapshot!,
+          environment!,
+          control: token,
+          onProgress: progress,
+        );
+        result = external.local;
+      } else {
+        external = null;
+        result = await widget.service.audit(
+          snapshot!,
+          control: token,
+          onProgress: progress,
+        );
+      }
       if (mounted) {
         setState(() {
           report = result;
+          ollamaReport = external;
           status =
               'اكتمل فحص محلي عند ${result.checkedAt.toIso8601String()}؛ ليس تفويض حذف أو ضمان توفر لاحق.';
         });
@@ -106,6 +140,7 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
       if (mounted) {
         setState(() {
           report = null;
+          ollamaReport = null;
           status = 'لم يعتمد تقرير جزئي ولم تتغير الملفات أو التسجيلات: $e';
         });
       }
@@ -163,8 +198,19 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
                           snapshot == null ||
                           snapshot!.catalog.models.isEmpty
                       ? null
-                      : audit,
+                      : () => audit(),
                   child: const Text('فحص البصمات والتكرار المحلي'),
+                ),
+                OutlinedButton(
+                  key: const Key('storage-ollama-audit'),
+                  onPressed:
+                      busy ||
+                          snapshot == null ||
+                          environment == null ||
+                          environment!.settings.ollamaStorage.isEmpty
+                      ? null
+                      : () => audit(ollama: true),
+                  child: const Text('فحص blobs ومطابقتها مع GGUF'),
                 ),
                 if (control != null)
                   TextButton(
@@ -173,6 +219,9 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
                     child: const Text('إلغاء الفحص'),
                   ),
               ],
+            ),
+            Text(
+              'مخزن Ollama المحلي المرجعي: ${environment?.settings.ollamaStorage.isNotEmpty == true ? environment!.settings.ollamaStorage : 'غير محدد؛ اختر المجلد من مركز البيئة ثم حدّث العرض'}. لا اتصال تلقائي أو تغيير OLLAMA_MODELS.',
             ),
             SelectableText(status, key: const Key('storage-status')),
             if (control != null) ...[
@@ -191,6 +240,40 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
                   ),
                 ),
               ),
+            if (ollamaReport != null) ...[
+              SelectableText(
+                'تقرير مخزن محلي للقراءة فقط عند ${ollamaReport!.checkedAt.toIso8601String()}\n${ollamaReport!.root}\nmanifests: ${ollamaReport!.manifests.length} — blobs فريدة موثقة: ${ollamaReport!.blobs.length}\nأحجام blobs منطقيًا: ${ollamaReport!.uniqueBlobBytes} بايت؛ ليست مساحة قابلة للتحرير.\nblobs لطبقة model ذات أجزاء محلية متطابقة: ${ollamaReport!.matchedBlobs}\nالمطابقة بايتات أجزاء فقط؛ ليست تكافؤ نموذج كامل متعدد الطبقات أو إعدادات/template/system/thinking أو جودة. لا ربط تلقائي بخادم inventory أو دمج/تفعيل أو سلطة حذف.',
+                key: const Key('storage-ollama-report'),
+              ),
+              for (final blob in ollamaReport!.blobs)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SelectableText(
+                          '${blob.path}\nsha256:${blob.weight.sha256} — ${blob.weight.bytes} bytes',
+                          textDirection: TextDirection.ltr,
+                        ),
+                        for (final ref in blob.references)
+                          SelectableText(
+                            '${ref.manifest}\n${ref.index < 0 ? 'config' : 'layer ${ref.index}'} — ${ref.mediaType}',
+                            textDirection: TextDirection.ltr,
+                          ),
+                        for (final match in blob.matches)
+                          SelectableText(
+                            'تطابق محتوى لطبقات model فقط: جزء ${match.part + 1}/${match.parts}\n${match.sourceId}\n${match.weightId}\n${match.path}',
+                          ),
+                        if (blob.matches.isEmpty)
+                          const Text(
+                            'لا تطابق أوزان model محلية مثبت هنا؛ config/adapter/template ليست أوزان نموذج مستقل.',
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
             const Text(
               'المعالجة الآمنة الآن: راجع المصادر واربط الملف الموجود من سجل GGUF دون نسخ. لا حذف أو إعادة تسمية أو دمج تسجيلات تلقائيًا. الحذف الفعلي معطل حتى فحص المراجع وmanifests/blobs والمحادثات/البحوث/الفهارس وموافقة مستقلة؛ إعادة الربط ليست إذنًا بحذف المصدر القديم.',
             ),
@@ -240,7 +323,7 @@ class _AiModelStoragePageState extends State<AiModelStoragePage> {
                   'Ollama اختياري — سجل تاريخي من ${registry.ollama!.endpoint} عند ${registry.ollama!.checkedAt}. لا اتصال من هذه الشاشة.',
                 ),
                 const Text(
-                  'manifest digest ليس SHA256 مثبتًا لملف GGUF؛ لا مقارنة مباشرة ولا جمع لمساحته مع المحلي كمساحة فعلية. لا تفحص blobs أو تحذفها يدويًا؛ قد تخدم عدة تسجيلات.',
+                  'manifest digest ليس SHA256 مثبتًا لملف GGUF؛ لا مقارنة مباشرة ولا جمع لمساحته مع المحلي كمساحة فعلية. فحص المخزن المحلي الصريح أعلاه مستقل عن هذا endpoint؛ لا تحذف blobs يدويًا فقد تخدم عدة تسجيلات.',
                 ),
                 for (final model in registry.ollama!.models)
                   Card(
