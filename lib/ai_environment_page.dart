@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'ai_environment.dart';
+import 'ai_model_storage.dart';
+import 'ai_model_storage_page.dart';
 
 class AiEnvironmentPage extends StatefulWidget {
   const AiEnvironmentPage({
@@ -235,6 +237,22 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
             Wrap(
               spacing: 8,
               children: [
+                OutlinedButton(
+                  key: const Key('environment-storage'),
+                  onPressed: !enabled
+                      ? null
+                      : () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AiModelStoragePage(
+                                service: ModelStorageService(widget.store.db),
+                                openCatalog: widget.openGguf,
+                              ),
+                            ),
+                          );
+                        },
+                  child: const Text('السجل الموحد وفحص تكرار النماذج'),
+                ),
                 OutlinedButton(
                   onPressed: enabled ? widget.openGguf : null,
                   child: const Text('سجل GGUF والاكتشاف وإعادة الربط'),
