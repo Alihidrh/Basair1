@@ -29,7 +29,7 @@
 - PE x64 وAOT للإصدار12.7.0+20؛ السجلات environment-kernel.log وenvironment-aot.log وenvironment-windows.log. نسخة AOT المختبرة طابقت الناتج النهائي SHA256 `8d98d2273a2d9c607047dbbe9e95b8203b2d7f46b8bb458927c1ecaa70f66af9`.
 - من EXE النهائي تحت Wine: فتح المركز، إدخال endpoint اختباري ومجلد HF ومسار Python وحفظها في ai_environment_v1؛ موافقة قبل محاولة اتصال بمنفذ محلي مغلق؛ ظهر خطأ Connection refused وبقيت الإعدادات، ولم ينشأ inventory مصطنع. بعد إغلاق التطبيق وإعادة تشغيله ظهرت القيم نفسها.
 - أعيدت إعدادات المختبر إلى baseline وأغلق EXE؛ بقيت721 مادة و45342 فقرة و0 متجه و3 جلسات/4 رسائل المختبر السابقة، وintegrity_check=ok؛ جميع local_meta السابقة مطابقة. الدليل environment-native-verified.json وصور center/saved/consent/failure/reopened. لا ادعاء Ollama مثبت أو inference من تجربة الرفض.
-- تجهيز ZIP وفحص CRC/قائمة السماح ومطابقة المصدر لـGit هو بوابة التغليف التالية، لا اعتماد Windows أصلي/GPU.
+- حزم12.7: Environment_Center_Update (نحو5.5MB فوق V12–12.6، لا تثبيت مستقل)، Editable_Source وDevelopment_Records وPreview وSHA256SUMS. اجتازت ZIP فحصCRC وقائمة السماح، وطابق كل ملف من ملفات المصدر الـ138 نسخةGit. تتضمن الخطة الموحدة والتعزيز والسجل والمتبقي والنتائج؛ لا weights/محركات/قاعدة مستخدم/Wine/browser profiles. seed الأصلية المضغوطة تبقى في المصدر المتعقب. دليل التغليف environment-artifacts-verified.json وBUILD_INFO يميز كود96e412f عن commit المصدر. تعاد الحزم بعد هذا السجل النهائي. لا اعتماد Windows أصلي/GPU.
 
 ## النماذج المختبرة وحدود الدعم
 - لا نماذج جديدة منزلة أو inference جديد. نماذج ALLaM/GATE/GLiNER/DeepSeek/Qwen3.5/Gemma وغيرها قائمة مرشحين في التعزيز فقط، ليست أزرار تفعيل شكلية.
