@@ -5,6 +5,8 @@ import 'local_ai_options.dart';
 import 'ai_model_catalog.dart';
 import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
+import 'ai_environment.dart';
+import 'ai_environment_page.dart';
 import 'ai_engine_probe.dart';
 import 'ai_engine_probe_page.dart';
 import 'ai_scope.dart';
@@ -232,7 +234,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
           }),
         ])),
         if(validation.isNotEmpty)SelectableText(validation,key:const Key('ai-path-validation')),
-        const Text('اتصالات Ollama وLM Studio وملفات التشغيل المتعددة والاكتشاف التلقائي ستضاف في مراحل لاحقة. لا اتصال خارجي ولا تنزيل تلقائي هنا.'),
+        const Text('اكتشاف Ollama الاختياري وإعدادات البيئة في مركز النماذج والمحركات. التوليد عبره والموصلات العامة وملفات التشغيل المتعددة لاحقًا؛ لا اتصال أو تنزيل تلقائي هنا.'),
       ]))),actions:[
         TextButton(key:const Key('ai-check-paths'),onPressed:check,child:const Text('فحص القراءة')),
         TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),
@@ -290,6 +292,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   Future<void> settings() async {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
+      SimpleDialogOption(key:const Key('ai-environment-center'),onPressed:()=>Navigator.pop(ctx,'environment'),child:const Text('مركز النماذج والمحركات — البيئة وOllama الاختياري')),
       SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
       SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
       SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('هوية المحركات وإصداراتها الفعلية — فحص اختياري')),
@@ -306,6 +309,13 @@ class _LocalAiPageState extends State<LocalAiPage> {
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'verify'),child:const Text('فحص وجود ملفات النماذج')),
     ]));
     if(choice==null||!mounted)return;
+    if(choice=='environment') {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEnvironmentPage(
+        store:AiEnvironmentStore(widget.library.db),
+        openGguf:() async {await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));},
+        openPaths:pathSettings)));
+      return;
+    }
     if(choice=='catalog') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));
       return;

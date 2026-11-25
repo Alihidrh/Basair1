@@ -1,0 +1,362 @@
+import 'dart:convert';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'ai_environment.dart';
+
+class AiEnvironmentPage extends StatefulWidget {
+  const AiEnvironmentPage({
+    super.key,
+    required this.store,
+    required this.openGguf,
+    required this.openPaths,
+  });
+  final AiEnvironmentStore store;
+  final Future<void> Function() openGguf, openPaths;
+  @override
+  State<AiEnvironmentPage> createState() => _AiEnvironmentPageState();
+}
+
+class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
+  final fields = {
+    for (final key in [
+      'endpoint',
+      'hfRoots',
+      'ollamaStorage',
+      'python',
+      'downloads',
+      'temporary',
+    ])
+      key: TextEditingController(),
+  };
+  EnvironmentRecord? record;
+  OllamaInventory? inventory;
+  OllamaProbeControl? control;
+  bool busy = false;
+  String status = 'قراءة إعدادات البيئة الاختيارية…';
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final saved = await widget.store.load();
+      final history = await widget.store.inventory();
+      if (!mounted) return;
+      final j = jsonDecode(saved.settings.encode()) as Map<String, dynamic>;
+      setState(() {
+        record = saved;
+        inventory = history;
+        for (final e in fields.entries) {
+          e.value.text = e.key == 'hfRoots'
+              ? saved.settings.hfRoots.join('\n')
+              : j[e.key] as String;
+        }
+        status =
+            'لا اتصال عند الفتح. llama.cpp الحالي باقٍ؛ Ollama وPython اختياريان.';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => status = 'تعذرت قراءة الإعدادات/السجل؛ لم يُستبدلا: $e');
+      }
+    }
+  }
+
+  AiEnvironment draft() => AiEnvironment.decode(
+    jsonEncode({
+      ...record!.settings.extra,
+      'version': 1,
+      for (final e in fields.entries)
+        if (e.key != 'hfRoots') e.key: e.value.text.trim(),
+      'hfRoots': fields['hfRoots']!.text
+          .split('\n')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(),
+    }),
+  );
+  Future<void> save() async {
+    setState(() => busy = true);
+    try {
+      final next = await widget.store.save(draft(), record!.raw);
+      if (mounted) {
+        setState(() {
+          record = next;
+          status =
+              'حُفظت إعدادات البيئة فقط؛ لا تنزيل أو تفعيل أو تغيير مخزن Ollama أو نقل ملفات أو تشغيل Python أو تعديل الفهرس.';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => status = 'لم يُحفظ التعديل: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> probe([OllamaModelInfo? model]) async {
+    try {
+      if (draft().encode() != record!.settings.encode()) {
+        setState(
+          () => status = 'احفظ إعدادات البيئة أولًا، ثم اطلب الاكتشاف صراحة.',
+        );
+        return;
+      }
+    } catch (e) {
+      setState(() => status = 'إعداد غير صالح: $e');
+      return;
+    }
+    final endpoint = record!.settings.endpoint;
+    if (model != null && inventory?.endpoint != endpoint) {
+      setState(
+        () => status = 'السجل من خادم مختلف؛ أعد اكتشاف العنوان الحالي أولًا.',
+      );
+      return;
+    }
+    final token = OllamaProbeControl();
+    setState(() => busy = true);
+    try {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('موافقة اتصال ببيئة اختيارية'),
+          content: Text(
+            'سيتصل بصائر بـ $endpoint لقراءة ${model == null ? 'إصدار Ollama وقائمة النماذج عبر /api/version و/api/tags' : 'بيانات ${model.name} عبر /api/show؛ يُرسل اسم النموذج فقط'}. قد يكون الخادم خارج جهازك، وHTTP غير مشفر. لا تُرسل نصوص المكتبة أو الأسئلة ولا يبدأ توليد أو تنزيل أو تفعيل. البيانات معلنة من الخادم وليست اختبار جودة أو قدرات فعلية.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              key: const Key('environment-consent'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('اتصال وقراءة البيانات'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true || !mounted) return;
+      control = token;
+      setState(() => status = 'اتصال فعلي محدود؛ يمكنك الإلغاء…');
+      if (model == null) {
+        final found = await discoverOllama(endpoint, control: token);
+        token.check();
+        if (!mounted) return;
+        await widget.store.saveInventory(
+          found,
+          record!.raw,
+          checkCancelled: token.check,
+        );
+        if (mounted) {
+          setState(() {
+            inventory = found;
+            status =
+                'اكتُشف ${found.models.length} نموذجًا؛ سجل تاريخي فقط، لا تفعيل أو اختبار inference.';
+          });
+        }
+      } else {
+        final info = await inspectOllamaModel(
+          endpoint,
+          model.name,
+          control: token,
+        );
+        if (!mounted) return;
+        setState(
+          () => status = 'قرئت بيانات النموذج المعلنة؛ لم يختبر تشغيله.',
+        );
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('بيانات معلنة — قدرات غير مختبرة'),
+            content: SizedBox(
+              width: 650,
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  'المصدر: $endpoint\nلا تثبت البيانات جودة أو توافق تشغيل أو RAM/سرعة أو ترخيص إعادة التوزيع.\n${const JsonEncoder.withIndent('  ').convert(info)}',
+                  textDirection: TextDirection.ltr,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إغلاق'),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => status = 'لم تعتمد نتيجة جديدة؛ السجل السابق باقٍ: $e');
+      }
+    } finally {
+      control = null;
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    control?.cancel();
+    for (final c in fields.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = record != null && !busy;
+    const labels = {
+      'endpoint': 'عنوان Ollama — المضيف والمنفذ',
+      'hfRoots': 'مجلدات Hugging Face — مسار في كل سطر',
+      'ollamaStorage': 'مخزن Ollama — مرجع فقط؛ لا يغير إعداد الخادم',
+      'python': 'ملف Python الاختياري — لا يُشغل هنا',
+      'downloads': 'مجلد التنزيل المقترح — لا يبدأ تنزيل',
+      'temporary': 'مجلد العمل المؤقت المقترح — لا ينقل بيانات',
+    };
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('مركز النماذج والمحركات')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text(
+              'أساس المركز: البيئة والاكتشاف، وليس تفعيلًا عامًا للنماذج',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const Text(
+              'المكونات الرئيسية: llama.cpp القائم، Ollama اختياري، Python واحدة اختيارية عند الحاجة. لا متطلبات أو مكتبات جديدة. يعمل المساعد المحلي دون فتح هذه الشاشة. المسارات النسبية مرجعية لمجلد التطبيق عند تنفيذ دعمها؛ HF/Python والتنزيل لم تُفعّل بعد.',
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: enabled ? widget.openGguf : null,
+                  child: const Text('سجل GGUF والاكتشاف وإعادة الربط'),
+                ),
+                OutlinedButton(
+                  onPressed: enabled ? widget.openPaths : null,
+                  child: const Text('مسارات llama.cpp والنماذج الحالية'),
+                ),
+              ],
+            ),
+            for (final e in fields.entries)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: Key('environment-${e.key}'),
+                        controller: e.value,
+                        enabled: enabled,
+                        textDirection: TextDirection.ltr,
+                        minLines: e.key == 'hfRoots' ? 2 : 1,
+                        maxLines: e.key == 'hfRoots' ? 4 : 1,
+                        decoration: InputDecoration(
+                          labelText: labels[e.key],
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    if (e.key != 'endpoint')
+                      IconButton(
+                        tooltip: 'اختيار ${labels[e.key]}',
+                        icon: const Icon(Icons.folder_open),
+                        onPressed: !enabled
+                            ? null
+                            : () async {
+                                final p = e.key == 'python'
+                                    ? (await openFile())?.path
+                                    : await getDirectoryPath();
+                                if (p == null || !mounted) return;
+                                if (e.key == 'hfRoots') {
+                                  e.value.text = [
+                                    e.value.text.trim(),
+                                    p,
+                                  ].where((s) => s.isNotEmpty).join('\n');
+                                } else {
+                                  e.value.text = p;
+                                }
+                              },
+                      ),
+                  ],
+                ),
+              ),
+            const Text(
+              'لن يغير بصائر OLLAMA_MODELS أو manifests/blobs. لضبط خادم خارجي استخدم إعداداته الموثقة بموافقتك، ثم اطلب الاكتشاف عبر API؛ لا يفحص هذا الحقل مجلدات Ollama أو ينقلها.',
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton(
+                  key: const Key('environment-save'),
+                  onPressed: enabled ? save : null,
+                  child: const Text('حفظ إعدادات البيئة'),
+                ),
+                OutlinedButton(
+                  key: const Key('environment-discover'),
+                  onPressed: enabled ? () => probe() : null,
+                  child: const Text('اكتشاف Ollama — طلب اتصال'),
+                ),
+                if (busy)
+                  TextButton(
+                    key: const Key('environment-cancel'),
+                    onPressed: control?.cancel,
+                    child: const Text('إلغاء الاتصال'),
+                  ),
+                if (record == null)
+                  TextButton(
+                    onPressed: load,
+                    child: const Text('إعادة القراءة'),
+                  ),
+              ],
+            ),
+            SelectableText(status, key: const Key('environment-status')),
+            if (busy) const LinearProgressIndicator(),
+            if (inventory != null) ...[
+              const Divider(),
+              SelectableText(
+                'آخر اكتشاف محفوظ (ليس توفرًا حاليًا): ${inventory!.endpoint}\nالإصدار المعلن: ${inventory!.version} — ${inventory!.checkedAt}',
+                key: const Key('environment-history'),
+              ),
+              for (final model in inventory!.models)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SelectableText(
+                          model.name,
+                          textDirection: TextDirection.ltr,
+                        ),
+                        SelectableText(
+                          '${model.bytes} بايت على القرص — ليست RAM\n${model.details}\n${model.digest}',
+                          textDirection: TextDirection.ltr,
+                        ),
+                        const Text(
+                          'مصدر Ollama؛ غير مختبر للتوليد/التفكير/التضمين/الترتيب/الصور/الأدوات. لا يُفعّل بالاسم.',
+                        ),
+                        TextButton(
+                          onPressed: enabled ? () => probe(model) : null,
+                          child: const Text(
+                            'قراءة بيانات النموذج المعلنة — اتصال اختياري',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
