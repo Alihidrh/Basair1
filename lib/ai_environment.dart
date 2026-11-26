@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'package:crypto/crypto.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const aiEnvironmentKey = 'ai_environment_v1';
@@ -347,6 +348,140 @@ Future<OllamaInventory> discoverOllama(
     version,
     DateTime.now().toUtc().toIso8601String(),
     models,
+  );
+}, timeout);
+
+/// A sampled server declaration, NOT a runtime/weight identity or activation.
+/// Kept in memory only. It must never be used as a P6 chat runtime ID.
+class OllamaDeclaredProfile {
+  OllamaDeclaredProfile._(
+    this.endpoint,
+    this.model,
+    this.checkedAt,
+    this.canonical,
+  );
+  final String endpoint, model, canonical;
+  final DateTime checkedAt;
+  String get id =>
+      'basair-ollama-declared-profile-v1:${sha256.convert(utf8.encode(canonical))}';
+}
+
+// Exact strings (including whitespace), field absence, list order and JSON types
+// matter. Only object-key ordering is normalized. Bound recursion/allocation.
+String _declaredConfig(Map<String, dynamic> response) {
+  const fields = {
+    'template',
+    'system',
+    'parameters',
+    'messages',
+    'capabilities',
+    'details',
+    'model_info',
+    'projector_info',
+    'thinking',
+    'renderer',
+    'parser',
+    'requires',
+    'remote_model',
+    'remote_host',
+    'manifests',
+  };
+  const excluded = {'modelfile', 'license', 'tensors', 'modified_at'};
+  var nodes = 0;
+  Object? ordered(Object? value, int depth) {
+    if (++nodes > 32768 || depth > 16) {
+      throw const FormatException('بنية إعداد النموذج تتجاوز حدود الفحص');
+    }
+    if (value == null || value is bool || value is int) return value;
+    if (value is double && value.isFinite) return value;
+    if (value is String &&
+        utf8.encode(value).length <= 262144 &&
+        !RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(value)) {
+      return value; // Never trim templates, prompts or declared parameters.
+    }
+    if (value is List) {
+      return [for (final item in value) ordered(item, depth + 1)];
+    }
+    if (value is Map<String, dynamic>) {
+      final keys = value.keys.toList()..sort();
+      for (final key in keys) {
+        if (_text(key, limit: 256, empty: false) != key) {
+          throw const FormatException(
+            'مفتاح إعداد غير صالح؛ لا تطبيع يخفي اختلافه',
+          );
+        }
+      }
+      return {for (final key in keys) key: ordered(value[key], depth + 1)};
+    }
+    throw const FormatException('نوع/نص إعداد معلن غير صالح');
+  }
+
+  // No inference defaults are invented. Unknown fields are explicitly disclosed;
+  // this is intentionally not a complete execution configuration contract.
+  return jsonEncode(
+    ordered({
+      'declared': {
+        for (final key in fields)
+          if (response.containsKey(key)) key: response[key],
+      },
+      'unhandled_fields':
+          response.keys
+              .where((k) => !fields.contains(k) && !excluded.contains(k))
+              .toList()
+            ..sort(),
+    }, 0),
+  );
+}
+
+/// Six bounded read-only requests, never generate/chat/pull/embed. Two samples
+/// detect observed drift, not hostile servers, transient ABA or atomic state.
+Future<OllamaDeclaredProfile> captureOllamaDeclaredProfile(
+  String endpoint,
+  OllamaModelInfo expected, {
+  required OllamaProbeControl control,
+  Duration timeout = const Duration(seconds: 30),
+}) => _probe(endpoint, control, (read) async {
+  final selected = OllamaModelInfo.fromJson(expected.toJson());
+  String digest(OllamaModelInfo m) =>
+      m.digest.toLowerCase().replaceFirst(RegExp(r'^sha256:'), '');
+  Future<String> version() async =>
+      _text((await read('/api/version'))['version'], limit: 128, empty: false);
+  Future<OllamaModelInfo> registration() async {
+    final all = _models((await read('/api/tags'))['models']);
+    final matches = all.where((m) => m.name == selected.name).toList();
+    if (matches.length != 1 ||
+        digest(matches.single) != digest(selected) ||
+        matches.single.bytes != selected.bytes) {
+      throw StateError('تغير تسجيل النموذج أو غاب؛ أعد الاكتشاف قبل الفحص');
+    }
+    return matches.single;
+  }
+
+  Future<String> config() async => _declaredConfig(
+    await read('/api/show', {'model': selected.name, 'verbose': false}),
+  );
+  final beforeVersion = await version();
+  final before = await registration();
+  final first = await config();
+  final second = await config();
+  final after = await registration();
+  final afterVersion = await version();
+  if (beforeVersion != afterVersion ||
+      first != second ||
+      jsonEncode(before.toJson()) != jsonEncode(after.toJson())) {
+    throw StateError('تغيرت بيانات الخادم/القالب أثناء الفحص؛ لا لقطة معتمدة');
+  }
+  return OllamaDeclaredProfile._(
+    ollamaEndpoint(endpoint).toString(),
+    selected.name,
+    DateTime.now().toUtc(),
+    jsonEncode({
+      'domain': 'basair-ollama-declared-profile-v1',
+      'endpoint': ollamaEndpoint(endpoint).toString(),
+      'serverVersion': beforeVersion,
+      'registration': {...before.toJson(), 'digest': digest(before)},
+      'configuration': jsonDecode(first),
+    }),
   );
 }, timeout);
 

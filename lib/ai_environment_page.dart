@@ -96,7 +96,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     }
   }
 
-  Future<void> probe([OllamaModelInfo? model]) async {
+  Future<void> probe([OllamaModelInfo? model, bool profile = false]) async {
     try {
       if (draft().encode() != record!.settings.encode()) {
         setState(
@@ -123,7 +123,11 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
         builder: (ctx) => AlertDialog(
           title: const Text('موافقة اتصال ببيئة اختيارية'),
           content: Text(
-            'سيتصل بصائر بـ $endpoint لقراءة ${model == null ? 'إصدار Ollama وقائمة النماذج عبر /api/version و/api/tags' : 'بيانات ${model.name} عبر /api/show؛ يُرسل اسم النموذج فقط'}. قد يكون الخادم خارج جهازك، وHTTP غير مشفر. لا تُرسل نصوص المكتبة أو الأسئلة ولا يبدأ توليد أو تنزيل أو تفعيل. البيانات معلنة من الخادم وليست اختبار جودة أو قدرات فعلية.',
+            'سيتصل بصائر بـ $endpoint لقراءة ${model == null
+                ? 'إصدار Ollama وقائمة النماذج عبر /api/version و/api/tags'
+                : profile
+                ? 'لقطة إعداد ${model.name} المعلنة: ستة طلبات version/tags/show، بما فيها القالب وsystem والخيارات والرسائل المضمنة. قد تتضمن بيانات خاصة أعدها صاحب النموذج؛ تعرض هنا في الذاكرة دون حفظها في قاعدة البيانات أو المحادثات'
+                : 'بيانات ${model.name} عبر /api/show؛ يُرسل اسم النموذج فقط'}. قد يكون الخادم خارج جهازك، وHTTP غير مشفر. لا تُرسل نصوص المكتبة أو الأسئلة ولا يبدأ توليد أو تنزيل أو تفعيل. البيانات معلنة من الخادم وليست اختبار جودة أو قدرات فعلية.',
           ),
           actions: [
             TextButton(
@@ -157,6 +161,44 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                 'اكتُشف ${found.models.length} نموذجًا؛ سجل تاريخي فقط، لا تفعيل أو اختبار inference.';
           });
         }
+      } else if (profile) {
+        final captured = await captureOllamaDeclaredProfile(
+          endpoint,
+          model,
+          control: token,
+        );
+        final current = await widget.store.load();
+        token.check();
+        if (current.raw != record!.raw) {
+          throw StateError('تغيرت إعدادات البيئة؛ أعد فتح المركز قبل الفحص');
+        }
+        if (!mounted) return;
+        setState(
+          () => status =
+              'قرئت لقطة إعداد معلنة متسقة في عينتين؛ ليست إثبات تشغيل أو أوزان.',
+        );
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('لقطة إعداد معلنة — ليست هوية تشغيل'),
+            content: SizedBox(
+              width: 650,
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  'المصدر: ${captured.endpoint}\nالنموذج: ${captured.model}\nوقت الفحص: ${captured.checkedAt.toIso8601String()}\n${captured.id}\n\nالبصمة منفصلة عن هوية P6 وبصمة GGUF. تحقق عينتين لا يثبت حالة ذرية أو خادمًا صادقًا، ولا يربط المخزن المحلي بـendpoint أو يثبت الفرع المنفذ. الحقول الغائبة ليست قيمًا افتراضية. unhandled_fields حقول غير مغطاة. license/modelfile/tensors/modified_at خارج بصمة الإعداد؛ لا استنتاج تكافؤ قوالب أو جودة أو قدرة من هذه اللقطة. لا تحفظ في قاعدة البيانات.\n\n${const JsonEncoder.withIndent('  ').convert(jsonDecode(captured.canonical))}',
+                  key: const Key('environment-profile-report'),
+                  textDirection: TextDirection.ltr,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إغلاق'),
+              ),
+            ],
+          ),
+        );
       } else {
         final info = await inspectOllamaModel(
           endpoint,
@@ -361,6 +403,13 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                         ),
                         const Text(
                           'مصدر Ollama؛ غير مختبر للتوليد/التفكير/التضمين/الترتيب/الصور/الأدوات. لا يُفعّل بالاسم.',
+                        ),
+                        TextButton(
+                          key: Key('environment-profile-${model.name}'),
+                          onPressed: enabled ? () => probe(model, true) : null,
+                          child: const Text(
+                            'فحص القالب وإعداد النموذج المعلنة — دون توليد',
+                          ),
                         ),
                         TextButton(
                           onPressed: enabled ? () => probe(model) : null,

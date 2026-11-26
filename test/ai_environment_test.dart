@@ -379,6 +379,354 @@ void main() {
       await expectation;
     },
   );
+  group('declared profile', () {
+    var shows = 0, tags = 0, versions = 0;
+    var current = model();
+    Map<String, dynamic> config = {};
+    Map<String, dynamic> Function(int)? showAt;
+    Map<String, dynamic> Function(int)? tagAt;
+    String Function(int)? versionAt;
+    final calls = <String>[];
+    Future<String> endpoint() => serve((r) async {
+      calls.add('${r.method} ${r.uri.path}');
+      if (r.uri.path == '/api/version') {
+        json(r, {'version': versionAt?.call(++versions) ?? 'sample-1'});
+      } else if (r.uri.path == '/api/tags') {
+        json(r, {
+          'models': [tagAt?.call(++tags) ?? current],
+        });
+      } else {
+        expect(r.uri.path, '/api/show');
+        expect(jsonDecode(await utf8.decoder.bind(r).join()), {
+          'model': current['name'],
+          'verbose': false,
+        });
+        json(r, showAt?.call(++shows) ?? config);
+      }
+    });
+    Future<OllamaDeclaredProfile> capture(String url) =>
+        captureOllamaDeclaredProfile(
+          url,
+          OllamaModelInfo.fromJson(current),
+          control: OllamaProbeControl(),
+        );
+    setUp(() {
+      shows = tags = versions = 0;
+      calls.clear();
+      current = model();
+      config = {
+        'template': '{{ .System }}\n{{ .Prompt }}',
+        'system': 'نص تجريبي',
+        'parameters': 'temperature 0.2\nnum_ctx 4096',
+        'capabilities': ['completion'],
+        'messages': [
+          {'role': 'user', 'content': 'مثال مضمن'},
+        ],
+        'thinking': {'low': 'low', 'high': 'high'},
+        'manifests': [
+          {'digest': 'b' * 64, 'runner': 'llamacpp', 'selected': true},
+        ],
+      };
+      showAt = null;
+      tagAt = null;
+      versionAt = null;
+    });
+    test(
+      'six read-only requests preserve exact declared strings and never write DB',
+      () async {
+        final before = await db.query('local_meta');
+        final url = await endpoint();
+        final value = await capture(url);
+        expect(calls, [
+          'GET /api/version',
+          'GET /api/tags',
+          'POST /api/show',
+          'POST /api/show',
+          'GET /api/tags',
+          'GET /api/version',
+        ]);
+        expect(value.id, startsWith('basair-ollama-declared-profile-v1:'));
+        expect(value.model, current['name']);
+        final body = jsonDecode(value.canonical);
+        expect(body['configuration']['declared'], config);
+        expect(body['registration']['digest'], 'a' * 64);
+        expect(await db.query('local_meta'), before);
+        expect(value.checkedAt.isUtc, isTrue);
+      },
+    );
+    test(
+      'only object key ordering is normalized not template whitespace or array order',
+      () async {
+        final url = await endpoint();
+        final first = await capture(url);
+        config = Map.fromEntries(config.entries.toList().reversed);
+        expect((await capture(url)).id, first.id);
+        config['template'] = '${config['template']} ';
+        final whitespace = await capture(url);
+        expect(whitespace.id, isNot(first.id));
+        config['capabilities'] = ['completion', 'embedding'];
+        final ordered = await capture(url);
+        config['capabilities'] = ['embedding', 'completion'];
+        expect((await capture(url)).id, isNot(ordered.id));
+      },
+    );
+    test(
+      'domain binds endpoint registration version and declared configuration not timestamp',
+      () async {
+        final url = await endpoint();
+        final first = await capture(url);
+        expect((await capture(url)).id, first.id);
+        current['digest'] = 'c' * 64;
+        expect((await capture(url)).id, isNot(first.id));
+        current['digest'] = 'a' * 64;
+        current['size'] = 5;
+        expect((await capture(url)).id, isNot(first.id));
+        current = model();
+        versionAt = (_) => 'different';
+        expect((await capture(url)).id, isNot(first.id));
+        versionAt = null;
+        current['name'] = 'another-name';
+        expect((await capture(url)).id, isNot(first.id));
+        current = model();
+        final localhost = url.replaceFirst('127.0.0.1', 'localhost');
+        expect((await capture(localhost)).id, isNot(first.id));
+      },
+    );
+    test(
+      'stale digest size or absent selected registration rejects before show',
+      () async {
+        final url = await endpoint();
+        for (final bad in [
+          model()..['digest'] = 'b' * 64,
+          model()..['size'] = 1,
+          model('missing'),
+        ]) {
+          tagAt = (_) => bad;
+          await expectLater(capture(url), throwsStateError);
+        }
+        expect(calls.where((v) => v.contains('/api/show')), isEmpty);
+      },
+    );
+    test(
+      'registration details digest and server version drift reject final result',
+      () async {
+        final url = await endpoint();
+        for (var mode = 0; mode < 4; mode++) {
+          tags = versions = 0;
+          tagAt = (i) => i == 2 && mode < 3
+              ? (model()
+                  ..[mode == 0
+                      ? 'digest'
+                      : mode == 1
+                      ? 'size'
+                      : 'details'] = mode == 0
+                      ? 'b' * 64
+                      : mode == 1
+                      ? 1
+                      : {'family': 'changed'})
+              : current;
+          versionAt = (i) => i == 2 && mode == 3 ? 'changed' : 'same';
+          await expectLater(capture(url), throwsStateError);
+        }
+      },
+    );
+    test(
+      'changed second show rejects entire sample and clean retry succeeds',
+      () async {
+        final url = await endpoint();
+        showAt = (i) => {...config, 'system': i == 2 ? 'changed' : 'first'};
+        await expectLater(capture(url), throwsStateError);
+        showAt = null;
+        expect((await capture(url)).model, current['name']);
+      },
+    );
+    test(
+      'absence empty fields embedded messages thinking and branch selection stay distinct',
+      () async {
+        final url = await endpoint();
+        config = {};
+        var prior = await capture(url);
+        for (final entry in <String, dynamic>{
+          'system': '',
+          'parameters': '',
+          'messages': [
+            {'role': 'system', 'content': 'example'},
+          ],
+          'thinking': true,
+          'manifests': [
+            {'runner': 'mlx', 'selected': true},
+          ],
+          'remote_host': 'https://example.invalid',
+          'renderer': 'template',
+        }.entries) {
+          config[entry.key] = entry.value;
+          final next = await capture(url);
+          expect(next.id, isNot(prior.id));
+          prior = next;
+        }
+      },
+    );
+    test(
+      'HTTP status redirects oversized and malformed show never produce a profile',
+      () async {
+        var mode = 0, calls = 0;
+        final url = await serve((r) {
+          calls++;
+          if (r.uri.path == '/api/version') {
+            json(r, {'version': 'test'});
+            return;
+          }
+          if (r.uri.path == '/api/tags') {
+            json(r, {
+              'models': [model()],
+            });
+            return;
+          }
+          if (mode == 0) {
+            r.response.statusCode = 302;
+            r.response.headers.set('location', '/api/pull');
+          }
+          if (mode == 1) r.response.statusCode = 500;
+          if (mode == 2) r.response.write('not JSON');
+          if (mode == 3) r.response.write('x' * (2 * 1024 * 1024 + 1));
+          unawaited(r.response.close());
+        });
+        for (mode = 0; mode < 4; mode++) {
+          calls = 0;
+          await expectLater(capture(url), throwsA(anything));
+          expect(calls, 3);
+        }
+      },
+    );
+    test(
+      'bounded canonicalization rejects deep huge node or string and ambiguous keys',
+      () async {
+        final url = await endpoint();
+        dynamic deep = 'leaf';
+        for (var i = 0; i < 17; i++) {
+          deep = [deep];
+        }
+        for (final invalid in [
+          deep,
+          List.filled(32769, 0),
+          'x' * 262145,
+          {' key': 1, 'key': 2},
+          '\u0000',
+        ]) {
+          config = {'model_info': invalid};
+          await expectLater(capture(url), throwsFormatException);
+        }
+        config = {'template': 'سطر\r\n\t{{ .Prompt }}'};
+        expect((await capture(url)).canonical, contains('template'));
+      },
+    );
+    test(
+      'cancel before request and on second show plus concurrent ownership remain safe',
+      () async {
+        final entered = Completer<void>();
+        final url = await serve((r) {
+          if (r.uri.path == '/api/version') {
+            json(r, {'version': 'test'});
+          } else if (r.uri.path == '/api/tags') {
+            json(r, {
+              'models': [model()],
+            });
+          } else if (++shows == 1) {
+            json(r, config);
+          } else if (!entered.isCompleted) {
+            entered.complete();
+          }
+        });
+        await expectLater(
+          captureOllamaDeclaredProfile(
+            url,
+            OllamaModelInfo.fromJson(model()),
+            control: OllamaProbeControl()..cancel(),
+          ),
+          throwsA(isA<OllamaProbeCancelled>()),
+        );
+        final control = OllamaProbeControl();
+        final pending = captureOllamaDeclaredProfile(
+          url,
+          OllamaModelInfo.fromJson(model()),
+          control: control,
+        );
+        final check = expectLater(
+          pending,
+          throwsA(isA<OllamaProbeCancelled>()),
+        );
+        await entered.future;
+        await expectLater(
+          captureOllamaDeclaredProfile(
+            url,
+            OllamaModelInfo.fromJson(model()),
+            control: control,
+          ),
+          throwsStateError,
+        );
+        control.cancel();
+        await check;
+      },
+    );
+    test(
+      'total timeout covers final validation and releases control for retry',
+      () async {
+        var stall = true;
+        final url = await serve((r) {
+          if (r.uri.path == '/api/version') {
+            if (++versions == 2 && stall) return;
+            json(r, {'version': 'test'});
+          } else if (r.uri.path == '/api/tags') {
+            json(r, {
+              'models': [model()],
+            });
+          } else {
+            json(r, config);
+          }
+        });
+        final control = OllamaProbeControl();
+        await expectLater(
+          captureOllamaDeclaredProfile(
+            url,
+            OllamaModelInfo.fromJson(model()),
+            control: control,
+            timeout: const Duration(milliseconds: 200),
+          ),
+          throwsA(isA<TimeoutException>()),
+        );
+        stall = false;
+        expect(
+          (await captureOllamaDeclaredProfile(
+            url,
+            OllamaModelInfo.fromJson(model()),
+            control: control,
+          )).model,
+          'basair-qwen',
+        );
+      },
+    );
+    test(
+      'unknown fields are disclosed and excluded fields do not imply runtime equivalence',
+      () async {
+        final url = await endpoint();
+        final first = await capture(url);
+        config['modified_at'] = 'now';
+        config['license'] = 'example';
+        config['modelfile'] = 'not in scope';
+        config['tensors'] = [];
+        expect((await capture(url)).id, first.id);
+        config['future_option'] = true;
+        final next = await capture(url);
+        expect(next.id, isNot(first.id));
+        final payload = jsonDecode(next.canonical);
+        expect(payload['configuration']['unhandled_fields'], ['future_option']);
+        expect(
+          payload['configuration']['declared'].containsKey('future_option'),
+          isFalse,
+        );
+      },
+    );
+  });
   testWidgets(
     'UI approved metadata discovery is real and stays historical at narrow width',
     (tester) async {
@@ -450,6 +798,229 @@ void main() {
         originalTheme(night: true).colorScheme.surface,
       );
       expect(calls.length, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'UI profile needs separate consent displays scoped evidence and never persists templates',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var calls = 0;
+      final url = (await tester.runAsync(
+        () => serve((r) {
+          calls++;
+          json(
+            r,
+            r.uri.path == '/api/version'
+                ? {'version': 'protocol-test'}
+                : r.uri.path == '/api/tags'
+                ? {
+                    'models': [model()],
+                  }
+                : {
+                    'template': '{{ .Prompt }}',
+                    'system': 'synthetic-private-marker',
+                  },
+          );
+        }),
+      ))!;
+      final saved = (await tester.runAsync(
+        () => store.save(AiEnvironment(endpoint: url), null),
+      ))!;
+      await tester.runAsync(
+        () => store.saveInventory(
+          OllamaInventory(
+            url,
+            'test',
+            DateTime.now().toUtc().toIso8601String(),
+            [OllamaModelInfo.fromJson(model())],
+          ),
+          saved.raw,
+        ),
+      );
+      final before = await tester.runAsync(() => db.query('local_meta'));
+      Future<void> tick() async {
+        await tester.runAsync(() async {
+          for (var i = 0; i < 20; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await tester.pump();
+          }
+        });
+        await tester.pump();
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: originalTheme(),
+          home: AiEnvironmentPage(
+            store: store,
+            openGguf: () async {},
+            openPaths: () async {},
+          ),
+        ),
+      );
+      await tick();
+      expect(calls, 0);
+      final button = find.byKey(const Key('environment-profile-basair-qwen'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('ستة طلبات'), findsOneWidget);
+      expect(calls, 0);
+      await tester.tap(find.text('إلغاء').last);
+      await tester.pumpAndSettle();
+      expect(calls, 0);
+      await tester.runAsync(() => tester.tap(button));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const Key('environment-consent'))),
+      );
+      await tick();
+      expect(calls, 6);
+      final report = tester
+          .widget<SelectableText>(
+            find.byKey(const Key('environment-profile-report')),
+          )
+          .data!;
+      expect(report, contains('basair-ollama-declared-profile-v1:'));
+      expect(report, contains('synthetic-private-marker'));
+      expect(find.text('لقطة إعداد معلنة — ليست هوية تشغيل'), findsOneWidget);
+      expect(await tester.runAsync(() => db.query('local_meta')), before);
+      await tester.runAsync(() => tester.tap(find.text('إغلاق').last));
+      await tick();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('environment-profile-report')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.binding.setSurfaceSize(const Size(440, 850));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: originalTheme(night: true),
+          home: AiEnvironmentPage(
+            store: store,
+            openGguf: () async {},
+            openPaths: () async {},
+          ),
+        ),
+      );
+      await tick();
+      expect(calls, 6);
+      expect(find.byKey(const Key('environment-profile-report')), findsNothing);
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        originalTheme(night: true).colorScheme.surface,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'UI profile refuses changed environment and cancellation without partial result',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var mode = 0, shows = 0;
+      final url = (await tester.runAsync(
+        () => serve((r) async {
+          if (r.uri.path == '/api/version') {
+            json(r, {'version': 'test'});
+            return;
+          }
+          if (r.uri.path == '/api/tags') {
+            json(r, {
+              'models': [model()],
+            });
+            return;
+          }
+          shows++;
+          if (mode == 0) {
+            await db.insert('local_meta', {
+              'key': aiEnvironmentKey,
+              'value': AiEnvironment(endpoint: 'http://127.0.0.1:1').encode(),
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+            json(r, {'system': 'synthetic'});
+          }
+        }),
+      ))!;
+      final saved = (await tester.runAsync(
+        () => store.save(AiEnvironment(endpoint: url), null),
+      ))!;
+      await tester.runAsync(
+        () => store.saveInventory(
+          OllamaInventory(
+            url,
+            'test',
+            DateTime.now().toUtc().toIso8601String(),
+            [OllamaModelInfo.fromJson(model())],
+          ),
+          saved.raw,
+        ),
+      );
+      Future<void> tick() async {
+        await tester.runAsync(() async {
+          for (var i = 0; i < 20; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await tester.pump();
+          }
+        });
+        await tester.pump();
+      }
+
+      Future<void> open() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AiEnvironmentPage(
+              store: store,
+              openGguf: () async {},
+              openPaths: () async {},
+            ),
+          ),
+        );
+        await tick();
+        final button = find.byKey(const Key('environment-profile-basair-qwen'));
+        await tester.ensureVisible(button);
+        await tester.runAsync(() => tester.tap(button));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.runAsync(
+          () => tester.tap(find.byKey(const Key('environment-consent'))),
+        );
+        await tick();
+      }
+
+      await open();
+      expect(shows, 2);
+      expect(find.byKey(const Key('environment-profile-report')), findsNothing);
+      expect(
+        tester
+            .widget<SelectableText>(find.byKey(const Key('environment-status')))
+            .data,
+        contains('تغيرت إعدادات البيئة'),
+      );
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(
+        () => db.update(
+          'local_meta',
+          {'value': saved.raw},
+          where: 'key=?',
+          whereArgs: [aiEnvironmentKey],
+        ),
+      );
+      mode = 1;
+      await open();
+      await tester.ensureVisible(find.byKey(const Key('environment-cancel')));
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const Key('environment-cancel'))),
+      );
+      await tick();
+      expect(find.byKey(const Key('environment-profile-report')), findsNothing);
+      expect(
+        tester
+            .widget<SelectableText>(find.byKey(const Key('environment-status')))
+            .data,
+        contains('أُلغي الاتصال'),
+      );
       expect(tester.takeException(), isNull);
     },
   );
