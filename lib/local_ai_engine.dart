@@ -163,11 +163,13 @@ class OllamaInferenceRequest {
   /// The adapter must check HTTP status, framing and limits independently and
   /// call rejectResponse on ANY error, even after a previously valid done frame.
   /// Exact model matching is conservative: aliases are not runtime identity.
+  /// No terminal replay is accepted after transport closure/cancellation.
   void observeTerminal(Object? response) {
     _checkActive();
     if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
     if (_invalidResponse ||
         _terminal ||
+        _transportClosed ||
         response is! Map ||
         response['done'] != true ||
         response['model'] != model ||

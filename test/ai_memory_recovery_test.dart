@@ -224,6 +224,42 @@ void main() {
       },
     );
 
+    test(
+      'late done cannot replay a cancelled generation into a drained state',
+      () {
+        final gate = AiInferenceCoordinator();
+        final lease = gate.acquire(AiInferenceEngine.ollama);
+        final request = lease.prepareOllamaRequest(model);
+        request.markDispatched();
+        request.finishTransport();
+        expect(
+          () => request.observeTerminal(terminal()),
+          throwsFormatException,
+        );
+        expect(lease.hasPendingOllamaRequest, isTrue);
+        expect(lease.release, throwsStateError);
+      },
+    );
+
+    test(
+      'late unload terminal cannot repair an already disconnected request',
+      () {
+        final gate = AiInferenceCoordinator();
+        final lease = gate.acquire(AiInferenceEngine.ollama);
+        completedGeneration(lease);
+        final request = lease.prepareOllamaRequest(model, unload: true);
+        request.markDispatched();
+        request.finishTransport();
+        expect(
+          () => request.observeTerminal(terminal(unload: true)),
+          throwsFormatException,
+        );
+        expect(lease.hasPendingOllamaRequest, isTrue);
+        expect(lease.ollamaMayBeResident, isTrue);
+        expect(lease.release, throwsStateError);
+      },
+    );
+
     test('terminal alone cannot drain a request or prove model unload', () {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
