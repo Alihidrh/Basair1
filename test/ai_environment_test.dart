@@ -476,7 +476,15 @@ void main() {
         250,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.runAsync(() => tester.tap(button));
+      await tester.pumpAndSettle();
+      // Lazy construction can stop at the viewport boundary. Require an actual
+      // hittable action, scrolling a bounded amount rather than ignoring misses.
+      for (var i = 0; i < 5 && button.hitTestable().evaluate().isEmpty; i++) {
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -160));
+        await tester.pumpAndSettle();
+      }
+      expect(button.hitTestable(), findsOneWidget);
+      await tester.runAsync(() => tester.tap(button.hitTestable()));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
     }
