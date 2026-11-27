@@ -405,8 +405,9 @@ String _residencyExpiry(Object? value) {
   final m = RegExp(
     r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$',
   ).firstMatch(text);
-  if (m == null)
+  if (m == null) {
     throw const FormatException('وقت الإقامة ليس RFC3339 بمنطقة زمنية');
+  }
   final year = int.parse(m[1]!),
       month = int.parse(m[2]!),
       day = int.parse(m[3]!);

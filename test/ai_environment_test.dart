@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:albaynat_true_rebuild/ai_environment.dart';
+import 'package:albaynat_true_rebuild/local_ai_engine.dart'
+    show AiInferenceCoordinator, AiInferenceEngine;
 import 'package:albaynat_true_rebuild/ai_environment_page.dart';
 import 'package:albaynat_true_rebuild/original_theme.dart';
 
@@ -55,6 +57,578 @@ void main() {
     r.response.write(jsonEncode(value));
     unawaited(r.response.close());
   }
+
+  group('residency', () {
+    Map<String, dynamic> resident([String name = 'synthetic']) => {
+      ...model(name),
+      'model': name,
+      'size': 8000000000,
+      'size_vram': 3000000000,
+      'context_length': 4096,
+      'expires_at': '2026-11-27T18:00:00.123456789+03:00',
+      'runner': 'declared-not-tested',
+    };
+
+    test(
+      'one bodyless GET reports declarations without DB writes or lease release',
+      () async {
+        final before = await db.query('local_meta');
+        final calls = <String>[];
+        final url = await serve((r) async {
+          calls.add('${r.method} ${r.uri}');
+          expect(await utf8.decoder.bind(r).join(), isEmpty);
+          json(r, {
+            'models': [resident(), resident('alias')],
+          });
+        });
+        final lease = AiInferenceCoordinator.shared.acquire(
+          AiInferenceEngine.llamaCpp,
+        );
+        try {
+          final observation = await inspectOllamaResidency(
+            url,
+            control: OllamaProbeControl(),
+          );
+          expect(calls, ['GET /api/ps']);
+          expect(observation.endpoint, url);
+          expect(observation.checkedAt.isUtc, isTrue);
+          expect(observation.models.length, 2); // Equal digest is not merged.
+          final row = observation.models.first;
+          expect(row['declared_size_bytes'], 8000000000);
+          expect(row['declared_vram_bytes'], 3000000000);
+          expect(row['declared_context_length'], 4096);
+          expect(row['expires_at'], resident()['expires_at']);
+          expect(row['runner'], 'declared-not-tested');
+          expect(
+            AiInferenceCoordinator.shared.activeEngine,
+            AiInferenceEngine.llamaCpp,
+          );
+          expect(await db.query('local_meta'), before);
+          expect(() => observation.models.clear(), throwsUnsupportedError);
+          expect(() => row['name'] = 'mutated', throwsUnsupportedError);
+          expect(() => (row['details'] as Map).clear(), throwsUnsupportedError);
+        } finally {
+          lease.release();
+        }
+      },
+    );
+
+    test(
+      'empty list stays a momentary observation and unknown values are not exposed',
+      () async {
+        final url = await serve(
+          (r) => json(r, {'models': [], 'future': 'SYNTHETIC_PRIVATE_UNKNOWN'}),
+        );
+        final lease = AiInferenceCoordinator.shared.acquire(
+          AiInferenceEngine.ollama,
+        );
+        try {
+          final snapshot = await inspectOllamaResidency(
+            url,
+            control: OllamaProbeControl(),
+          );
+          expect(snapshot.models, isEmpty);
+          expect(snapshot.unhandledFields, ['future']);
+          expect(
+            jsonEncode(snapshot.toJson()),
+            isNot(contains('SYNTHETIC_PRIVATE_UNKNOWN')),
+          );
+          expect(
+            AiInferenceCoordinator.shared.activeEngine,
+            AiInferenceEngine.ollama,
+          );
+        } finally {
+          lease.release();
+        }
+      },
+    );
+
+    test(
+      'optional absence is not zero and invalid numeric measurements reject whole result',
+      () async {
+        Map<String, dynamic> row = model();
+        final url = await serve(
+          (r) => json(r, {
+            'models': [row],
+          }),
+        );
+        final absent = (await inspectOllamaResidency(
+          url,
+          control: OllamaProbeControl(),
+        )).models.single;
+        for (final key in [
+          'declared_vram_bytes',
+          'declared_context_length',
+          'expires_at',
+          'runner',
+          'model',
+        ]) {
+          expect(absent.containsKey(key), isFalse);
+        }
+        row = {...model(), 'size_vram': 0, 'context_length': 0};
+        final zero = (await inspectOllamaResidency(
+          url,
+          control: OllamaProbeControl(),
+        )).models.single;
+        expect(zero['declared_vram_bytes'], 0);
+        expect(zero['declared_context_length'], 0);
+        for (final field in ['size', 'size_vram', 'context_length']) {
+          for (final value in [null, -1, 1.5, '123', true, 1e30]) {
+            row = {...resident(), field: value};
+            await expectLater(
+              inspectOllamaResidency(url, control: OllamaProbeControl()),
+              throwsFormatException,
+            );
+          }
+        }
+      },
+    );
+
+    test(
+      'malformed missing duplicate or oversized models never become an empty list',
+      () async {
+        Object? body;
+        final url = await serve((r) => json(r, body));
+        for (final value in [
+          <String, dynamic>{},
+          {'models': null},
+          {'models': {}},
+          {
+            'models': [resident(), 4],
+          },
+          {
+            'models': [resident(), resident()],
+          },
+          {
+            'models': [
+              {...resident(), 'digest': 'not-gguf-proof'},
+            ],
+          },
+          {
+            'models': [
+              {...resident(), 'name': 'bad\nname'},
+            ],
+          },
+          {
+            'models': [
+              {...resident(), 'details': null},
+            ],
+          },
+          {
+            'models': [
+              {...resident(), 'runner': 5},
+            ],
+          },
+          {
+            'models': [
+              {...resident(), 'model': null},
+            ],
+          },
+          {'models': List.generate(513, (i) => resident('m$i'))},
+        ]) {
+          body = value;
+          await expectLater(
+            inspectOllamaResidency(url, control: OllamaProbeControl()),
+            throwsFormatException,
+          );
+        }
+      },
+    );
+
+    test(
+      'expiry preserves zoned precision and rejects rollover or unzoned dates',
+      () async {
+        Object? expiry;
+        final url = await serve(
+          (r) => json(r, {
+            'models': [
+              {...resident(), 'expires_at': expiry},
+            ],
+          }),
+        );
+        for (final value in [
+          '0001-01-01T00:00:00Z',
+          '2024-02-29T23:59:59.123456789-03:30',
+        ]) {
+          expiry = value;
+          expect(
+            (await inspectOllamaResidency(
+              url,
+              control: OllamaProbeControl(),
+            )).models.single['expires_at'],
+            value,
+          );
+        }
+        for (final value in [
+          null,
+          '',
+          '2026-02-29T00:00:00Z',
+          '2026-04-31T00:00:00Z',
+          '2026-00-01T00:00:00Z',
+          '2026-11-27T24:00:00Z',
+          '2026-11-27T00:00:60Z',
+          '2026-11-27T00:00:00',
+          '2026-11-27T00:00:00+24:00',
+          '2026-11-27T00:00:00.1234567890Z',
+          ' 2026-11-27T00:00:00Z',
+        ]) {
+          expiry = value;
+          await expectLater(
+            inspectOllamaResidency(url, control: OllamaProbeControl()),
+            throwsFormatException,
+          );
+        }
+      },
+    );
+
+    test(
+      'unknown field names are bounded and details omissions are disclosed',
+      () async {
+        var body = <String, dynamic>{
+          'models': [
+            {
+              ...resident(),
+              'future_row': 'secret',
+              'details': {
+                ...(model()['details'] as Map),
+                'families': ['synthetic'],
+                'parent_model': '',
+              },
+            },
+          ],
+          'future_root': false,
+        };
+        final url = await serve((r) => json(r, body));
+        final report = await inspectOllamaResidency(
+          url,
+          control: OllamaProbeControl(),
+        );
+        expect(report.unhandledFields, ['future_root']);
+        expect(report.models.single['unhandled_fields'], ['future_row']);
+        expect(report.models.single['unhandled_details'], [
+          'families',
+          'parent_model',
+        ]);
+        expect(jsonEncode(report.toJson()), isNot(contains('secret')));
+        for (final value in [
+          {'models': [], ' bad': true},
+          {
+            'models': [
+              {...resident(), 'x\u0000': true},
+            ],
+          },
+          {'models': [], 'x' * 257: true},
+          {'models': [], for (var i = 0; i < 128; i++) 'f$i': true},
+          {
+            'models': [
+              {...resident(), for (var i = 0; i < 128; i++) 'f$i': true},
+            ],
+          },
+        ]) {
+          body = value;
+          await expectLater(
+            inspectOllamaResidency(url, control: OllamaProbeControl()),
+            throwsFormatException,
+          );
+        }
+      },
+    );
+
+    test(
+      'HTTP redirects failures invalid JSON and root types fail closed',
+      () async {
+        var mode = 0, calls = 0;
+        final url = await serve((r) {
+          calls++;
+          expect(r.uri.path, '/api/ps');
+          if (mode < 2) {
+            r.response.statusCode = mode == 0 ? 302 : 500;
+            r.response.headers.set('location', '/api/generate');
+            unawaited(r.response.close());
+          } else if (mode == 2) {
+            r.response.write('{bad');
+            unawaited(r.response.close());
+          } else {
+            json(r, []);
+          }
+        });
+        for (mode = 0; mode < 4; mode++) {
+          await expectLater(
+            inspectOllamaResidency(url, control: OllamaProbeControl()),
+            throwsA(mode < 2 ? isA<HttpException>() : isA<FormatException>()),
+          );
+          expect(calls, mode + 1);
+        }
+      },
+    );
+
+    test(
+      'oversized response is refused before presenting any partial rows',
+      () async {
+        final url = await serve((r) {
+          r.response.write(
+            jsonEncode({
+              'models': [resident()],
+              'padding': 'x' * (2 * 1024 * 1024),
+            }),
+          );
+          unawaited(r.response.close().catchError((Object _) {}));
+        });
+        await expectLater(
+          inspectOllamaResidency(url, control: OllamaProbeControl()),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'cancel ownership protects stalled request and subsequent explicit retry',
+      () async {
+        var calls = 0, stall = true;
+        final entered = Completer<void>();
+        final url = await serve((r) {
+          calls++;
+          if (stall) {
+            if (!entered.isCompleted) entered.complete();
+          } else {
+            json(r, {'models': []});
+          }
+        });
+        final pre = OllamaProbeControl()..cancel();
+        await expectLater(
+          inspectOllamaResidency(url, control: pre),
+          throwsA(isA<OllamaProbeCancelled>()),
+        );
+        expect(calls, 0);
+        final control = OllamaProbeControl();
+        final pending = expectLater(
+          inspectOllamaResidency(url, control: control),
+          throwsA(isA<OllamaProbeCancelled>()),
+        );
+        await entered.future;
+        await expectLater(
+          inspectOllamaResidency(url, control: control),
+          throwsStateError,
+        );
+        expect(calls, 1);
+        control.cancel();
+        await pending;
+        stall = false;
+        expect(
+          (await inspectOllamaResidency(
+            url,
+            control: OllamaProbeControl(),
+          )).models,
+          isEmpty,
+        );
+        expect(calls, 2);
+      },
+    );
+
+    test(
+      'timeout rejects stalled metadata and releases control for explicit retry',
+      () async {
+        var stall = true;
+        final url = await serve((r) {
+          if (!stall) json(r, {'models': []});
+        });
+        final control = OllamaProbeControl();
+        await expectLater(
+          inspectOllamaResidency(
+            url,
+            control: control,
+            timeout: const Duration(milliseconds: 40),
+          ),
+          throwsA(isA<TimeoutException>()),
+        );
+        stall = false;
+        expect(
+          (await inspectOllamaResidency(url, control: control)).models,
+          isEmpty,
+        );
+      },
+    );
+
+    Future<void> tick(WidgetTester tester) async {
+      await tester.runAsync(() async {
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+      });
+      await tester.pump();
+    }
+
+    Widget page({bool night = false}) => MaterialApp(
+      theme: originalTheme(night: night),
+      home: AiEnvironmentPage(
+        store: store,
+        openGguf: () async {},
+        openPaths: () async {},
+      ),
+    );
+    Future<void> openConsent(WidgetTester tester) async {
+      final button = find.byKey(const Key('environment-residency'));
+      await tester.ensureVisible(button);
+      await tester.runAsync(() => tester.tap(button));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Future<void> accept(WidgetTester tester) async {
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const Key('environment-consent'))),
+      );
+      await tick(tester);
+    }
+
+    testWidgets(
+      'UI residency separate consent temporary report and no automatic polling',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1000, 1400));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        var calls = 0;
+        final url = (await tester.runAsync(
+          () => serve((r) {
+            calls++;
+            expect(r.uri.path, '/api/ps');
+            json(r, {
+              'models': [resident()],
+            });
+          }),
+        ))!;
+        await tester.runAsync(
+          () => store.save(AiEnvironment(endpoint: url), null),
+        );
+        final before = await tester.runAsync(() => db.query('local_meta'));
+        await tester.pumpWidget(page());
+        await tick(tester);
+        expect(calls, 0);
+        await openConsent(tester);
+        expect(find.textContaining('GET /api/ps واحد'), findsOneWidget);
+        expect(calls, 0);
+        await tester.runAsync(() => tester.tap(find.text('إلغاء').last));
+        await tick(tester);
+        expect(calls, 0);
+        await openConsent(tester);
+        await accept(tester);
+        expect(calls, 1);
+        final text = tester
+            .widget<SelectableText>(
+              find.byKey(const Key('environment-residency-report')),
+            )
+            .data!;
+        expect(text, contains('declared_vram_bytes'));
+        expect(text, contains('القائمة الفارغة لا تثبت'));
+        expect(text, contains('لا تُحرر حجز الاستدلال'));
+        expect(await tester.runAsync(() => db.query('local_meta')), before);
+        await tester.runAsync(() => tester.tap(find.text('إغلاق').last));
+        await tick(tester);
+        await tester.pumpWidget(const SizedBox());
+        await tester.binding.setSurfaceSize(const Size(440, 850));
+        await tester.pumpWidget(page(night: true));
+        await tick(tester);
+        expect(
+          find.byKey(const Key('environment-residency-report')),
+          findsNothing,
+        );
+        expect(calls, 1);
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          originalTheme(night: true).colorScheme.surface,
+        );
+        await openConsent(tester);
+        await accept(tester);
+        expect(calls, 2);
+        expect(tester.takeException(), isNull);
+        await tester.runAsync(() => tester.tap(find.text('إغلاق').last));
+        await tick(tester);
+      },
+    );
+
+    testWidgets(
+      'UI residency refuses unsaved changed environment and cancelled requests',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1000, 1400));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        var calls = 0, mode = 0;
+        final url = (await tester.runAsync(
+          () => serve((r) async {
+            calls++;
+            if (mode == 0) {
+              await store.save(
+                AiEnvironment(endpoint: 'http://127.0.0.1:1'),
+                (await store.load()).raw,
+              );
+              json(r, {'models': []});
+            }
+          }),
+        ))!;
+        await tester.runAsync(
+          () => store.save(AiEnvironment(endpoint: url), null),
+        );
+        await tester.pumpWidget(page());
+        await tick(tester);
+        await tester.enterText(
+          find.byKey(const Key('environment-endpoint')),
+          'http://127.0.0.1:2',
+        );
+        await openConsent(tester);
+        await tick(tester);
+        expect(find.byKey(const Key('environment-consent')), findsNothing);
+        expect(calls, 0);
+        await tester.enterText(
+          find.byKey(const Key('environment-endpoint')),
+          url,
+        );
+        await openConsent(tester);
+        await accept(tester);
+        expect(calls, 1);
+        expect(
+          find.byKey(const Key('environment-residency-report')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<SelectableText>(
+                find.byKey(const Key('environment-status')),
+              )
+              .data,
+          contains('تغيرت إعدادات البيئة'),
+        );
+        mode = 1;
+        await tester.runAsync(() async {
+          await store.save(
+            AiEnvironment(endpoint: url),
+            (await store.load()).raw,
+          );
+        });
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(page());
+        await tick(tester);
+        await openConsent(tester);
+        await accept(tester);
+        expect(calls, 2);
+        final cancel = find.byKey(const Key('environment-cancel'));
+        await tester.ensureVisible(cancel);
+        await tester.runAsync(() => tester.tap(cancel));
+        await tick(tester);
+        expect(
+          find.byKey(const Key('environment-residency-report')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<SelectableText>(
+                find.byKey(const Key('environment-status')),
+              )
+              .data,
+          contains('أُلغي الاتصال'),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
 
   test(
     'endpoint validation never accepts secrets paths queries or foreign schemes',
