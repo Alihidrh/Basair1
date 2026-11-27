@@ -187,7 +187,7 @@ void main() {
     test(
       'malformed missing duplicate or oversized models never become an empty list',
       () async {
-        Object? body;
+        Object body = <String, dynamic>{};
         final url = await serve((r) => json(r, body));
         for (final value in [
           <String, dynamic>{},
