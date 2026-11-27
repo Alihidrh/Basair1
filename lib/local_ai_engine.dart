@@ -509,14 +509,18 @@ class LocalAiEngine
   final _retiring = <_EngineSession>{};
 
   void _reserveInference() {
-    if (_retiring.isNotEmpty) {
-      throw StateError(
-        'انتظر تأكيد خروج عمليات المحرك السابقة قبل إعادة التحميل',
-      );
-    }
     _inferenceLease ??= inferenceCoordinator.acquire(
       AiInferenceEngine.llamaCpp,
     );
+  }
+
+  Future<void> _checkRetirement() async {
+    // Allow already-completed exit notifications from synchronous cancel() to
+    // drain. A still-running process is rejected, not silently awaited/queued.
+    await Future<void>.value();
+    if (_retiring.isNotEmpty) {
+      throw StateError('انتظر تأكيد خروج عمليات المحرك السابقة قبل إعادة التحميل');
+    }
   }
 
   void _releaseInferenceIfIdle() {
@@ -542,7 +546,10 @@ class LocalAiEngine
     }
     _reserveInference();
     _inferenceActive = true;
+    final epoch = _epoch;
     try {
+      if (_retiring.isNotEmpty) await _checkRetirement();
+      if (_closed || epoch != _epoch) throw AiCancelled();
       return await action();
     } finally {
       _inferenceActive = false;
@@ -593,6 +600,8 @@ class LocalAiEngine
     final epoch = ++_epoch, control = WeightHashControl();
     _runtimeHash = control;
     try {
+      if (_retiring.isNotEmpty) await _checkRetirement();
+      if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
       // Never label a previously loaded process with a newly read executable.
       final sessions = _sessions.values.toList();
       _sessions.clear();
