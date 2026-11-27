@@ -5,6 +5,8 @@ import 'ai_environment.dart';
 import 'ai_model_storage.dart';
 import 'ai_model_storage_page.dart';
 
+enum _ProbeKind { inventory, model, profile, residency }
+
 class AiEnvironmentPage extends StatefulWidget {
   const AiEnvironmentPage({
     super.key,
@@ -96,7 +98,10 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     }
   }
 
-  Future<void> probe([OllamaModelInfo? model, bool profile = false]) async {
+  Future<void> probe({
+    OllamaModelInfo? model,
+    _ProbeKind kind = _ProbeKind.inventory,
+  }) async {
     try {
       if (draft().encode() != record!.settings.encode()) {
         setState(
@@ -123,9 +128,11 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
         builder: (ctx) => AlertDialog(
           title: const Text('موافقة اتصال ببيئة اختيارية'),
           content: Text(
-            'سيتصل بصائر بـ $endpoint لقراءة ${model == null
+            'سيتصل بصائر بـ $endpoint لقراءة ${kind == _ProbeKind.residency
+                ? 'النماذج المقيمة المعلنة عبر GET /api/ps واحد دون جسم طلب. قد يكشف أسماء نماذج ومقدار ذاكرة معلنًا لمستخدمين آخرين للخادم. تقرير مؤقت دون حفظ أو تفريغ نماذج؛ القائمة الفارغة ليست إيصال تفريغ أو إذن تحرير الحجز'
+                : model == null
                 ? 'إصدار Ollama وقائمة النماذج عبر /api/version و/api/tags'
-                : profile
+                : kind == _ProbeKind.profile
                 ? 'لقطة إعداد ${model.name} المعلنة: ستة طلبات version/tags/show، بما فيها القالب وsystem والخيارات والرسائل المضمنة. قد تتضمن بيانات خاصة أعدها صاحب النموذج؛ تعرض هنا في الذاكرة دون حفظها في قاعدة البيانات أو المحادثات'
                 : 'بيانات ${model.name} عبر /api/show؛ يُرسل اسم النموذج فقط'}. قد يكون الخادم خارج جهازك، وHTTP غير مشفر. لا تُرسل نصوص المكتبة أو الأسئلة ولا يبدأ توليد أو تنزيل أو تفعيل. البيانات معلنة من الخادم وليست اختبار جودة أو قدرات فعلية.',
           ),
@@ -145,7 +152,41 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
       if (yes != true || !mounted) return;
       control = token;
       setState(() => status = 'اتصال فعلي محدود؛ يمكنك الإلغاء…');
-      if (model == null) {
+      if (kind == _ProbeKind.residency) {
+        final observed = await inspectOllamaResidency(endpoint, control: token);
+        final current = await widget.store.load();
+        token.check();
+        if (current.raw != record!.raw) {
+          throw StateError('تغيرت إعدادات البيئة؛ أعد فتح المركز قبل الفحص');
+        }
+        if (!mounted) return;
+        setState(
+          () => status =
+              'قرئت قائمة إقامة معلنة من الخادم؛ ليست قياس موارد محليًا أو تأكيد تفريغ.',
+        );
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('إقامة معلنة — ليست تأكيد تفريغ'),
+            content: SizedBox(
+              width: 650,
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  'المصدر: ${observed.endpoint}\nوقت الفحص: ${observed.checkedAt.toIso8601String()}\nعدد السجلات المعلنة: ${observed.models.length}\n\nقراءة لحظية من GET /api/ps، لا حجز للخادم أو قياس مستقل لـRAM/VRAM. size وsize_vram مقادير معلنة بالبايت، وليسا أحجام أوزان GGUF أو مساحة قابلة للتحرير. context_length سياق معلن فقط. expires_at توقع من الخادم وليس إثبات خروج عملية. الغائب غير معلوم ولا يعوّض بصفر. digest معرّف تسجيل لا بصمة GGUF. unhandled_fields أسماء حقول لم تُفسر قيمها. القائمة الفارغة لا تثبت انتهاء طلب معلّق أو تفريغًا ناجحًا، ولا تُحرر حجز الاستدلال. لا تفريغ/توليد أو حفظ في قاعدة البيانات.\n\n${const JsonEncoder.withIndent('  ').convert(observed.toJson())}',
+                  key: const Key('environment-residency-report'),
+                  textDirection: TextDirection.ltr,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إغلاق'),
+              ),
+            ],
+          ),
+        );
+      } else if (model == null) {
         final found = await discoverOllama(endpoint, control: token);
         token.check();
         if (!mounted) return;
@@ -161,7 +202,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                 'اكتُشف ${found.models.length} نموذجًا؛ سجل تاريخي فقط، لا تفعيل أو اختبار inference.';
           });
         }
-      } else if (profile) {
+      } else if (kind == _ProbeKind.profile) {
         final captured = await captureOllamaDeclaredProfile(
           endpoint,
           model,
@@ -365,6 +406,13 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                   onPressed: enabled ? () => probe() : null,
                   child: const Text('اكتشاف Ollama — طلب اتصال'),
                 ),
+                OutlinedButton(
+                  key: const Key('environment-residency'),
+                  onPressed: enabled
+                      ? () => probe(kind: _ProbeKind.residency)
+                      : null,
+                  child: const Text('فحص النماذج المقيمة — دون تفريغ أو توليد'),
+                ),
                 if (busy)
                   TextButton(
                     key: const Key('environment-cancel'),
@@ -406,13 +454,21 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                         ),
                         TextButton(
                           key: Key('environment-profile-${model.name}'),
-                          onPressed: enabled ? () => probe(model, true) : null,
+                          onPressed: enabled
+                              ? () => probe(
+                                  model: model,
+                                  kind: _ProbeKind.profile,
+                                )
+                              : null,
                           child: const Text(
                             'فحص القالب وإعداد النموذج المعلنة — دون توليد',
                           ),
                         ),
                         TextButton(
-                          onPressed: enabled ? () => probe(model) : null,
+                          onPressed: enabled
+                              ? () =>
+                                    probe(model: model, kind: _ProbeKind.model)
+                              : null,
                           child: const Text(
                             'قراءة بيانات النموذج المعلنة — اتصال اختياري',
                           ),
