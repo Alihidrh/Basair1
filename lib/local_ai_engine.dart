@@ -154,7 +154,8 @@ class OllamaInferenceRequest {
   /// Safe only before dispatch; an unsent operation cannot have loaded a model.
   void abandonBeforeDispatch() {
     _checkActive();
-    if (_dispatched) throw StateError('قد وصل الطلب للخادم؛ لا يُهجر كطلب غير مرسل');
+    if (_dispatched)
+      throw StateError('قد وصل الطلب للخادم؛ لا يُهجر كطلب غير مرسل');
     _settled = true;
     _lease._ollamaRequest = null;
   }
@@ -172,7 +173,8 @@ class OllamaInferenceRequest {
         response['model'] != model ||
         !_validOllamaLifecycleText(response['done_reason']) ||
         (unload
-            ? (response['done_reason'] != 'unload' || response['response'] != '')
+            ? (response['done_reason'] != 'unload' ||
+                  response['response'] != '')
             : response['done_reason'] == 'unload')) {
       _invalidResponse = true;
       throw const FormatException('نهاية طلب Ollama غير معتمدة؛ يبقى الحجز');
@@ -648,7 +650,9 @@ class LocalAiEngine
     // drain. A still-running process is rejected, not silently awaited/queued.
     await Future<void>.value();
     if (_retiring.isNotEmpty) {
-      throw StateError('انتظر تأكيد خروج عمليات المحرك السابقة قبل إعادة التحميل');
+      throw StateError(
+        'انتظر تأكيد خروج عمليات المحرك السابقة قبل إعادة التحميل',
+      );
     }
   }
 
