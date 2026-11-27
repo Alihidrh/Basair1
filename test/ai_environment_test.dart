@@ -469,7 +469,13 @@ void main() {
     );
     Future<void> openConsent(WidgetTester tester) async {
       final button = find.byKey(const Key('environment-residency'));
-      await tester.ensureVisible(button);
+      // At narrow widths ListView has not built the lower button yet. Scroll
+      // like a user instead of ensureVisible(), which requires an element.
+      await tester.scrollUntilVisible(
+        button,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.runAsync(() => tester.tap(button));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
