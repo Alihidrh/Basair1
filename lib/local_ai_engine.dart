@@ -70,9 +70,138 @@ class AiInferenceLease {
   AiInferenceLease._(this._coordinator, this.engine);
   final AiInferenceCoordinator _coordinator;
   final AiInferenceEngine engine;
+  OllamaInferenceRequest? _ollamaRequest;
+  String? _ollamaModel;
+  bool _ollamaMayBeResident = false;
+
+  bool get hasPendingOllamaRequest => _ollamaRequest != null;
+  bool get ollamaMayBeResident => _ollamaMayBeResident;
+
+  /// Adapter-side lifecycle contract only; sends no HTTP and proves no endpoint,
+  /// weight identity or server shutdown. The future connector must bind each
+  /// token to its own validated response, before any bytes can leave the client.
+  /// Never use this for metadata reads, which do not load models.
+  OllamaInferenceRequest prepareOllamaRequest(
+    String model, {
+    bool unload = false,
+  }) {
+    if (!identical(_coordinator._active, this) ||
+        engine != AiInferenceEngine.ollama ||
+        _ollamaRequest != null) {
+      throw StateError('حجز Ollama غير نشط أو له طلب معلّق');
+    }
+    if (!_validOllamaLifecycleText(model) ||
+        (_ollamaModel != null && model != _ollamaModel)) {
+      throw ArgumentError('يلزم اسم النموذج نفسه دون تخمين مرادفات');
+    }
+    if (unload && !_ollamaMayBeResident) {
+      throw StateError('لا يرسل تفريغ لنموذج لم يبدأ تحميله عبر هذا الحجز');
+    }
+    _ollamaModel = model;
+    return _ollamaRequest = OllamaInferenceRequest._(this, model, unload);
+  }
 
   void release() {
-    if (identical(_coordinator._active, this)) _coordinator._active = null;
+    if (!identical(_coordinator._active, this)) return;
+    if (hasPendingOllamaRequest || ollamaMayBeResident) {
+      throw StateError(
+        'يبقى الحجز: الطلب معلّق أو لم يعتمد انتهاء التفريغ. قطع الاتصال أو قائمة إقامة فارغة ليسا تأكيدًا.',
+      );
+    }
+    _coordinator._active = null;
+  }
+}
+
+bool _validOllamaLifecycleText(Object? value) =>
+    value is String &&
+    value.isNotEmpty &&
+    value.length <= 512 &&
+    value.trim() == value &&
+    !RegExp(r'[\x00-\x1f\x7f]').hasMatch(value);
+
+/// Opaque request ownership, not a network client or a remote unload receipt.
+/// Completion requires BOTH a validated terminal response and drained transport.
+/// A malformed response poisons this token; no reset/force-release is offered.
+/// Socket cancellation/timeout alone leaves an unresolved request and its lease.
+class OllamaInferenceRequest {
+  OllamaInferenceRequest._(this._lease, this.model, this.unload);
+  final AiInferenceLease _lease;
+  final String model;
+  final bool unload;
+  bool _dispatched = false;
+  bool _terminal = false;
+  bool _transportClosed = false;
+  bool _invalidResponse = false;
+  bool _settled = false;
+
+  void _checkActive() {
+    if (_settled ||
+        !identical(_lease._coordinator._active, _lease) ||
+        !identical(_lease._ollamaRequest, this)) {
+      throw StateError('رمز طلب قديم أو منتهٍ');
+    }
+  }
+
+  /// Call immediately before dispatch, including a possibly-failing send.
+  /// Failure after this point is uncertain, never equivalent to an unsent call.
+  void markDispatched() {
+    _checkActive();
+    if (_dispatched) throw StateError('بدأ إرسال الطلب بالفعل');
+    _dispatched = true;
+    _lease._ollamaMayBeResident = true;
+  }
+
+  /// Safe only before dispatch; an unsent operation cannot have loaded a model.
+  void abandonBeforeDispatch() {
+    _checkActive();
+    if (_dispatched) throw StateError('قد وصل الطلب للخادم؛ لا يُهجر كطلب غير مرسل');
+    _settled = true;
+    _lease._ollamaRequest = null;
+  }
+
+  /// The adapter must check HTTP status, framing and limits independently and
+  /// call rejectResponse on ANY error, even after a previously valid done frame.
+  /// Exact model matching is conservative: aliases are not runtime identity.
+  void observeTerminal(Object? response) {
+    _checkActive();
+    if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
+    if (_invalidResponse ||
+        _terminal ||
+        response is! Map ||
+        response['done'] != true ||
+        response['model'] != model ||
+        !_validOllamaLifecycleText(response['done_reason']) ||
+        (unload
+            ? (response['done_reason'] != 'unload' || response['response'] != '')
+            : response['done_reason'] == 'unload')) {
+      _invalidResponse = true;
+      throw const FormatException('نهاية طلب Ollama غير معتمدة؛ يبقى الحجز');
+    }
+    _terminal = true;
+    _settleIfConfirmed();
+  }
+
+  void rejectResponse() {
+    _checkActive();
+    if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
+    _invalidResponse = true;
+  }
+
+  /// Call only after all response parsing/callbacks have drained. This does not
+  /// assert server cancellation, nor allow release on EOF/disconnect alone.
+  void finishTransport() {
+    if (_settled) return;
+    _checkActive();
+    if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
+    _transportClosed = true;
+    _settleIfConfirmed();
+  }
+
+  void _settleIfConfirmed() {
+    if (!_terminal || !_transportClosed || _invalidResponse) return;
+    _settled = true;
+    _lease._ollamaRequest = null;
+    if (unload) _lease._ollamaMayBeResident = false;
   }
 }
 
