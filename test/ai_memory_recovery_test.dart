@@ -6,10 +6,17 @@ import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
 
 class FakeProcess implements Process {
-  FakeProcess(this.arguments, {this.failure, this.tokens = 100});
+  FakeProcess(
+    this.arguments, {
+    this.failure,
+    this.tokens = 100,
+    this.exitOnKill = true,
+  });
   final List<String> arguments;
   final String? failure;
   final int tokens;
+  final bool exitOnKill;
+  final kills = <ProcessSignal>[];
   final out = StreamController<List<int>>(),
       err = StreamController<List<int>>();
   final done = Completer<int>();
@@ -94,8 +101,9 @@ class FakeProcess implements Process {
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    kills.add(signal);
     unawaited(server?.close(force: true) ?? Future<void>.value());
-    finish(0);
+    if (exitOnKill) finish(0);
     return true;
   }
 }
@@ -117,10 +125,422 @@ void main() {
   tearDown(() async {
     for (final p in processes) {
       p.kill();
+      p.finish(0);
     }
     processes.clear();
     await root.delete(recursive: true);
   });
+  group('shared inference admission', () {
+    test(
+      'opaque lease rejects same and other engine; stale release is harmless',
+      () {
+        final gate = AiInferenceCoordinator();
+        final local = gate.acquire(AiInferenceEngine.llamaCpp);
+        expect(gate.activeEngine, AiInferenceEngine.llamaCpp);
+        expect(() => gate.acquire(AiInferenceEngine.ollama), throwsStateError);
+        expect(
+          () => gate.acquire(AiInferenceEngine.llamaCpp),
+          throwsStateError,
+        );
+        local.release();
+        final remote = gate.acquire(AiInferenceEngine.ollama);
+        local.release();
+        expect(gate.activeEngine, AiInferenceEngine.ollama);
+        expect(
+          () => gate.acquire(AiInferenceEngine.llamaCpp),
+          throwsStateError,
+        );
+        remote.release();
+        remote.release();
+        expect(gate.activeEngine, isNull);
+      },
+    );
+
+    test(
+      'external admission rejects every local entry before any launch',
+      () async {
+        final gate = AiInferenceCoordinator();
+        final remote = gate.acquire(AiInferenceEngine.ollama);
+        var launched = 0;
+        final engine = LocalAiEngine(
+          directory: root,
+          inferenceCoordinator: gate,
+          launchProcess: (exe, args, cwd, env) async {
+            launched++;
+            throw StateError('must never launch');
+          },
+        );
+        final calls = <Future<void> Function()>[
+          () async {
+            await engine.embed('synthetic');
+          },
+          () async {
+            await engine.embedMany(['synthetic']);
+          },
+          () async {
+            await engine.rerank('q', ['synthetic']);
+          },
+          () async {
+            await engine.complete([]);
+          },
+          () async {
+            await engine.completeStreaming([]);
+          },
+          () async {
+            await engine.completeResearch([]);
+          },
+          () async {
+            await engine.completeAnalysis([]);
+          },
+          () async {
+            await engine.prepareChatRuntime(includeRetrieval: false);
+          },
+          () async {
+            await engine.prepareResearchRuntime(includeRetrieval: false);
+          },
+        ];
+        try {
+          for (final call in calls) {
+            await expectLater(call(), throwsStateError);
+          }
+          engine.cancel();
+          engine.releaseChatRuntime();
+          await engine.stop();
+          expect(launched, 0);
+          expect(gate.activeEngine, AiInferenceEngine.ollama);
+        } finally {
+          remote.release();
+          await engine.stop();
+        }
+      },
+    );
+
+    test(
+      'default shared gate excludes another instance during runtime guard',
+      () async {
+        final first = LocalAiEngine(directory: root, acceleration: 'cpu');
+        final second = LocalAiEngine(directory: root, acceleration: 'cpu');
+        try {
+          expect(
+            await first.prepareChatRuntime(includeRetrieval: false),
+            startsWith('basair-chat-runtime-v1:'),
+          );
+          await expectLater(
+            second.prepareResearchRuntime(includeRetrieval: false),
+            throwsStateError,
+          );
+          second.releaseResearchRuntime();
+          await expectLater(second.embed('not sent'), throwsStateError);
+          first.releaseChatRuntime();
+          expect(
+            await second.prepareResearchRuntime(includeRetrieval: false),
+            startsWith('basair-research-runtime-v1:'),
+          );
+          await expectLater(
+            first.prepareChatRuntime(includeRetrieval: false),
+            throwsStateError,
+          );
+          second.releaseResearchRuntime();
+          expect(AiInferenceCoordinator.shared.activeEngine, isNull);
+        } finally {
+          await first.stop();
+          await second.stop();
+        }
+      },
+    );
+
+    test(
+      'preparing guard rejects another operation without releasing the owner',
+      () async {
+        final gate = AiInferenceCoordinator();
+        final engine = LocalAiEngine(
+          directory: root,
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+        );
+        try {
+          final pending = engine.prepareChatRuntime(includeRetrieval: false);
+          await expectLater(
+            engine.prepareResearchRuntime(includeRetrieval: false),
+            throwsStateError,
+          );
+          await expectLater(engine.complete([]), throwsStateError);
+          await pending;
+          expect(
+            () => gate.acquire(AiInferenceEngine.ollama),
+            throwsStateError,
+          );
+          engine.releaseChatRuntime();
+          expect(gate.activeEngine, isNull);
+        } finally {
+          await engine.stop();
+        }
+      },
+    );
+
+    test(
+      'cancel during fingerprint releases failed preparation without a runtime',
+      () async {
+        final gate = AiInferenceCoordinator();
+        late LocalAiEngine engine;
+        engine = LocalAiEngine(
+          directory: root,
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+          onStatus: (_) => engine.cancel(),
+        );
+        try {
+          await expectLater(
+            engine.prepareChatRuntime(includeRetrieval: false),
+            throwsA(isA<AiCancelled>()),
+          );
+          expect(gate.activeEngine, isNull);
+        } finally {
+          await engine.stop();
+        }
+      },
+    );
+
+    test(
+      'missing runtime and missing model failures free only their own lease',
+      () async {
+        final gate = AiInferenceCoordinator();
+        final engine = LocalAiEngine(
+          directory: Directory('${root.path}/missing'),
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+        );
+        try {
+          await expectLater(
+            engine.prepareChatRuntime(includeRetrieval: false),
+            throwsA(isA<AiEngineLoadFailure>()),
+          );
+          expect(gate.activeEngine, isNull);
+          await expectLater(
+            engine.embed('synthetic'),
+            throwsA(isA<AiEngineLoadFailure>()),
+          );
+          expect(gate.activeEngine, isNull);
+          final remote = gate.acquire(AiInferenceEngine.ollama);
+          engine.cancel();
+          await engine.stop();
+          expect(gate.activeEngine, AiInferenceEngine.ollama);
+          remote.release();
+        } finally {
+          await engine.stop();
+        }
+      },
+    );
+
+    for (final stopping in [false, true]) {
+      test(
+        'pending launch retains reservation through ${stopping ? 'stop' : 'cancel'} and late exit',
+        () async {
+          final gate = AiInferenceCoordinator();
+          final entered = Completer<void>(), allowLaunch = Completer<void>();
+          var launched = 0;
+          final engine = LocalAiEngine(
+            directory: root,
+            acceleration: 'cpu',
+            inferenceCoordinator: gate,
+            launchProcess: (exe, args, cwd, env) async {
+              launched++;
+              entered.complete();
+              await allowLaunch.future;
+              final fake = FakeProcess(args)..secret = env['LLAMA_API_KEY'];
+              processes.add(fake);
+              await fake.begin();
+              return fake;
+            },
+          );
+          try {
+            final pending = expectLater(
+              engine.completeResearch([]),
+              throwsA(isA<AiCancelled>()),
+            );
+            await entered.future;
+            await expectLater(engine.embed('not sent'), throwsStateError);
+            await expectLater(
+              engine.rerank('q', ['not sent']),
+              throwsStateError,
+            );
+            await expectLater(
+              engine.prepareChatRuntime(includeRetrieval: false),
+              throwsStateError,
+            );
+            if (stopping) {
+              await engine.stop();
+            } else {
+              engine.cancel();
+            }
+            expect(
+              () => gate.acquire(AiInferenceEngine.ollama),
+              throwsStateError,
+            );
+            allowLaunch.complete();
+            await pending;
+            expect(launched, 1);
+            expect(processes.single.done.isCompleted, isTrue);
+            expect(processes.single.generations, 0);
+            expect(gate.activeEngine, isNull);
+          } finally {
+            if (!allowLaunch.isCompleted) allowLaunch.complete();
+            await engine.stop();
+          }
+        },
+      );
+    }
+
+    test(
+      'idle resident process and delayed cancellation keep lease until actual exit',
+      () async {
+        final gate = AiInferenceCoordinator();
+        final engine = LocalAiEngine(
+          directory: root,
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+          launchProcess: (exe, args, cwd, env) async {
+            final fake = FakeProcess(args, exitOnKill: false)
+              ..secret = env['LLAMA_API_KEY'];
+            processes.add(fake);
+            await fake.begin();
+            return fake;
+          },
+        );
+        try {
+          expect(await engine.completeResearch([]), 'جاهز');
+          engine.releaseResearchRuntime();
+          expect(
+            () => gate.acquire(AiInferenceEngine.ollama),
+            throwsStateError,
+          );
+          engine.cancel();
+          await expectLater(engine.completeResearch([]), throwsStateError);
+          await expectLater(
+            engine.prepareChatRuntime(includeRetrieval: false),
+            throwsStateError,
+          );
+          expect(processes.length, 1);
+          expect(processes.single.kills, isNotEmpty);
+          expect(
+            () => gate.acquire(AiInferenceEngine.ollama),
+            throwsStateError,
+          );
+          processes.single.finish(0);
+          await Future<void>.delayed(Duration.zero);
+          final remote = gate.acquire(AiInferenceEngine.ollama);
+          engine.releaseChatRuntime();
+          await engine.stop();
+          expect(gate.activeEngine, AiInferenceEngine.ollama);
+          remote.release();
+        } finally {
+          processes.single.finish(0);
+          await engine.stop();
+        }
+      },
+    );
+
+    test(
+      'unconfirmed forced kill fails closed; a late exit permits retry',
+      () async {
+        final gate = AiInferenceCoordinator();
+        final engine = LocalAiEngine(
+          directory: root,
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+          launchProcess: (exe, args, cwd, env) async {
+            final fake = FakeProcess(args, exitOnKill: false)
+              ..secret = env['LLAMA_API_KEY'];
+            processes.add(fake);
+            await fake.begin();
+            return fake;
+          },
+        );
+        try {
+          expect(await engine.completeResearch([]), 'جاهز');
+          await expectLater(engine.stop(), throwsA(isA<TimeoutException>()));
+          expect(processes.single.kills, contains(ProcessSignal.sigkill));
+          expect(
+            () => gate.acquire(AiInferenceEngine.ollama),
+            throwsStateError,
+          );
+          processes.single.finish(0);
+          await Future<void>.delayed(Duration.zero);
+          expect(gate.activeEngine, isNull);
+          await engine.stop();
+        } finally {
+          processes.single.finish(0);
+          await engine.stop();
+        }
+      },
+    );
+
+    test(
+      'runtime release does not unload resident model; cancel then retry succeeds',
+      () async {
+        final gate = AiInferenceCoordinator();
+        final engine = LocalAiEngine(
+          directory: root,
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+          launchProcess: (exe, args, cwd, env) async {
+            final fake = FakeProcess(args)..secret = env['LLAMA_API_KEY'];
+            processes.add(fake);
+            await fake.begin();
+            return fake;
+          },
+        );
+        try {
+          await engine.prepareChatRuntime(includeRetrieval: false);
+          expect(await engine.completeResearch([]), 'جاهز');
+          engine.releaseChatRuntime();
+          expect(
+            () => gate.acquire(AiInferenceEngine.ollama),
+            throwsStateError,
+          );
+          engine.cancel();
+          await Future<void>.delayed(Duration.zero);
+          final remote = gate.acquire(AiInferenceEngine.ollama);
+          remote.release();
+          await engine.prepareResearchRuntime(includeRetrieval: false);
+          expect(await engine.completeResearch([]), 'جاهز');
+          engine.releaseResearchRuntime();
+          expect(processes.length, 2);
+        } finally {
+          await engine.stop();
+        }
+        expect(gate.activeEngine, isNull);
+      },
+    );
+
+    test(
+      'launch exception frees reservation after bounded non-memory failure',
+      () async {
+        final gate = AiInferenceCoordinator();
+        var launches = 0;
+        final engine = LocalAiEngine(
+          directory: root,
+          acceleration: 'cpu',
+          inferenceCoordinator: gate,
+          launchProcess: (exe, args, cwd, env) async {
+            launches++;
+            throw const ProcessException('synthetic', [], 'not started');
+          },
+        );
+        try {
+          await expectLater(
+            engine.completeResearch([]),
+            throwsA(isA<AiEngineLoadFailure>()),
+          );
+          expect(launches, 1);
+          expect(gate.activeEngine, isNull);
+        } finally {
+          await engine.stop();
+        }
+      },
+    );
+  });
+
   test(
     'old saved thorough profile becomes safe without altering research generation budgets',
     () {
@@ -332,13 +752,36 @@ void main() {
       }
     },
   );
-  test('safe mode retries once after freeing pressure and never loops indefinitely',() async {
-    final e=LocalAiEngine(directory:root,acceleration:'cpu',options:const AiOptions(prefillSeconds:15),launchProcess:(exe,args,cwd,env) async {
-      final fake=FakeProcess(args,failure:'failed to allocate buffer of size 603979776\n')..secret=env['LLAMA_API_KEY'];processes.add(fake);await fake.begin();return fake;
-    });
-    try{await expectLater(e.completeResearch([{'role':'user','content':'hello'}]),throwsA(isA<AiEngineLoadFailure>()));expect(processes.length,2);}
-    finally{await e.stop();}
-  });
+  test(
+    'safe mode retries once after freeing pressure and never loops indefinitely',
+    () async {
+      final e = LocalAiEngine(
+        directory: root,
+        acceleration: 'cpu',
+        options: const AiOptions(prefillSeconds: 15),
+        launchProcess: (exe, args, cwd, env) async {
+          final fake = FakeProcess(
+            args,
+            failure: 'failed to allocate buffer of size 603979776\n',
+          )..secret = env['LLAMA_API_KEY'];
+          processes.add(fake);
+          await fake.begin();
+          return fake;
+        },
+      );
+      try {
+        await expectLater(
+          e.completeResearch([
+            {'role': 'user', 'content': 'hello'},
+          ]),
+          throwsA(isA<AiEngineLoadFailure>()),
+        );
+        expect(processes.length, 2);
+      } finally {
+        await e.stop();
+      }
+    },
+  );
   test(
     'token preflight rejects overfull prompt before generation without truncating content',
     () async {

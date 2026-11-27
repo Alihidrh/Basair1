@@ -509,6 +509,11 @@ class LocalAiEngine
   final _retiring = <_EngineSession>{};
 
   void _reserveInference() {
+    if (_retiring.isNotEmpty) {
+      throw StateError(
+        'انتظر تأكيد خروج عمليات المحرك السابقة قبل إعادة التحميل',
+      );
+    }
     _inferenceLease ??= inferenceCoordinator.acquire(
       AiInferenceEngine.llamaCpp,
     );
