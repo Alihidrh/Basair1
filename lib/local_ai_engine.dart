@@ -154,8 +154,9 @@ class OllamaInferenceRequest {
   /// Safe only before dispatch; an unsent operation cannot have loaded a model.
   void abandonBeforeDispatch() {
     _checkActive();
-    if (_dispatched)
+    if (_dispatched) {
       throw StateError('قد وصل الطلب للخادم؛ لا يُهجر كطلب غير مرسل');
+    }
     _settled = true;
     _lease._ollamaRequest = null;
   }
