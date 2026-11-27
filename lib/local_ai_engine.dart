@@ -43,6 +43,39 @@ Future<void> verifyAiModel(
   }
 }
 
+/// In-process admission only: no OS lock, model identity, or remote unload proof.
+/// Future generation backends must share [AiInferenceCoordinator.shared] and
+/// retain their lease until resident models/requests are confirmed stopped.
+enum AiInferenceEngine { llamaCpp, ollama }
+
+class AiInferenceCoordinator {
+  static final shared = AiInferenceCoordinator();
+  AiInferenceLease? _active;
+
+  AiInferenceEngine? get activeEngine => _active?.engine;
+
+  /// Synchronous acquisition: no queued work or automatic backend switching.
+  AiInferenceLease acquire(AiInferenceEngine engine) {
+    if (_active != null) {
+      throw StateError(
+        'هناك محرك محجوز داخل بصائر؛ أنهِ المهمة وفرّغ نماذجه قبل تشغيل محرك آخر. لا يجري إيقاف خادم خارجي تلقائيًا.',
+      );
+    }
+    return _active = AiInferenceLease._(this, engine);
+  }
+}
+
+/// Opaque ownership token; stale/double release cannot free a newer owner.
+class AiInferenceLease {
+  AiInferenceLease._(this._coordinator, this.engine);
+  final AiInferenceCoordinator _coordinator;
+  final AiInferenceEngine engine;
+
+  void release() {
+    if (identical(_coordinator._active, this)) _coordinator._active = null;
+  }
+}
+
 abstract class AiBackend {
   Future<List<double>> embed(String text);
   Future<String> complete(
@@ -72,14 +105,20 @@ abstract interface class AiResearchBackend {
 
 /// A scoped, local-files guard. A fingerprint is not a capability certificate.
 abstract interface class AiResearchRuntimeBackend {
-  Future<String> prepareResearchRuntime({bool includeRetrieval = true, bool includeReranker = false});
+  Future<String> prepareResearchRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  });
   Future<void> validateResearchRuntime();
   void releaseResearchRuntime();
 }
 
 /// Chat holds the same exclusive local-files lease as research, with its own ID.
 abstract interface class AiChatRuntimeBackend {
-  Future<String> prepareChatRuntime({bool includeRetrieval = true, bool includeReranker = false});
+  Future<String> prepareChatRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  });
   Future<void> validateChatRuntime();
   void releaseChatRuntime();
 }
@@ -348,13 +387,29 @@ class _EngineSession {
     }
   }
 
+  Future<void>? _closing;
   Future<void> close() async {
+    final existing = _closing;
+    if (existing != null) return existing;
+    final closing = _close();
+    _closing = closing;
+    try {
+      await closing;
+    } finally {
+      if (identical(_closing, closing)) _closing = null;
+    }
+  }
+
+  Future<void> _close() async {
     client.close(force: true);
+    if (exit != null) return;
     process.kill();
     try {
-      await process.exitCode.timeout(const Duration(seconds: 3));
-    } catch (_) {
+      exit = await process.exitCode.timeout(const Duration(seconds: 3));
+    } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
+      // Sending kill is not proof that RAM/VRAM has been released.
+      exit = await process.exitCode.timeout(const Duration(seconds: 3));
     }
   }
 }
@@ -434,7 +489,10 @@ class LocalAiEngine
     this.options = const AiOptions(),
     this.launchProcess = _launchAi,
     this.onMemoryPressure,
-  }) : applicationRoot =
+    AiInferenceCoordinator? inferenceCoordinator,
+  }) : inferenceCoordinator =
+           inferenceCoordinator ?? AiInferenceCoordinator.shared,
+       applicationRoot =
            applicationRoot ?? p.dirname(Platform.resolvedExecutable),
        directory = Directory(
          resolveAiPath(
@@ -445,6 +503,69 @@ class LocalAiEngine
   final Directory directory;
   final String applicationRoot;
   final AiLocalPaths paths;
+  final AiInferenceCoordinator inferenceCoordinator;
+  AiInferenceLease? _inferenceLease;
+  bool _inferenceActive = false;
+  final _retiring = <_EngineSession>{};
+
+  void _reserveInference() {
+    _inferenceLease ??= inferenceCoordinator.acquire(
+      AiInferenceEngine.llamaCpp,
+    );
+  }
+
+  void _releaseInferenceIfIdle() {
+    if (_inferenceActive ||
+        _preparingRuntime ||
+        _runtimeEpoch != null ||
+        _retiring.isNotEmpty ||
+        _sessions.values.any((s) => s.exit == null)) {
+      return;
+    }
+    _inferenceLease?.release();
+    _inferenceLease = null;
+  }
+
+  /// All inference entry points, including indexing and benchmarks, use this
+  /// non-reentrant admission. Idle resident sessions retain the engine lease.
+  Future<T> _inference<T>(Future<T> Function() action) async {
+    if (_closed) throw AiCancelled();
+    if (_inferenceActive || _preparingRuntime) {
+      throw StateError(
+        'هناك طلب أو فحص بيئة قيد التنفيذ على المحرك؛ انتظر انتهاءه',
+      );
+    }
+    _reserveInference();
+    _inferenceActive = true;
+    try {
+      return await action();
+    } finally {
+      _inferenceActive = false;
+      _releaseInferenceIfIdle();
+    }
+  }
+
+  Future<void> _closeSession(_EngineSession session) async {
+    _retiring.add(session);
+    try {
+      await session.close();
+    } finally {
+      if (session.exit != null) _retiring.remove(session);
+      _releaseInferenceIfIdle();
+    }
+  }
+
+  void _retireInBackground(_EngineSession session) {
+    // cancel() is synchronous. Keep the lease until exit, even if close fails.
+    unawaited(
+      _closeSession(session).catchError((Object _) {
+        _saveFailure(
+          'لم يُؤكد خروج عملية المحرك؛ بقي الحجز لمنع تحميل متعارض.',
+        );
+      }),
+    );
+  }
+
   final _verifiedRelocatedRoles = <String>{};
   WeightHashControl? _weightCheck;
   WeightHashControl? _runtimeHash;
@@ -454,58 +575,101 @@ class LocalAiEngine
   final _runtimeMissing = <String>[];
 
   @override
-  Future<String> prepareResearchRuntime({bool includeRetrieval = true, bool includeReranker = false}) async {
+  Future<String> prepareResearchRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  }) async {
     if (_closed) throw AiCancelled();
-    if (_preparingRuntime || _runtimeBundles.isNotEmpty) {
+    if (_preparingRuntime || _runtimeEpoch != null || _inferenceActive) {
       throw StateError('هناك فحص/بحث آخر يستخدم بيئة المحرك؛ أنهه أولًا');
     }
+    _reserveInference();
     _preparingRuntime = true;
     final epoch = ++_epoch, control = WeightHashControl();
     _runtimeHash = control;
     try {
       // Never label a previously loaded process with a newly read executable.
       final sessions = _sessions.values.toList();
-      _sessions.clear(); _workingPlans.clear(); _verifiedRelocatedRoles.clear();
+      _sessions.clear();
+      _workingPlans.clear();
+      _verifiedRelocatedRoles.clear();
       _weightCheck?.cancel();
-      await Future.wait(sessions.map((s) => s.close()));
-      final modes = acceleration == 'cpu' || options.gpuLayers == 0 ? ['cpu']
-          : acceleration == 'gpu' ? ['vulkan'] : ['vulkan', 'cpu'];
-      final roles = ['chat', if (includeRetrieval) 'embedding', if (includeReranker) 'reranker'];
-      final bundles = <String, AiRuntimeBundle?>{}, byPath = <String, AiRuntimeBundle>{};
+      await Future.wait(sessions.map(_closeSession));
+      final modes = acceleration == 'cpu' || options.gpuLayers == 0
+          ? ['cpu']
+          : acceleration == 'gpu'
+          ? ['vulkan']
+          : ['vulkan', 'cpu'];
+      final roles = [
+        'chat',
+        if (includeRetrieval) 'embedding',
+        if (includeReranker) 'reranker',
+      ];
+      final bundles = <String, AiRuntimeBundle?>{},
+          byPath = <String, AiRuntimeBundle>{};
       final missing = <String>[];
       for (final role in roles) {
         var available = false;
         for (final mode in modes) {
-          if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
+          if (_closed || epoch != _epoch || control.cancelled)
+            throw AiCancelled();
           final executable = enginePath(role, mode);
           if (!await File(executable).exists()) {
             if (paths.executable(modernRole(role), mode).isNotEmpty) {
-              throw AiEngineLoadFailure('ملف المحرك المحدد غير متاح: $executable. صحح المسار دون fallback صامت.');
+              throw AiEngineLoadFailure(
+                'ملف المحرك المحدد غير متاح: $executable. صحح المسار دون fallback صامت.',
+              );
             }
-            bundles['$role:$mode'] = null; missing.add(executable); continue;
+            bundles['$role:$mode'] = null;
+            missing.add(executable);
+            continue;
           }
           stage('فحص بصمة ملف $role/$mode وDLL المجاورة؛ لا تحميل أوزان…');
-          final bundle = byPath[executable] ?? await fingerprintAiRuntime(executable, control: control);
-          byPath[executable] = bundle; bundles['$role:$mode'] = bundle; available = true;
+          final bundle =
+              byPath[executable] ??
+              await fingerprintAiRuntime(executable, control: control);
+          byPath[executable] = bundle;
+          bundles['$role:$mode'] = bundle;
+          available = true;
         }
-        if (!available) throw AiEngineLoadFailure('لا محرك متاح لدور $role؛ صحح المسارات قبل بدء البحث');
+        if (!available)
+          throw AiEngineLoadFailure(
+            'لا محرك متاح لدور $role؛ صحح المسارات قبل بدء البحث',
+          );
       }
       if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
-      for (final b in byPath.values) { await b.assertUnchanged(); }
+      for (final b in byPath.values) {
+        await b.assertUnchanged();
+      }
       if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
       _runtimeEpoch = epoch;
-      _runtimeBundles.addAll(byPath.values); _runtimeMissing.addAll(missing);
+      _runtimeBundles.addAll(byPath.values);
+      _runtimeMissing.addAll(missing);
       return researchRuntimeId(bundles, {
-        'policy': 'llama.cpp-bundled-role-config-v1', 'acceleration': acceleration,
-        'generation': options.toJson(), 'effectiveThreads': options.effectiveThreads,
+        'policy': 'llama.cpp-bundled-role-config-v1',
+        'acceleration': acceleration,
+        'generation': options.toJson(),
+        'effectiveThreads': options.effectiveThreads,
       });
-    } on WeightCancelled { throw AiCancelled(); }
-    finally { _runtimeHash = null; _preparingRuntime = false; }
+    } on WeightCancelled {
+      throw AiCancelled();
+    } finally {
+      _runtimeHash = null;
+      _preparingRuntime = false;
+      _releaseInferenceIfIdle();
+    }
   }
 
   @override
-  Future<String> prepareChatRuntime({bool includeRetrieval = true, bool includeReranker = false}) async =>
-      chatRuntimeId(await prepareResearchRuntime(includeRetrieval: includeRetrieval, includeReranker: includeReranker));
+  Future<String> prepareChatRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  }) async => chatRuntimeId(
+    await prepareResearchRuntime(
+      includeRetrieval: includeRetrieval,
+      includeReranker: includeReranker,
+    ),
+  );
 
   @override
   Future<void> validateChatRuntime() => validateResearchRuntime();
@@ -516,18 +680,27 @@ class LocalAiEngine
   @override
   Future<void> validateResearchRuntime() async {
     if (_preparingRuntime) throw StateError('انتظر انتهاء فحص بيئة البحث');
-    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch)) throw AiCancelled();
-    for (final bundle in _runtimeBundles) { await bundle.assertUnchanged(); }
+    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch))
+      throw AiCancelled();
+    for (final bundle in _runtimeBundles) {
+      await bundle.assertUnchanged();
+    }
     for (final path in _runtimeMissing) {
-      if (await File(path).exists()) throw StateError('تغيرت المحركات المتاحة أثناء البحث؛ أعد التحقق قبل الاستكمال');
+      if (await File(path).exists())
+        throw StateError(
+          'تغيرت المحركات المتاحة أثناء البحث؛ أعد التحقق قبل الاستكمال',
+        );
     }
   }
 
   @override
   void releaseResearchRuntime() {
     _runtimeEpoch = null;
-    _runtimeBundles.clear(); _runtimeMissing.clear();
+    _runtimeBundles.clear();
+    _runtimeMissing.clear();
+    _releaseInferenceIfIdle();
   }
+
   Future<void> _verifyRoleFile(
     File file, {
     required int bytes,
@@ -752,7 +925,7 @@ class LocalAiEngine
       })().timeout(timeout ?? Duration(seconds: options.prefillSeconds));
     } on TimeoutException {
       if (terminateOnTimeout) {
-        await session.close();
+        await _closeSession(session);
         _sessions.removeWhere((_, v) => identical(v, session));
       }
       rethrow;
@@ -761,20 +934,22 @@ class LocalAiEngine
 
   Future<_EngineSession> _session(String role) async {
     if (_closed) throw AiCancelled();
+    final epoch = _epoch;
     await validateResearchRuntime();
+    if (_closed || epoch != _epoch) throw AiCancelled();
     final existing = _sessions[role];
     if (existing != null && existing.exit == null) return existing;
     if (existing != null) {
       _sessions.remove(role);
-      await existing.close();
+      await _closeSession(existing);
     }
     if (options.singleModel) {
       for (final key in _sessions.keys.where((k) => k != role).toList()) {
-        await _sessions.remove(key)!.close();
+        await _closeSession(_sessions.remove(key)!);
         _verifiedRelocatedRoles.remove(key);
       }
     }
-    final epoch = _epoch;
+    if (_closed || epoch != _epoch) throw AiCancelled();
     final model = role == 'embedding'
         ? embeddingPath
         : role == 'reranker'
@@ -890,7 +1065,13 @@ class LocalAiEngine
           process.stderr
               .transform(utf8.decoder)
               .listen(session.capture, onError: (_) {});
-          unawaited(process.exitCode.then((code) => session!.exit = code));
+          unawaited(
+            process.exitCode.then((code) {
+              session!.exit = code;
+              _retiring.remove(session);
+              _releaseInferenceIfIdle();
+            }),
+          );
           final startup = Stopwatch()..start();
           while (startup.elapsed < Duration(seconds: options.prefillSeconds)) {
             if (epoch != _epoch || _closed) throw AiCancelled();
@@ -922,7 +1103,7 @@ class LocalAiEngine
             'تجاوز تحميل النموذج مهلة البدء (${options.prefillSeconds} ثانية).',
           );
         } catch (e) {
-          if (session != null) await session.close();
+          if (session != null) await _closeSession(session);
           _sessions.removeWhere((_, s) => identical(s, session));
           if (e is AiCancelled || epoch != _epoch || _closed) {
             throw AiCancelled();
@@ -954,7 +1135,7 @@ class LocalAiEngine
           if (!memory) break;
           // Free the other model even if the user requested keeping both.
           for (final key in _sessions.keys.toList()) {
-            await _sessions.remove(key)!.close();
+            await _closeSession(_sessions.remove(key)!);
             _verifiedRelocatedRoles.remove(key);
           }
           onMemoryPressure?.call();
@@ -988,7 +1169,10 @@ class LocalAiEngine
   }
 
   @override
-  Future<List<AiRank>> rerank(String query, List<String> documents) async {
+  Future<List<AiRank>> rerank(String query, List<String> documents) =>
+      _inference(() => _rerank(query, documents));
+
+  Future<List<AiRank>> _rerank(String query, List<String> documents) async {
     if (documents.isEmpty) return [];
     if (documents.length > 64 ||
         query.runes.length > 3000 ||
@@ -1028,7 +1212,10 @@ class LocalAiEngine
   Future<List<double>> embed(String text) async =>
       (await embedMany([text])).single;
   @override
-  Future<List<List<double>>> embedMany(List<String> texts) async {
+  Future<List<List<double>>> embedMany(List<String> texts) =>
+      _inference(() => _embedMany(texts));
+
+  Future<List<List<double>>> _embedMany(List<String> texts) async {
     if (texts.isEmpty) return [];
     if (texts.length > options.embeddingBatch) {
       throw ArgumentError('دفعة الفهرسة أكبر من الإعداد الحالي');
@@ -1136,6 +1323,14 @@ class LocalAiEngine
     List<Map<String, String>> messages, {
     required int maxTokens,
     void Function(String)? onText,
+  }) => _inference(
+    () => _streamAdmitted(messages, maxTokens: maxTokens, onText: onText),
+  );
+
+  Future<String> _streamAdmitted(
+    List<Map<String, String>> messages, {
+    required int maxTokens,
+    void Function(String)? onText,
   }) async {
     final epoch = _epoch;
     final session = await _session('chat');
@@ -1214,7 +1409,7 @@ class LocalAiEngine
     } catch (e) {
       request?.abort();
       // A cancelled/failed stream must not keep generating in the background.
-      await session.close();
+      await _closeSession(session);
       _sessions.removeWhere((_, s) => identical(s, session));
       if (epoch != _epoch || _closed) throw AiCancelled();
       rethrow;
@@ -1227,11 +1422,12 @@ class LocalAiEngine
     _weightCheck?.cancel();
     _verifiedRelocatedRoles.clear();
     _epoch++;
-    final sessions = _sessions.values.toList();
+    final sessions = {..._sessions.values, ..._retiring};
     _sessions.clear();
     for (final session in sessions) {
-      unawaited(session.close());
+      _retireInBackground(session);
     }
+    _releaseInferenceIfIdle();
   }
 
   @override
@@ -1242,8 +1438,12 @@ class LocalAiEngine
     _verifiedRelocatedRoles.clear();
     _closed = true;
     _epoch++;
-    final sessions = _sessions.values.toList();
+    final sessions = {..._sessions.values, ..._retiring};
     _sessions.clear();
-    await Future.wait(sessions.map((s) => s.close()));
+    try {
+      await Future.wait(sessions.map(_closeSession));
+    } finally {
+      _releaseInferenceIfIdle();
+    }
   }
 }
