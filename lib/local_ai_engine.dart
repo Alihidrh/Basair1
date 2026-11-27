@@ -616,8 +616,9 @@ class LocalAiEngine
       for (final role in roles) {
         var available = false;
         for (final mode in modes) {
-          if (_closed || epoch != _epoch || control.cancelled)
+          if (_closed || epoch != _epoch || control.cancelled) {
             throw AiCancelled();
+          }
           final executable = enginePath(role, mode);
           if (!await File(executable).exists()) {
             if (paths.executable(modernRole(role), mode).isNotEmpty) {
@@ -637,10 +638,11 @@ class LocalAiEngine
           bundles['$role:$mode'] = bundle;
           available = true;
         }
-        if (!available)
+        if (!available) {
           throw AiEngineLoadFailure(
             'لا محرك متاح لدور $role؛ صحح المسارات قبل بدء البحث',
           );
+        }
       }
       if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
       for (final b in byPath.values) {
@@ -685,16 +687,18 @@ class LocalAiEngine
   @override
   Future<void> validateResearchRuntime() async {
     if (_preparingRuntime) throw StateError('انتظر انتهاء فحص بيئة البحث');
-    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch))
+    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch)) {
       throw AiCancelled();
+    }
     for (final bundle in _runtimeBundles) {
       await bundle.assertUnchanged();
     }
     for (final path in _runtimeMissing) {
-      if (await File(path).exists())
+      if (await File(path).exists()) {
         throw StateError(
           'تغيرت المحركات المتاحة أثناء البحث؛ أعد التحقق قبل الاستكمال',
         );
+      }
     }
   }
 

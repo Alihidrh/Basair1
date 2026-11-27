@@ -16,7 +16,7 @@ class FakeProcess implements Process {
   final String? failure;
   final int tokens;
   final bool exitOnKill;
-  final kills = <ProcessSignal>[];
+  final killSignals = <ProcessSignal>[];
   final out = StreamController<List<int>>(),
       err = StreamController<List<int>>();
   final done = Completer<int>();
@@ -101,7 +101,7 @@ class FakeProcess implements Process {
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    kills.add(signal);
+    killSignals.add(signal);
     unawaited(server?.close(force: true) ?? Future<void>.value());
     if (exitOnKill) finish(0);
     return true;
@@ -421,7 +421,7 @@ void main() {
             throwsStateError,
           );
           expect(processes.length, 1);
-          expect(processes.single.kills, isNotEmpty);
+          expect(processes.single.killSignals, isNotEmpty);
           expect(
             () => gate.acquire(AiInferenceEngine.ollama),
             throwsStateError,
@@ -459,7 +459,7 @@ void main() {
         try {
           expect(await engine.completeResearch([]), 'جاهز');
           await expectLater(engine.stop(), throwsA(isA<TimeoutException>()));
-          expect(processes.single.kills, contains(ProcessSignal.sigkill));
+          expect(processes.single.killSignals, contains(ProcessSignal.sigkill));
           expect(
             () => gate.acquire(AiInferenceEngine.ollama),
             throwsStateError,
