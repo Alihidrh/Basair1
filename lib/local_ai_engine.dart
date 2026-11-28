@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'ai_model_identity.dart';
 import 'ai_runtime_identity.dart';
+import 'ai_environment.dart' show AiEnvironment, ollamaEndpoint;
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -65,6 +66,48 @@ class AiInferenceCoordinator {
   }
 }
 
+/// Immutable routing/configuration snapshot only, NOT a server identity,
+/// permission grant, DNS pin, weight binding or proof of remote execution.
+/// Capture the exact raw environment value read from AiEnvironmentStore.
+class OllamaRequestTarget {
+  OllamaRequestTarget._(this._environmentRaw, this.endpoint);
+
+  factory OllamaRequestTarget.capture(String? environmentRaw) {
+    if (environmentRaw != null && environmentRaw.length > 64 * 1024) {
+      throw const FormatException('إعداد البيئة أكبر من حد ربط الطلب');
+    }
+    // Never echo raw settings or parser sources: unknown fields may be private.
+    try {
+      final environment = environmentRaw == null
+          ? AiEnvironment()
+          : AiEnvironment.decode(environmentRaw);
+      return OllamaRequestTarget._(
+        environmentRaw,
+        ollamaEndpoint(environment.endpoint),
+      );
+    } catch (_) {
+      throw const FormatException('إعداد البيئة غير صالح لربط الطلب');
+    }
+  }
+
+  final String? _environmentRaw;
+  final Uri endpoint;
+  Uri get generateUri => endpoint.replace(path: '/api/generate');
+
+  bool _sameAs(OllamaRequestTarget other) =>
+      endpoint == other.endpoint && _environmentRaw == other._environmentRaw;
+
+  /// The future sender must re-read settings immediately before dispatch, use
+  /// its actual request URI and disable redirects. This does not perform IO or
+  /// close the DB-read/send race; do not manufacture these arguments from this
+  /// snapshot instead of observing the adapter's actual state.
+  void _checkDispatch(String? currentEnvironmentRaw, Uri requestUri) {
+    if (currentEnvironmentRaw != _environmentRaw || requestUri != generateUri) {
+      throw StateError('تغيرت بيئة الطلب أو عنوانه؛ لم يعتمد الإرسال');
+    }
+  }
+}
+
 /// Opaque ownership token; stale/double release cannot free a newer owner.
 class AiInferenceLease {
   AiInferenceLease._(this._coordinator, this.engine);
@@ -72,6 +115,7 @@ class AiInferenceLease {
   final AiInferenceEngine engine;
   OllamaInferenceRequest? _ollamaRequest;
   String? _ollamaModel;
+  OllamaRequestTarget? _ollamaTarget;
   bool _ollamaMayBeResident = false;
 
   bool get hasPendingOllamaRequest => _ollamaRequest != null;
@@ -83,6 +127,7 @@ class AiInferenceLease {
   /// Never use this for metadata reads, which do not load models.
   OllamaInferenceRequest prepareOllamaRequest(
     String model, {
+    required OllamaRequestTarget target,
     bool unload = false,
   }) {
     if (!identical(_coordinator._active, this) ||
@@ -94,11 +139,20 @@ class AiInferenceLease {
         (_ollamaModel != null && model != _ollamaModel)) {
       throw ArgumentError('يلزم اسم النموذج نفسه دون تخمين مرادفات');
     }
+    if (_ollamaTarget != null && !_ollamaTarget!._sameAs(target)) {
+      throw StateError('لا يبدل عنوان Ollama أو إعداد البيئة داخل الحجز');
+    }
     if (unload && !_ollamaMayBeResident) {
       throw StateError('لا يرسل تفريغ لنموذج لم يبدأ تحميله عبر هذا الحجز');
     }
     _ollamaModel = model;
-    return _ollamaRequest = OllamaInferenceRequest._(this, model, unload);
+    _ollamaTarget = target;
+    return _ollamaRequest = OllamaInferenceRequest._(
+      this,
+      model,
+      unload,
+      target,
+    );
   }
 
   void release() {
@@ -124,10 +178,11 @@ bool _validOllamaLifecycleText(Object? value) =>
 /// A malformed response poisons this token; no reset/force-release is offered.
 /// Socket cancellation/timeout alone leaves an unresolved request and its lease.
 class OllamaInferenceRequest {
-  OllamaInferenceRequest._(this._lease, this.model, this.unload);
+  OllamaInferenceRequest._(this._lease, this.model, this.unload, this.target);
   final AiInferenceLease _lease;
   final String model;
   final bool unload;
+  final OllamaRequestTarget target;
   bool _dispatched = false;
   bool _terminal = false;
   bool _transportClosed = false;
@@ -146,9 +201,13 @@ class OllamaInferenceRequest {
 
   /// Call immediately before dispatch, including a possibly-failing send.
   /// Failure after this point is uncertain, never equivalent to an unsent call.
-  void markDispatched() {
+  void markDispatched({
+    required String? currentEnvironmentRaw,
+    required Uri requestUri,
+  }) {
     _checkActive();
     if (_dispatched) throw StateError('بدأ إرسال الطلب بالفعل');
+    target._checkDispatch(currentEnvironmentRaw, requestUri);
     _dispatched = true;
     _lease._ollamaMayBeResident = true;
   }
@@ -278,6 +337,7 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
   required OllamaInferenceRequest request,
   required OllamaResponseControl control,
   required int statusCode,
+  required Uri responseUri,
   required String contentType,
   required bool streaming,
   Duration firstContentTimeout = const Duration(minutes: 3),
@@ -470,6 +530,9 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
   control._abort = abort;
   try {
     if (control.cancelled) throw AiCancelled();
+    if (responseUri != request.target.generateUri) {
+      throw const FormatException('عنوان الاستجابة لا يطابق الطلب المحجوز');
+    }
     final type = ContentType.parse(contentType);
     if (statusCode != 200 ||
         type.mimeType !=

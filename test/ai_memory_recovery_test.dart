@@ -109,6 +109,8 @@ class FakeProcess implements Process {
 }
 
 void main() {
+  final target = OllamaRequestTarget.capture(null);
+  final generateUri = target.generateUri;
   late Directory root;
   final processes = <FakeProcess>[];
   setUp(() async {
@@ -153,12 +155,18 @@ void main() {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
       if (unload) {
-        final before = lease.prepareOllamaRequest(model)..markDispatched();
+        final before = lease.prepareOllamaRequest(
+          model,
+          target: target,
+        )..markDispatched(currentEnvironmentRaw: null, requestUri: generateUri);
         before.observeTerminal(frame(done: true));
         before.finishTransport();
       }
-      final request = lease.prepareOllamaRequest(model, unload: unload)
-        ..markDispatched();
+      final request = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: unload,
+      )..markDispatched(currentEnvironmentRaw: null, requestUri: generateUri);
       return (gate: gate, lease: lease, request: request);
     }
 
@@ -183,6 +191,7 @@ void main() {
       request: request,
       control: control ?? OllamaResponseControl(),
       statusCode: status,
+      responseUri: generateUri,
       contentType:
           type ?? (streaming ? 'application/x-ndjson' : 'application/json'),
       streaming: streaming,
@@ -809,7 +818,10 @@ void main() {
         await source.close();
         await task;
         expect(f.lease.hasPendingOllamaRequest, isFalse);
-        final next = f.lease.prepareOllamaRequest(model)..markDispatched();
+        final next = f.lease.prepareOllamaRequest(
+          model,
+          target: target,
+        )..markDispatched(currentEnvironmentRaw: null, requestUri: generateUri);
         await read(next, body(line(frame(done: true))), control: control);
         expect(f.lease.hasPendingOllamaRequest, isFalse);
       },
@@ -826,7 +838,7 @@ void main() {
         expect(f.request.finishTransport, returnsNormally);
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final unsent = lease.prepareOllamaRequest(model);
+        final unsent = lease.prepareOllamaRequest(model, target: target);
         await expectLater(read(unsent, body('')), throwsStateError);
         unsent.abandonBeforeDispatch();
         lease.release();
@@ -944,8 +956,11 @@ void main() {
       'response': '',
     };
     void completedGeneration(AiInferenceLease lease) {
-      final request = lease.prepareOllamaRequest(model);
-      request.markDispatched();
+      final request = lease.prepareOllamaRequest(model, target: target);
+      request.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: generateUri,
+      );
       request.observeTerminal(terminal());
       request.finishTransport();
     }
@@ -962,13 +977,16 @@ void main() {
     test('prepared unsent call blocks release until explicitly abandoned', () {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
-      final request = lease.prepareOllamaRequest(model);
+      final request = lease.prepareOllamaRequest(model, target: target);
       expect(lease.hasPendingOllamaRequest, isTrue);
       expect(lease.ollamaMayBeResident, isFalse);
       expect(lease.release, throwsStateError);
-      expect(() => lease.prepareOllamaRequest(model), throwsStateError);
       expect(
-        () => lease.prepareOllamaRequest(model, unload: true),
+        () => lease.prepareOllamaRequest(model, target: target),
+        throwsStateError,
+      );
+      expect(
+        () => lease.prepareOllamaRequest(model, target: target, unload: true),
         throwsStateError,
       );
       request.abandonBeforeDispatch();
@@ -982,27 +1000,39 @@ void main() {
       () {
         final gate = AiInferenceCoordinator();
         final local = gate.acquire(AiInferenceEngine.llamaCpp);
-        expect(() => local.prepareOllamaRequest(model), throwsStateError);
+        expect(
+          () => local.prepareOllamaRequest(model, target: target),
+          throwsStateError,
+        );
         local.release();
         final lease = gate.acquire(AiInferenceEngine.ollama);
         for (final name in ['', ' x', 'x ', 'x\n', 'x\u0000y', 'x' * 513]) {
-          expect(() => lease.prepareOllamaRequest(name), throwsArgumentError);
+          expect(
+            () => lease.prepareOllamaRequest(name, target: target),
+            throwsArgumentError,
+          );
           expect(lease.hasPendingOllamaRequest, isFalse);
         }
         expect(
-          () => lease.prepareOllamaRequest(model, unload: true),
+          () => lease.prepareOllamaRequest(model, target: target, unload: true),
           throwsStateError,
         );
         lease.release();
-        expect(() => lease.prepareOllamaRequest(model), throwsStateError);
+        expect(
+          () => lease.prepareOllamaRequest(model, target: target),
+          throwsStateError,
+        );
       },
     );
 
     test('dispatch conservatively retains admission before any await', () {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
-      final request = lease.prepareOllamaRequest(model);
-      request.markDispatched();
+      final request = lease.prepareOllamaRequest(model, target: target);
+      request.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: generateUri,
+      );
       expect(lease.ollamaMayBeResident, isTrue);
       expect(request.markDispatched, throwsStateError);
       expect(request.abandonBeforeDispatch, throwsStateError);
@@ -1015,15 +1045,18 @@ void main() {
       () {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final request = lease.prepareOllamaRequest(model);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(model, target: target);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.finishTransport();
         request.finishTransport();
         expect(lease.hasPendingOllamaRequest, isTrue);
         expect(lease.ollamaMayBeResident, isTrue);
         expect(lease.release, throwsStateError);
         expect(
-          () => lease.prepareOllamaRequest(model, unload: true),
+          () => lease.prepareOllamaRequest(model, target: target, unload: true),
           throwsStateError,
         );
       },
@@ -1034,8 +1067,11 @@ void main() {
       () {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final request = lease.prepareOllamaRequest(model);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(model, target: target);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.finishTransport();
         expect(
           () => request.observeTerminal(terminal()),
@@ -1052,8 +1088,15 @@ void main() {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
         completedGeneration(lease);
-        final request = lease.prepareOllamaRequest(model, unload: true);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(
+          model,
+          target: target,
+          unload: true,
+        );
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.finishTransport();
         expect(
           () => request.observeTerminal(terminal(unload: true)),
@@ -1068,8 +1111,11 @@ void main() {
     test('terminal alone cannot drain a request or prove model unload', () {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
-      final request = lease.prepareOllamaRequest(model);
-      request.markDispatched();
+      final request = lease.prepareOllamaRequest(model, target: target);
+      request.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: generateUri,
+      );
       request.observeTerminal(terminal());
       expect(lease.hasPendingOllamaRequest, isTrue);
       expect(lease.release, throwsStateError);
@@ -1086,11 +1132,15 @@ void main() {
         final lease = gate.acquire(AiInferenceEngine.ollama);
         completedGeneration(lease);
         expect(
-          () => lease.prepareOllamaRequest('other-alias'),
+          () => lease.prepareOllamaRequest('other-alias', target: target),
           throwsArgumentError,
         );
         expect(
-          () => lease.prepareOllamaRequest('other-alias', unload: true),
+          () => lease.prepareOllamaRequest(
+            'other-alias',
+            target: target,
+            unload: true,
+          ),
           throwsArgumentError,
         );
         completedGeneration(lease);
@@ -1116,8 +1166,11 @@ void main() {
       ]) {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final request = lease.prepareOllamaRequest(model);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(model, target: target);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         expect(() => request.observeTerminal(value), throwsFormatException);
         request.finishTransport();
         expect(
@@ -1135,8 +1188,11 @@ void main() {
       () {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final request = lease.prepareOllamaRequest(model);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(model, target: target);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.observeTerminal(terminal());
         request.rejectResponse();
         request.finishTransport();
@@ -1150,8 +1206,11 @@ void main() {
       () {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final request = lease.prepareOllamaRequest(model);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(model, target: target);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.observeTerminal(terminal());
         expect(
           () => request.observeTerminal(terminal()),
@@ -1178,8 +1237,15 @@ void main() {
           final gate = AiInferenceCoordinator();
           final lease = gate.acquire(AiInferenceEngine.ollama);
           completedGeneration(lease);
-          final request = lease.prepareOllamaRequest(model, unload: true);
-          request.markDispatched();
+          final request = lease.prepareOllamaRequest(
+            model,
+            target: target,
+            unload: true,
+          );
+          request.markDispatched(
+            currentEnvironmentRaw: null,
+            requestUri: generateUri,
+          );
           expect(() => request.observeTerminal(value), throwsFormatException);
           request.finishTransport();
           expect(lease.hasPendingOllamaRequest, isTrue);
@@ -1195,15 +1261,25 @@ void main() {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
         completedGeneration(lease);
-        final request = lease.prepareOllamaRequest(model, unload: true);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(
+          model,
+          target: target,
+          unload: true,
+        );
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.finishTransport();
         expect(lease.release, throwsStateError);
         expect(
           () => gate.acquire(AiInferenceEngine.llamaCpp),
           throwsStateError,
         );
-        expect(() => lease.prepareOllamaRequest(model), throwsStateError);
+        expect(
+          () => lease.prepareOllamaRequest(model, target: target),
+          throwsStateError,
+        );
       },
     );
 
@@ -1211,8 +1287,15 @@ void main() {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
       completedGeneration(lease);
-      final request = lease.prepareOllamaRequest(model, unload: true);
-      request.markDispatched();
+      final request = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: true,
+      );
+      request.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: generateUri,
+      );
       request.observeTerminal(terminal(unload: true));
       expect(lease.ollamaMayBeResident, isTrue);
       expect(lease.release, throwsStateError);
@@ -1227,7 +1310,13 @@ void main() {
         () => request.observeTerminal(terminal(unload: true)),
         throwsStateError,
       );
-      expect(() => request.markDispatched(), throwsStateError);
+      expect(
+        () => request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        ),
+        throwsStateError,
+      );
       expect(gate.activeEngine, AiInferenceEngine.llamaCpp);
       local.release();
     });
@@ -1236,13 +1325,24 @@ void main() {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
       completedGeneration(lease);
-      final request = lease.prepareOllamaRequest(model, unload: true);
+      final request = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: true,
+      );
       request.abandonBeforeDispatch();
       expect(lease.hasPendingOllamaRequest, isFalse);
       expect(lease.ollamaMayBeResident, isTrue);
       expect(lease.release, throwsStateError);
-      final retry = lease.prepareOllamaRequest(model, unload: true);
-      retry.markDispatched();
+      final retry = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: true,
+      );
+      retry.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: generateUri,
+      );
       retry.observeTerminal(terminal(unload: true));
       retry.finishTransport();
       lease.release();
@@ -1252,7 +1352,7 @@ void main() {
     test('responses before dispatch cannot erase the unsent request token', () {
       final gate = AiInferenceCoordinator();
       final lease = gate.acquire(AiInferenceEngine.ollama);
-      final request = lease.prepareOllamaRequest(model);
+      final request = lease.prepareOllamaRequest(model, target: target);
       expect(() => request.observeTerminal(terminal()), throwsStateError);
       expect(request.finishTransport, throwsStateError);
       expect(request.rejectResponse, throwsStateError);
@@ -1271,8 +1371,11 @@ void main() {
       () async {
         final gate = AiInferenceCoordinator();
         final lease = gate.acquire(AiInferenceEngine.ollama);
-        final request = lease.prepareOllamaRequest(model);
-        request.markDispatched();
+        final request = lease.prepareOllamaRequest(model, target: target);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
         request.finishTransport();
         var launches = 0;
         final engine = LocalAiEngine(
