@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
+import 'package:albaynat_true_rebuild/ai_environment.dart';
 
 class FakeProcess implements Process {
   FakeProcess(
@@ -132,6 +133,298 @@ void main() {
     processes.clear();
     await root.delete(recursive: true);
   });
+  group('Ollama endpoint and environment request binding', () {
+    const model = 'binding-synthetic:tag';
+    String environment(String endpoint, {String marker = 'one'}) =>
+        AiEnvironment(endpoint: endpoint, extra: {'marker': marker}).encode();
+    Map<String, Object?> terminal({bool unload = false}) => {
+      'model': model,
+      'response': '',
+      'done': true,
+      'done_reason': unload ? 'unload' : 'stop',
+    };
+    void complete(
+      AiInferenceLease lease,
+      OllamaRequestTarget target,
+      String? raw,
+    ) {
+      final request = lease.prepareOllamaRequest(model, target: target)
+        ..markDispatched(
+          currentEnvironmentRaw: raw,
+          requestUri: target.generateUri,
+        );
+      request.observeTerminal(terminal());
+      request.finishTransport();
+    }
+
+    test('absent environment captures existing loopback default', () {
+      expect(target.endpoint.toString(), 'http://127.0.0.1:11434');
+      expect(generateUri.toString(), 'http://127.0.0.1:11434/api/generate');
+    });
+
+    test('explicit HTTPS and IPv6 routes retain scheme host and port', () {
+      for (final endpoint in [
+        'https://example.invalid:1234/',
+        'http://[::1]:11435',
+      ]) {
+        final captured = OllamaRequestTarget.capture(environment(endpoint));
+        expect(captured.generateUri.scheme, Uri.parse(endpoint).scheme);
+        expect(captured.generateUri.host, Uri.parse(endpoint).host);
+        expect(captured.generateUri.port, Uri.parse(endpoint).port);
+        expect(captured.generateUri.path, '/api/generate');
+        expect(captured.generateUri.hasQuery, isFalse);
+      }
+    });
+
+    test('unsafe endpoints cannot produce a routing snapshot', () {
+      for (final endpoint in [
+        'file:///private',
+        'http://user:secret@example.invalid',
+        'http://example.invalid/api',
+        'http://example.invalid?token=secret',
+        'http://example.invalid#secret',
+        'http://example.invalid:0',
+      ]) {
+        expect(
+          () => OllamaRequestTarget.capture(environment(endpoint)),
+          throwsFormatException,
+        );
+      }
+    });
+
+    test('malformed and oversized environment errors never echo sources', () {
+      for (final raw in [
+        '{"private":"sensitive-value",',
+        'sensitive-value' * 6000,
+      ]) {
+        try {
+          OllamaRequestTarget.capture(raw);
+          fail('invalid settings accepted');
+        } on FormatException catch (error) {
+          expect(error.source, isNull);
+          expect(error.toString(), isNot(contains('sensitive-value')));
+        }
+      }
+    });
+
+    test('changed raw settings reject dispatch without claiming residency', () {
+      final gate = AiInferenceCoordinator();
+      final lease = gate.acquire(AiInferenceEngine.ollama);
+      final request = lease.prepareOllamaRequest(model, target: target);
+      expect(
+        () => request.markDispatched(
+          currentEnvironmentRaw: environment('http://127.0.0.1:11434'),
+          requestUri: generateUri,
+        ),
+        throwsStateError,
+      );
+      expect(lease.ollamaMayBeResident, isFalse);
+      request.abandonBeforeDispatch();
+      lease.release();
+      expect(gate.activeEngine, isNull);
+    });
+
+    test(
+      'wrong request route is rejected before dispatch and may be abandoned',
+      () {
+        for (final uri in [
+          'http://localhost:11434/api/generate',
+          'https://127.0.0.1:11434/api/generate',
+          'http://127.0.0.1:11435/api/generate',
+          'http://127.0.0.1:11434/api/chat',
+          'http://127.0.0.1:11434/api/generate?x=1',
+          'http://127.0.0.1:11434/api/generate#fragment',
+          'http://user@127.0.0.1:11434/api/generate',
+          '/api/generate',
+        ]) {
+          final lease = AiInferenceCoordinator().acquire(
+            AiInferenceEngine.ollama,
+          );
+          final request = lease.prepareOllamaRequest(model, target: target);
+          expect(
+            () => request.markDispatched(
+              currentEnvironmentRaw: null,
+              requestUri: Uri.parse(uri),
+            ),
+            throwsStateError,
+          );
+          expect(lease.ollamaMayBeResident, isFalse);
+          request.abandonBeforeDispatch();
+          lease.release();
+        }
+      },
+    );
+
+    test('same raw snapshot may be recaptured for subsequent requests', () {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      complete(lease, target, null);
+      final next = lease.prepareOllamaRequest(
+        model,
+        target: OllamaRequestTarget.capture(null),
+      );
+      expect(identical(next.target, target), isFalse);
+      next.abandonBeforeDispatch();
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    });
+
+    test('abandonment does not repurpose a lease for another endpoint', () {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      lease.prepareOllamaRequest(model, target: target).abandonBeforeDispatch();
+      final other = OllamaRequestTarget.capture(
+        environment('http://localhost:11434'),
+      );
+      expect(
+        () => lease.prepareOllamaRequest(model, target: other),
+        throwsStateError,
+      );
+      expect(lease.hasPendingOllamaRequest, isFalse);
+      lease.release();
+    });
+
+    test('resident generation cannot be unloaded at a different endpoint', () {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      complete(lease, target, null);
+      final other = OllamaRequestTarget.capture(
+        environment('http://127.0.0.1:11435'),
+      );
+      for (final unload in [false, true]) {
+        expect(
+          () =>
+              lease.prepareOllamaRequest(model, target: other, unload: unload),
+          throwsStateError,
+        );
+      }
+      expect(lease.hasPendingOllamaRequest, isFalse);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    });
+
+    test(
+      'same URL with a different environment revision is not interchangeable',
+      () {
+        final raw = environment('http://127.0.0.1:11434');
+        final original = OllamaRequestTarget.capture(raw);
+        final changed = OllamaRequestTarget.capture(
+          environment('http://127.0.0.1:11434', marker: 'two'),
+        );
+        final lease = AiInferenceCoordinator().acquire(
+          AiInferenceEngine.ollama,
+        );
+        complete(lease, original, raw);
+        expect(original.endpoint, changed.endpoint);
+        expect(
+          () =>
+              lease.prepareOllamaRequest(model, target: changed, unload: true),
+          throwsStateError,
+        );
+        expect(lease.release, throwsStateError);
+      },
+    );
+
+    test(
+      'bound snapshot cannot be substituted by another raw value at dispatch',
+      () {
+        final raw = environment('http://127.0.0.1:11434');
+        final captured = OllamaRequestTarget.capture(raw);
+        final lease = AiInferenceCoordinator().acquire(
+          AiInferenceEngine.ollama,
+        );
+        final request = lease.prepareOllamaRequest(model, target: captured);
+        expect(
+          () => request.markDispatched(
+            currentEnvironmentRaw: '$raw ',
+            requestUri: captured.generateUri,
+          ),
+          throwsStateError,
+        );
+        expect(lease.ollamaMayBeResident, isFalse);
+        request.abandonBeforeDispatch();
+        lease.release();
+      },
+    );
+
+    test(
+      'wrong response URI poisons generation and unload without reading bytes',
+      () async {
+        for (final unload in [false, true]) {
+          final lease = AiInferenceCoordinator().acquire(
+            AiInferenceEngine.ollama,
+          );
+          if (unload) complete(lease, target, null);
+          final request =
+              lease.prepareOllamaRequest(model, target: target, unload: unload)
+                ..markDispatched(
+                  currentEnvironmentRaw: null,
+                  requestUri: generateUri,
+                );
+          var listened = false, deltas = 0;
+          final source = StreamController<List<int>>(
+            onListen: () => listened = true,
+          );
+          await expectLater(
+            readOllamaGenerationResponse(
+              source.stream,
+              request: request,
+              control: OllamaResponseControl(),
+              statusCode: 200,
+              responseUri: Uri.parse('http://localhost:11434/api/generate'),
+              contentType: 'application/json',
+              streaming: false,
+              onTextDelta: (_) => deltas++,
+            ),
+            throwsFormatException,
+          );
+          expect(listened, isFalse);
+          expect(deltas, 0);
+          expect(lease.hasPendingOllamaRequest, isTrue);
+          expect(lease.ollamaMayBeResident, isTrue);
+          expect(lease.release, throwsStateError);
+          expect(
+            () => request.observeTerminal(terminal(unload: unload)),
+            throwsFormatException,
+          );
+          unawaited(source.close());
+        }
+      },
+    );
+
+    test(
+      'nondefault bound generation and synthetic unload read to clean EOF',
+      () async {
+        final raw = environment('https://example.invalid:1234');
+        final captured = OllamaRequestTarget.capture(raw);
+        final gate = AiInferenceCoordinator();
+        final lease = gate.acquire(AiInferenceEngine.ollama);
+        for (final unload in [false, true]) {
+          final request =
+              lease.prepareOllamaRequest(
+                model,
+                target: captured,
+                unload: unload,
+              )..markDispatched(
+                currentEnvironmentRaw: raw,
+                requestUri: captured.generateUri,
+              );
+          final result = await readOllamaGenerationResponse(
+            Stream.value(utf8.encode(jsonEncode(terminal(unload: unload)))),
+            request: request,
+            control: OllamaResponseControl(),
+            statusCode: 200,
+            responseUri: captured.generateUri,
+            contentType: 'application/json',
+            streaming: false,
+          );
+          expect(result.doneReason, unload ? 'unload' : 'stop');
+          expect(lease.hasPendingOllamaRequest, isFalse);
+          expect(lease.ollamaMayBeResident, !unload);
+        }
+        lease.release();
+        expect(gate.activeEngine, isNull);
+      },
+    );
+  });
+
   group('bounded Ollama generation response reader', () {
     const model = 'synthetic-reader:tag';
     Map<String, Object?> frame({
