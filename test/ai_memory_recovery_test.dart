@@ -492,6 +492,114 @@ void main() {
     );
 
     test(
+      'unpaired escaped UTF16 in response or thinking is rejected',
+      () async {
+        for (final entry in [
+          {'response': '\uD800'},
+          {'thinking': '\uDC00'},
+          {'response': '\uD800x'},
+          {'thinking': '\uDC00\uD800'},
+        ]) {
+          final f = fresh();
+          await expectLater(
+            read(f.request, body(line({...frame(done: true), ...entry}))),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'external cancellation terminates a stalled subscription promptly',
+      () async {
+        final f = fresh();
+        final control = OllamaResponseControl();
+        var detached = false;
+        final source = StreamController<List<int>>(
+          onCancel: () {
+            detached = true;
+          },
+        );
+        final task = read(f.request, source.stream, control: control);
+        final expectation = expectLater(task, throwsA(isA<AiCancelled>()));
+        control.cancel();
+        await expectation;
+        await Future<void>.delayed(Duration.zero);
+        expect(detached, isTrue);
+        retained(f.lease);
+        await source.close();
+      },
+    );
+
+    test(
+      'a hanging cancel Future does not hold completion or the control owner',
+      () async {
+        final f = fresh();
+        final control = OllamaResponseControl();
+        final cancelDone = Completer<void>();
+        final source = StreamController<List<int>>(
+          onCancel: () => cancelDone.future,
+        );
+        final task = read(f.request, source.stream, control: control);
+        final expectation = expectLater(task, throwsA(isA<AiCancelled>()));
+        control.cancel();
+        await expectation;
+        retained(f.lease);
+        final other = fresh();
+        var listened = false;
+        final never = StreamController<List<int>>(
+          onListen: () {
+            listened = true;
+          },
+        );
+        await expectLater(
+          read(other.request, never.stream, control: control),
+          throwsA(isA<AiCancelled>()),
+        );
+        expect(listened, isFalse);
+        retained(other.lease);
+        cancelDone.complete();
+        await source.close();
+        unawaited(never.close());
+      },
+    );
+
+    test(
+      'async subscription cancellation failure cannot mask cancellation result',
+      () async {
+        final f = fresh();
+        final control = OllamaResponseControl();
+        final source = StreamController<List<int>>(
+          onCancel: () => Future<void>.error(StateError('cancel cleanup')),
+        );
+        final task = read(f.request, source.stream, control: control);
+        final expectation = expectLater(task, throwsA(isA<AiCancelled>()));
+        control.cancel();
+        await expectation;
+        await Future<void>.delayed(Duration.zero);
+        retained(f.lease);
+        await source.close();
+      },
+    );
+
+    test(
+      'reader callback cannot prematurely finish its owned transport',
+      () async {
+        final f = fresh();
+        await expectLater(
+          read(
+            f.request,
+            body(line(frame(done: true, text: 'partial'))),
+            onText: (_) => f.request.finishTransport(),
+          ),
+          throwsStateError,
+        );
+        retained(f.lease);
+      },
+    );
+
+    test(
       'line bound applies before newline and before JSON decoding',
       () async {
         final f = fresh();

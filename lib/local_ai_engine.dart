@@ -243,6 +243,20 @@ class OllamaGenerationResult {
   final Map<String, int> declaredTimings;
 }
 
+bool _wellFormedOllamaText(String value) {
+  for (var i = 0; i < value.length; i++) {
+    final c = value.codeUnitAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (++i == value.length) return false;
+      final low = value.codeUnitAt(i);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const _ollamaTimingKeys = {
   'total_duration',
   'load_duration',
@@ -400,6 +414,9 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
     }
     final chunk = decoded['response'] as String;
     final thought = decoded['thinking'] as String? ?? '';
+    if (!_wellFormedOllamaText(chunk) || !_wellFormedOllamaText(thought)) {
+      throw const FormatException('نص Ollama يحتوي محارف Unicode غير مكتملة');
+    }
     final isDone = decoded['done'] as bool;
     final declared = <String, int>{};
     for (final key in _ollamaTimingKeys) {
