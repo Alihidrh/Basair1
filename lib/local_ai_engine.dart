@@ -133,11 +133,13 @@ class OllamaInferenceRequest {
   bool _transportClosed = false;
   bool _invalidResponse = false;
   bool _settled = false;
+  Object? _responseOwner;
 
-  void _checkActive() {
+  void _checkActive([Object? responseOwner]) {
     if (_settled ||
         !identical(_lease._coordinator._active, _lease) ||
-        !identical(_lease._ollamaRequest, this)) {
+        !identical(_lease._ollamaRequest, this) ||
+        (_responseOwner != null && !identical(_responseOwner, responseOwner))) {
       throw StateError('رمز طلب قديم أو منتهٍ');
     }
   }
@@ -165,8 +167,10 @@ class OllamaInferenceRequest {
   /// call rejectResponse on ANY error, even after a previously valid done frame.
   /// Exact model matching is conservative: aliases are not runtime identity.
   /// No terminal replay is accepted after transport closure/cancellation.
-  void observeTerminal(Object? response) {
-    _checkActive();
+  void observeTerminal(Object? response) => _observeTerminal(response);
+
+  void _observeTerminal(Object? response, [Object? owner]) {
+    _checkActive(owner);
     if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
     if (_invalidResponse ||
         _terminal ||
@@ -186,17 +190,21 @@ class OllamaInferenceRequest {
     _settleIfConfirmed();
   }
 
-  void rejectResponse() {
-    _checkActive();
+  void rejectResponse() => _rejectResponse();
+
+  void _rejectResponse([Object? owner]) {
+    _checkActive(owner);
     if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
     _invalidResponse = true;
   }
 
   /// Call only after all response parsing/callbacks have drained. This does not
   /// assert server cancellation, nor allow release on EOF/disconnect alone.
-  void finishTransport() {
+  void finishTransport() => _finishTransport();
+
+  void _finishTransport([Object? owner]) {
     if (_settled) return;
-    _checkActive();
+    _checkActive(owner);
     if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
     _transportClosed = true;
     _settleIfConfirmed();
@@ -207,6 +215,302 @@ class OllamaInferenceRequest {
     _settled = true;
     _lease._ollamaRequest = null;
     if (unload) _lease._ollamaMayBeResident = false;
+  }
+}
+
+/// Cancellation belongs to one response reader at a time, never to a server.
+class OllamaResponseControl {
+  bool _cancelled = false;
+  void Function()? _abort;
+  bool get cancelled => _cancelled;
+  void cancel() {
+    _cancelled = true;
+    _abort?.call();
+  }
+}
+
+/// Protocol completion only, not citation approval or runtime/weight identity.
+class OllamaGenerationResult {
+  OllamaGenerationResult._(
+    this.text,
+    this.thinking,
+    this.doneReason,
+    Map<String, int> timings,
+  ) : declaredTimings = Map.unmodifiable(timings);
+  final String text;
+  final String thinking;
+  final String doneReason;
+  final Map<String, int> declaredTimings;
+}
+
+const _ollamaTimingKeys = {
+  'total_duration',
+  'load_duration',
+  'prompt_eval_count',
+  'prompt_eval_cached_count',
+  'prompt_eval_duration',
+  'eval_count',
+  'eval_duration',
+};
+
+/// A bounded /api/generate response reader, NOT an HTTP sender or backend.
+/// The future adapter must pass actual HTTP headers/status and the exact token
+/// dispatched for that response. No endpoint/weight binding is inferred here.
+/// Deltas are provisional; no successful result before terminal AND clean EOF.
+Future<OllamaGenerationResult> readOllamaGenerationResponse(
+  Stream<List<int>> bytes, {
+  required OllamaInferenceRequest request,
+  required OllamaResponseControl control,
+  required int statusCode,
+  required String contentType,
+  required bool streaming,
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
+}) async {
+  if (maxBytes <= 0 ||
+      maxBytes > 8 * 1024 * 1024 ||
+      maxLineBytes <= 0 ||
+      maxLineBytes > 1024 * 1024 ||
+      maxOutputChars <= 0 ||
+      maxOutputChars > 2 * 1024 * 1024 ||
+      maxFrames <= 0 ||
+      maxFrames > 65536 ||
+      firstContentTimeout <= Duration.zero ||
+      idleTimeout <= Duration.zero ||
+      totalTimeout <= Duration.zero ||
+      totalTimeout > const Duration(minutes: 30)) {
+    throw ArgumentError('حدود قراءة Ollama غير صالحة');
+  }
+  request._checkActive();
+  if (!request._dispatched ||
+      request._transportClosed ||
+      request._terminal ||
+      request._invalidResponse ||
+      control._abort != null) {
+    throw StateError('يلزم طلب مرسل غير مقروء وتحكم غير مستخدم');
+  }
+  final owner = Object();
+  request._responseOwner = owner;
+  final done = Completer<OllamaGenerationResult>();
+  final text = StringBuffer(), thinking = StringBuffer();
+  final line = <int>[];
+  Map<String, dynamic>? terminal;
+  Map<String, int> timings = {};
+  StreamSubscription<List<int>>? subscription;
+  Timer? idle, wall;
+  var finished = false, received = 0, frames = 0, outputChars = 0;
+
+  void fail(Object error, StackTrace stack) {
+    if (finished) return;
+    finished = true;
+    idle?.cancel();
+    wall?.cancel();
+    request._rejectResponse(owner);
+    request._finishTransport(owner);
+    done.completeError(error, stack);
+  }
+
+  void abort() => fail(AiCancelled(), StackTrace.current);
+  void arm(Duration duration) {
+    idle?.cancel();
+    idle = Timer(
+      duration,
+      () => fail(
+        TimeoutException(
+          'توقفت استجابة Ollama؛ النص الظاهر جزئي والحجز باقٍ',
+          duration,
+        ),
+        StackTrace.current,
+      ),
+    );
+  }
+
+  void parseLine() {
+    if (finished) return;
+    final value = utf8.decode(
+      line,
+    ); // Strict, including partial/malformed UTF-8.
+    line.clear();
+    if (value.trim().isEmpty) return;
+    if (terminal != null || ++frames > maxFrames) {
+      throw const FormatException('بيانات بعد نهاية Ollama أو إطارات زائدة');
+    }
+    // Bound nesting BEFORE jsonDecode, including unknown fields. Brackets in
+    // quoted/escaped strings are not structure; duplicate keys are rejected.
+    final stack = <int>[];
+    final keys = <Set<String>?>[];
+    var quoted = false, escaped = false, stringStart = 0;
+    for (var i = 0; i < value.length; i++) {
+      final c = value.codeUnitAt(i);
+      if (quoted) {
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (c == 92) {
+          escaped = true;
+          continue;
+        }
+        if (c == 34) {
+          quoted = false;
+          var after = i + 1;
+          while (after < value.length && ' \t\r\n'.contains(value[after])) {
+            after++;
+          }
+          if (after < value.length &&
+              value.codeUnitAt(after) == 58 &&
+              keys.isNotEmpty &&
+              keys.last != null) {
+            final key =
+                jsonDecode(value.substring(stringStart, i + 1)) as String;
+            if (!keys.last!.add(key) || keys.last!.length > 128) {
+              throw const FormatException('مفتاح JSON مكرر أو حقول زائدة');
+            }
+          }
+        }
+      } else if (c == 34) {
+        quoted = true;
+        stringStart = i;
+      } else if (c == 123 || c == 91) {
+        stack.add(c);
+        keys.add(c == 123 ? <String>{} : null);
+        if (stack.length > 16) throw const FormatException('تداخل JSON زائد');
+      } else if (c == 125 || c == 93) {
+        if (stack.isEmpty || stack.removeLast() != (c == 125 ? 123 : 91)) {
+          throw const FormatException('بنية JSON غير صالحة');
+        }
+        keys.removeLast();
+      }
+    }
+    final decoded = jsonDecode(value);
+    if (decoded is! Map<String, dynamic> ||
+        decoded.containsKey('error') ||
+        decoded['model'] != request.model ||
+        decoded['done'] is! bool ||
+        decoded['response'] is! String ||
+        (decoded.containsKey('thinking') && decoded['thinking'] is! String)) {
+      throw const FormatException('إطار Ollama غير صالح أو خطأ من الخادم');
+    }
+    final chunk = decoded['response'] as String;
+    final thought = decoded['thinking'] as String? ?? '';
+    final isDone = decoded['done'] as bool;
+    final declared = <String, int>{};
+    for (final key in _ollamaTimingKeys) {
+      if (!decoded.containsKey(key)) continue;
+      final n = decoded[key];
+      if (n is! int || n < 0 || n > 0x7fffffffffffffff) {
+        throw const FormatException('قياسات Ollama المعلنة غير صالحة');
+      }
+      declared[key] = n;
+    }
+    if ((!isDone && decoded.containsKey('done_reason')) ||
+        (request.unload &&
+            (!isDone || chunk.isNotEmpty || thought.isNotEmpty))) {
+      throw const FormatException('نهاية أو محتوى تفريغ Ollama غير صالح');
+    }
+    if (isDone) {
+      request._observeTerminal(decoded, owner);
+      terminal = decoded;
+      timings = declared;
+    }
+    outputChars += chunk.length + thought.length;
+    if (outputChars > maxOutputChars) {
+      throw const FormatException('نص Ollama تجاوز الحد الآمن');
+    }
+    text.write(chunk);
+    thinking.write(thought);
+    if (chunk.isNotEmpty || thought.isNotEmpty || isDone) arm(idleTimeout);
+    if (chunk.isNotEmpty) onTextDelta?.call(chunk);
+    if (!finished && thought.isNotEmpty) onThinkingDelta?.call(thought);
+  }
+
+  control._abort = abort;
+  try {
+    if (control.cancelled) throw AiCancelled();
+    final type = ContentType.parse(contentType);
+    if (statusCode != 200 ||
+        type.mimeType !=
+            (streaming ? 'application/x-ndjson' : 'application/json') ||
+        (type.charset != null && type.charset!.toLowerCase() != 'utf-8')) {
+      throw const FormatException('حالة HTTP أو نوع استجابة Ollama غير مقبول');
+    }
+    arm(firstContentTimeout);
+    wall = Timer(
+      totalTimeout,
+      () => fail(
+        TimeoutException('تجاوزت استجابة Ollama المهلة الكلية', totalTimeout),
+        StackTrace.current,
+      ),
+    );
+    subscription = bytes.listen(
+      (chunk) {
+        if (finished) return;
+        try {
+          request._checkActive(owner);
+          received += chunk.length;
+          if (received > maxBytes)
+            throw const FormatException('استجابة Ollama كبيرة');
+          for (final byte in chunk) {
+            if (finished) break;
+            if (byte < 0 || byte > 255)
+              throw const FormatException('بايت غير صالح');
+            if (streaming && byte == 10) {
+              parseLine();
+              continue;
+            }
+            line.add(byte);
+            if (line.length > maxLineBytes)
+              throw const FormatException('سطر Ollama كبير');
+          }
+        } catch (e, stack) {
+          fail(e, stack);
+        }
+      },
+      onError: (Object e, StackTrace stack) => fail(e, stack),
+      onDone: () {
+        if (finished) return;
+        try {
+          parseLine();
+          if (finished) return;
+          if (terminal == null)
+            throw const FormatException('انتهت الاستجابة دون نهاية معتمدة');
+          request._finishTransport(owner);
+          finished = true;
+          idle?.cancel();
+          wall?.cancel();
+          done.complete(
+            OllamaGenerationResult._(
+              text.toString(),
+              thinking.toString(),
+              terminal!['done_reason'] as String,
+              timings,
+            ),
+          );
+        } catch (e, stack) {
+          fail(e, stack);
+        }
+      },
+    );
+    return await done.future;
+  } catch (e, stack) {
+    if (!finished) fail(e, stack);
+    return await done.future;
+  } finally {
+    idle?.cancel();
+    wall?.cancel();
+    if (identical(control._abort, abort)) control._abort = null;
+    // A hostile/custom stream may never complete its cancel Future. Detach the
+    // listener without letting that future keep this operation or its control.
+    unawaited(
+      subscription?.cancel().catchError((Object _) {}) ?? Future<void>.value(),
+    );
   }
 }
 
