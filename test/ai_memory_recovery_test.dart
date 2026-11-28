@@ -375,6 +375,21 @@ void main() {
     );
 
     test(
+      'UTF8 BOM cannot be stripped from first or post-terminal frame',
+      () async {
+        for (final raw in [
+          '\uFEFF${line(frame(done: true))}',
+          '${line(frame(done: true))}\uFEFF\n',
+          '${line(frame())}\uFEFF${line(frame(done: true))}',
+        ]) {
+          final f = fresh();
+          await expectLater(read(f.request, body(raw)), throwsFormatException);
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
       'duplicate keys including escapes and nested unknown keys fail closed',
       () async {
         for (final raw in [

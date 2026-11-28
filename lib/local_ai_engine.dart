@@ -359,9 +359,15 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
 
   void parseLine() {
     if (finished) return;
-    final value = utf8.decode(
-      line,
-    ); // Strict, including partial/malformed UTF-8.
+    // utf8.decode silently strips a leading BOM on every call. NDJSON frames
+    // must not turn a post-terminal BOM into an apparently empty line.
+    if (line.length >= 3 &&
+        line[0] == 0xef &&
+        line[1] == 0xbb &&
+        line[2] == 0xbf) {
+      throw const FormatException('علامة BOM غير مسموحة في استجابة Ollama');
+    }
+    final value = utf8.decode(line); // Reject partial/malformed UTF-8.
     line.clear();
     if (value.codeUnits.every((c) => c == 32 || c == 9 || c == 13 || c == 10)) {
       return;
