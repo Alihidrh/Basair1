@@ -121,9 +121,9 @@ class AiInferenceLease {
   bool get hasPendingOllamaRequest => _ollamaRequest != null;
   bool get ollamaMayBeResident => _ollamaMayBeResident;
 
-  /// Adapter-side lifecycle contract only; sends no HTTP and proves no endpoint,
-  /// weight identity or server shutdown. The future connector must bind each
-  /// token to its own validated response, before any bytes can leave the client.
+  /// Adapter-side lifecycle contract only; sends no HTTP and attests no server,
+  /// weight identity or shutdown. Pins routing/configuration for this lease;
+  /// the future connector must observe its actual request/response and settings.
   /// Never use this for metadata reads, which do not load models.
   OllamaInferenceRequest prepareOllamaRequest(
     String model, {
@@ -294,11 +294,15 @@ class OllamaGenerationResult {
     this.text,
     this.thinking,
     this.doneReason,
+    this.target,
     Map<String, int> timings,
   ) : declaredTimings = Map.unmodifiable(timings);
   final String text;
   final String thinking;
   final String doneReason;
+
+  /// Routing provenance from the request, not independently attested identity.
+  final OllamaRequestTarget target;
   final Map<String, int> declaredTimings;
 }
 
@@ -328,7 +332,8 @@ const _ollamaTimingKeys = {
 
 /// A bounded /api/generate response reader, NOT an HTTP sender or backend.
 /// The future adapter must pass actual HTTP headers/status and the exact token
-/// dispatched for that response. No endpoint/weight binding is inferred here.
+/// dispatched for that response, including its actual response URI. Routing
+/// equality is checked; server/weight identity is not inferred or attested.
 /// Synchronous delta callbacks are provisional, never a persistence/approval
 /// hook. No successful result before terminal AND clean EOF. Async callback
 /// side effects are outside this reader and must not drive transport ownership.
@@ -593,6 +598,7 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
               text.toString(),
               thinking.toString(),
               terminal!['done_reason'] as String,
+              request.target,
               timings,
             ),
           );

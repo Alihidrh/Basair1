@@ -382,7 +382,7 @@ void main() {
           expect(lease.release, throwsStateError);
           expect(
             () => request.observeTerminal(terminal(unload: unload)),
-            throwsFormatException,
+            throwsStateError,
           );
           unawaited(source.close());
         }
@@ -416,6 +416,7 @@ void main() {
             streaming: false,
           );
           expect(result.doneReason, unload ? 'unload' : 'stop');
+          expect(identical(result.target, captured), isTrue);
           expect(lease.hasPendingOllamaRequest, isFalse);
           expect(lease.ollamaMayBeResident, !unload);
         }
@@ -1327,7 +1328,13 @@ void main() {
         requestUri: generateUri,
       );
       expect(lease.ollamaMayBeResident, isTrue);
-      expect(request.markDispatched, throwsStateError);
+      expect(
+        () => request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        ),
+        throwsStateError,
+      );
       expect(request.abandonBeforeDispatch, throwsStateError);
       expect(lease.release, throwsStateError);
       expect(() => gate.acquire(AiInferenceEngine.llamaCpp), throwsStateError);
