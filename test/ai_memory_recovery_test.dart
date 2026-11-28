@@ -130,6 +130,656 @@ void main() {
     processes.clear();
     await root.delete(recursive: true);
   });
+  group('bounded Ollama generation response reader', () {
+    const model = 'synthetic-reader:tag';
+    Map<String, Object?> frame({
+      bool done = false,
+      String text = '',
+      String? thinking,
+    }) => {
+      'model': model,
+      'response': text,
+      'done': done,
+      if (thinking != null) 'thinking': thinking,
+      if (done) 'done_reason': 'stop',
+    };
+    String line(Map<String, Object?> value) => '${jsonEncode(value)}\n';
+    ({
+      AiInferenceCoordinator gate,
+      AiInferenceLease lease,
+      OllamaInferenceRequest request,
+    })
+    fresh({bool unload = false}) {
+      final gate = AiInferenceCoordinator();
+      final lease = gate.acquire(AiInferenceEngine.ollama);
+      if (unload) {
+        final before = lease.prepareOllamaRequest(model)..markDispatched();
+        before.observeTerminal(frame(done: true));
+        before.finishTransport();
+      }
+      final request = lease.prepareOllamaRequest(model, unload: unload)
+        ..markDispatched();
+      return (gate: gate, lease: lease, request: request);
+    }
+
+    Future<OllamaGenerationResult> read(
+      OllamaInferenceRequest request,
+      Stream<List<int>> source, {
+      OllamaResponseControl? control,
+      bool streaming = true,
+      int status = 200,
+      String? type,
+      int maxBytes = 8 * 1024 * 1024,
+      int maxLineBytes = 1024 * 1024,
+      int maxOutputChars = 2 * 1024 * 1024,
+      int maxFrames = 65536,
+      Duration first = const Duration(seconds: 2),
+      Duration idle = const Duration(seconds: 2),
+      Duration total = const Duration(seconds: 5),
+      void Function(String)? onText,
+      void Function(String)? onThinking,
+    }) => readOllamaGenerationResponse(
+      source,
+      request: request,
+      control: control ?? OllamaResponseControl(),
+      statusCode: status,
+      contentType:
+          type ?? (streaming ? 'application/x-ndjson' : 'application/json'),
+      streaming: streaming,
+      maxBytes: maxBytes,
+      maxLineBytes: maxLineBytes,
+      maxOutputChars: maxOutputChars,
+      maxFrames: maxFrames,
+      firstContentTimeout: first,
+      idleTimeout: idle,
+      totalTimeout: total,
+      onTextDelta: onText,
+      onThinkingDelta: onThinking,
+    );
+    Stream<List<int>> body(String value) => Stream.value(utf8.encode(value));
+    void retained(AiInferenceLease lease) {
+      expect(lease.hasPendingOllamaRequest, isTrue);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    }
+
+    test(
+      'one-byte UTF8 Arabic non-BMP CRLF and native thinking remain separate',
+      () async {
+        final f = fresh();
+        final texts = <String>[], thoughts = <String>[];
+        final raw =
+            '\r\n${line(frame(thinking: 'تفكير 𐐀')).replaceAll('\n', '\r\n')}${line(frame(text: 'نص عربي')).replaceAll('\n', '\r\n')}${jsonEncode({...frame(done: true, text: ' خاتمة'), 'eval_count': 0, 'total_duration': 50})}';
+        final result = await read(
+          f.request,
+          Stream.fromIterable(utf8.encode(raw).map((b) => [b])),
+          onText: texts.add,
+          onThinking: thoughts.add,
+        );
+        expect(result.text, 'نص عربي خاتمة');
+        expect(result.thinking, 'تفكير 𐐀');
+        expect(texts, ['نص عربي', ' خاتمة']);
+        expect(thoughts, ['تفكير 𐐀']);
+        expect(result.declaredTimings, {'eval_count': 0, 'total_duration': 50});
+        expect(
+          () => result.declaredTimings['eval_count'] = 2,
+          throwsUnsupportedError,
+        );
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+        expect(f.lease.ollamaMayBeResident, isTrue);
+        expect(f.lease.release, throwsStateError);
+      },
+    );
+
+    test(
+      'terminal is provisional until clean EOF; unknown fields are not output',
+      () async {
+        final f = fresh();
+        final source = StreamController<List<int>>();
+        var returned = false;
+        final task = read(f.request, source.stream).then((r) {
+          returned = true;
+          return r;
+        });
+        source.add(
+          utf8.encode(
+            line({
+              ...frame(done: true),
+              'future': {'instruction': 'do not execute'},
+            }),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(returned, isFalse);
+        retained(f.lease);
+        await source.close();
+        final result = await task;
+        expect(result.text, isEmpty);
+        expect(result.thinking, isEmpty);
+        expect(result.declaredTimings, isEmpty);
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+      },
+    );
+
+    test(
+      'JSON mode accepts pretty JSON with header charset and literal think tags',
+      () async {
+        final f = fresh();
+        final result = await read(
+          f.request,
+          body(
+            const JsonEncoder.withIndent(' ').convert(
+              frame(done: true, text: '<think>not native thinking</think>'),
+            ),
+          ),
+          streaming: false,
+          type: 'application/json; charset=UTF-8',
+        );
+        expect(result.text, '<think>not native thinking</think>');
+        expect(result.thinking, isEmpty);
+      },
+    );
+
+    test(
+      'wrong HTTP status MIME charset and mode reject without listening',
+      () async {
+        for (final headers in [
+          (302, 'application/x-ndjson'),
+          (500, 'application/x-ndjson'),
+          (204, 'application/x-ndjson'),
+          (200, 'text/html'),
+          (200, 'application/json'),
+          (200, 'application/x-ndjson; charset=latin1'),
+          (200, ''),
+        ]) {
+          final f = fresh();
+          var listened = false;
+          final source = StreamController<List<int>>(
+            onListen: () {
+              listened = true;
+            },
+          );
+          await expectLater(
+            read(
+              f.request,
+              source.stream,
+              status: headers.$1,
+              type: headers.$2,
+            ),
+            throwsFormatException,
+          );
+          expect(listened, isFalse);
+          retained(f.lease);
+          unawaited(source.close());
+        }
+      },
+    );
+
+    test(
+      'malformed JSON roots event fields and server error are rejected atomically',
+      () async {
+        for (final value in <Object?>[
+          null,
+          [],
+          {},
+          {...frame(), 'model': 'other'},
+          {...frame(), 'done': 'true'},
+          {...frame(), 'response': null},
+          {...frame(), 'thinking': false},
+          {...frame(), 'error': 'PRIVATE SERVER DETAIL'},
+          {...frame(), 'error': null},
+          {...frame(), 'done_reason': 'stop'},
+        ]) {
+          final f = fresh();
+          final chunks = <String>[];
+          await expectLater(
+            read(f.request, body('${jsonEncode(value)}\n'), onText: chunks.add),
+            throwsFormatException,
+          );
+          expect(chunks, isEmpty);
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'duplicate keys including escapes and nested unknown keys fail closed',
+      () async {
+        for (final raw in [
+          '{"model":"$model","response":"","done":false,"done":true,"done_reason":"stop"}\n',
+          '{"model":"$model","response":"","done":true,"done_reason":"stop","do\\u006ee":true}\n',
+          '{"model":"$model","response":"","done":true,"done_reason":"stop","future":{"x":1,"x":2}}\n',
+        ]) {
+          final f = fresh();
+          await expectLater(read(f.request, body(raw)), throwsFormatException);
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'brackets escapes and colons inside text are not JSON structure',
+      () async {
+        final f = fresh();
+        const text = '"brackets[]{}\\ and colon: \\"done"';
+        final result = await read(
+          f.request,
+          body(line(frame(done: true, text: text))),
+        );
+        expect(result.text, text);
+      },
+    );
+
+    test(
+      'oversized nesting or maps are rejected even in unknown fields',
+      () async {
+        for (final extra in <Object>[
+          List.generate(17, (_) => 0).fold<Object>(0, (v, _) => [v]),
+          {for (var i = 0; i < 129; i++) 'k$i': i},
+        ]) {
+          final f = fresh();
+          await expectLater(
+            read(
+              f.request,
+              body(line({...frame(done: true), 'future': extra})),
+            ),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'malformed and truncated UTF8 never become replacement characters',
+      () async {
+        for (final bytes in [
+          [0xff],
+          [0xe2, 0x82],
+          [0xc0, 0xaf],
+          [0xf0, 0x9f, 0x98],
+        ]) {
+          final f = fresh();
+          await expectLater(
+            read(f.request, Stream.value(bytes)),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'no final marker empty response whitespace or truncated JSON cannot complete',
+      () async {
+        for (final raw in [
+          '',
+          ' \r\n\t',
+          line(frame(text: 'partial')),
+          '{"done":tr',
+          'data: [DONE]\n',
+        ]) {
+          final f = fresh();
+          await expectLater(read(f.request, body(raw)), throwsFormatException);
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'trailing frame garbage or UTF8 error after done poisons unload too',
+      () async {
+        for (final tail in <List<int>>[
+          utf8.encode(line(frame(done: true))),
+          utf8.encode('garbage\n'),
+          [0xff],
+        ]) {
+          final f = fresh(unload: true);
+          final finalLine = line({
+            ...frame(done: true),
+            'done_reason': 'unload',
+          });
+          await expectLater(
+            read(
+              f.request,
+              Stream.fromIterable([utf8.encode(finalLine), tail]),
+            ),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'JSON mode rejects concatenated objects and streaming intermediate result',
+      () async {
+        for (final raw in [
+          '${jsonEncode(frame(done: true))}${jsonEncode(frame(done: true))}',
+          jsonEncode(frame()),
+        ]) {
+          final f = fresh();
+          await expectLater(
+            read(f.request, body(raw), streaming: false),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'byte line frame and combined text limits are enforced without truncation',
+      () async {
+        for (var variant = 0; variant < 4; variant++) {
+          final f = fresh();
+          final raw =
+              '${line(frame(text: 'abc', thinking: 'def'))}${line(frame(done: true))}';
+          await expectLater(
+            read(
+              f.request,
+              body(raw),
+              maxBytes: variant == 0 ? 5 : 8192,
+              maxLineBytes: variant == 1 ? 10 : 1024,
+              maxFrames: variant == 2 ? 1 : 100,
+              maxOutputChars: variant == 3 ? 5 : 100,
+            ),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'line bound applies before newline and before JSON decoding',
+      () async {
+        final f = fresh();
+        await expectLater(
+          read(f.request, body(' ' * 100), maxLineBytes: 16),
+          throwsFormatException,
+        );
+        retained(f.lease);
+      },
+    );
+
+    test(
+      'bad declared metrics reject while absent and zero are distinct',
+      () async {
+        for (final metric in <Object?>[
+          null,
+          -1,
+          1.2,
+          '0',
+          false,
+          9223372036854775808.0,
+        ]) {
+          final f = fresh();
+          await expectLater(
+            read(
+              f.request,
+              body(line({...frame(done: true), 'eval_count': metric})),
+            ),
+            throwsFormatException,
+          );
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'unload is one empty terminal frame and cannot carry thinking or deltas',
+      () async {
+        for (final raw in [
+          line(frame(text: 'x')),
+          line({...frame(done: true, text: 'x'), 'done_reason': 'unload'}),
+          line({...frame(done: true, thinking: 'x'), 'done_reason': 'unload'}),
+          line(frame(done: true)),
+        ]) {
+          final f = fresh(unload: true);
+          await expectLater(read(f.request, body(raw)), throwsFormatException);
+          retained(f.lease);
+        }
+        final f = fresh(unload: true);
+        final result = await read(
+          f.request,
+          body(line({...frame(done: true), 'done_reason': 'unload'})),
+        );
+        expect(result.doneReason, 'unload');
+        expect(f.lease.ollamaMayBeResident, isFalse);
+        f.lease.release();
+        expect(f.gate.activeEngine, isNull);
+      },
+    );
+
+    test(
+      'cancel before reading does not listen or pretend the dispatched request was unsent',
+      () async {
+        final f = fresh();
+        final control = OllamaResponseControl()..cancel();
+        var listened = false;
+        final source = StreamController<List<int>>(
+          onListen: () {
+            listened = true;
+          },
+        );
+        await expectLater(
+          read(f.request, source.stream, control: control),
+          throwsA(isA<AiCancelled>()),
+        );
+        expect(listened, isFalse);
+        retained(f.lease);
+        unawaited(source.close());
+      },
+    );
+
+    test(
+      'cancellation from a delta prevents thinking callbacks and later completion',
+      () async {
+        final f = fresh();
+        final control = OllamaResponseControl();
+        final thoughts = <String>[];
+        await expectLater(
+          read(
+            f.request,
+            body(
+              '${line(frame(text: 'partial', thinking: 'private'))}${line(frame(done: true))}',
+            ),
+            control: control,
+            onText: (_) => control.cancel(),
+            onThinking: thoughts.add,
+          ),
+          throwsA(isA<AiCancelled>()),
+        );
+        expect(thoughts, isEmpty);
+        retained(f.lease);
+      },
+    );
+
+    test(
+      'throwing consumer callback poisons request rather than accepting done',
+      () async {
+        final f = fresh();
+        await expectLater(
+          read(
+            f.request,
+            body(line(frame(done: true, text: 'partial'))),
+            onText: (_) => throw StateError('consumer'),
+          ),
+          throwsStateError,
+        );
+        retained(f.lease);
+      },
+    );
+
+    test(
+      'stream errors after done and callback cancellation keep unload admission',
+      () async {
+        final f = fresh(unload: true);
+        final source = StreamController<List<int>>();
+        final task = read(f.request, source.stream);
+        final expectation = expectLater(task, throwsStateError);
+        source.add(
+          utf8.encode(line({...frame(done: true), 'done_reason': 'unload'})),
+        );
+        source.addError(StateError('stream failure'));
+        await expectation;
+        retained(f.lease);
+        await source.close();
+      },
+    );
+
+    test(
+      'a request and cancellation control have one reader owner each',
+      () async {
+        final f = fresh(), other = fresh();
+        final control = OllamaResponseControl();
+        final source = StreamController<List<int>>();
+        final task = read(f.request, source.stream, control: control);
+        expect(f.request.finishTransport, throwsStateError);
+        expect(
+          () => f.request.observeTerminal(frame(done: true)),
+          throwsStateError,
+        );
+        await expectLater(
+          read(f.request, body(line(frame(done: true)))),
+          throwsStateError,
+        );
+        await expectLater(
+          read(other.request, body(line(frame(done: true))), control: control),
+          throwsStateError,
+        );
+        expect(other.request.finishTransport, returnsNormally);
+        source.add(utf8.encode(line(frame(done: true))));
+        await source.close();
+        await task;
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+        final next = f.lease.prepareOllamaRequest(model)..markDispatched();
+        await read(next, body(line(frame(done: true))), control: control);
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+      },
+    );
+
+    test(
+      'invalid limits and un-dispatched tokens reject without claiming ownership',
+      () async {
+        final f = fresh();
+        await expectLater(
+          read(f.request, body(''), maxBytes: 0),
+          throwsArgumentError,
+        );
+        expect(f.request.finishTransport, returnsNormally);
+        final gate = AiInferenceCoordinator();
+        final lease = gate.acquire(AiInferenceEngine.ollama);
+        final unsent = lease.prepareOllamaRequest(model);
+        await expectLater(read(unsent, body('')), throwsStateError);
+        unsent.abandonBeforeDispatch();
+        lease.release();
+        expect(gate.activeEngine, isNull);
+      },
+    );
+
+    test(
+      'blank heartbeats and empty frames cannot hide first-content timeout',
+      () async {
+        final f = fresh();
+        final source = StreamController<List<int>>();
+        final task = read(
+          f.request,
+          source.stream,
+          first: const Duration(milliseconds: 30),
+        );
+        final expectation = expectLater(
+          task,
+          throwsA(
+            isA<TimeoutException>().having(
+              (e) => e.duration,
+              'first duration',
+              const Duration(milliseconds: 30),
+            ),
+          ),
+        );
+        final timer = Timer.periodic(const Duration(milliseconds: 2), (_) {
+          source.add(utf8.encode('\n${line(frame())}'));
+        });
+        try {
+          await expectation;
+          retained(f.lease);
+        } finally {
+          timer.cancel();
+          await source.close();
+        }
+      },
+    );
+
+    test(
+      'native thinking is real progress but total deadline is not reset',
+      () async {
+        final f = fresh();
+        final source = StreamController<List<int>>();
+        var deltas = 0;
+        final task = read(
+          f.request,
+          source.stream,
+          total: const Duration(milliseconds: 40),
+          onThinking: (_) => deltas++,
+        );
+        final expectation = expectLater(
+          task,
+          throwsA(
+            isA<TimeoutException>().having(
+              (e) => e.duration,
+              'total duration',
+              const Duration(milliseconds: 40),
+            ),
+          ),
+        );
+        final timer = Timer.periodic(const Duration(milliseconds: 2), (_) {
+          source.add(utf8.encode(line(frame(thinking: 't'))));
+        });
+        try {
+          await expectation;
+          expect(deltas, greaterThan(0));
+          retained(f.lease);
+        } finally {
+          timer.cancel();
+          await source.close();
+        }
+      },
+    );
+
+    test(
+      'idle deadline applies after actual text and while done waits for EOF',
+      () async {
+        for (final done in [false, true]) {
+          final f = fresh();
+          final source = StreamController<List<int>>();
+          final task = read(
+            f.request,
+            source.stream,
+            idle: const Duration(milliseconds: 20),
+          );
+          final expectation = expectLater(
+            task,
+            throwsA(
+              isA<TimeoutException>().having(
+                (e) => e.duration,
+                'idle duration',
+                const Duration(milliseconds: 20),
+              ),
+            ),
+          );
+          source.add(
+            utf8.encode(line(frame(done: done, text: done ? '' : 'x'))),
+          );
+          await expectation;
+          retained(f.lease);
+          await source.close();
+        }
+      },
+    );
+  });
+
   group('Ollama request lifecycle admission', () {
     const model = 'synthetic-model:tag';
     Map<String, Object?> terminal({bool unload = false}) => {
