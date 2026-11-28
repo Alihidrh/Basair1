@@ -343,6 +343,38 @@ void main() {
     );
 
     test(
+      'parser format errors never expose raw response or unknown values',
+      () async {
+        const secret = 'PRIVATE_MODEL_RESPONSE_VALUE';
+        for (final raw in ['{"future":"$secret",', '{"error":"$secret"}\n']) {
+          final f = fresh();
+          Object? caught;
+          try {
+            await read(f.request, body(raw));
+          } catch (e) {
+            caught = e;
+          }
+          expect(caught, isA<FormatException>());
+          expect((caught as FormatException).source, isNull);
+          expect(caught.toString(), isNot(contains(secret)));
+          retained(f.lease);
+        }
+      },
+    );
+
+    test(
+      'non-JSON Unicode whitespace after terminal is not silently ignored',
+      () async {
+        final f = fresh();
+        await expectLater(
+          read(f.request, body('${line(frame(done: true))}\u00a0')),
+          throwsFormatException,
+        );
+        retained(f.lease);
+      },
+    );
+
+    test(
       'duplicate keys including escapes and nested unknown keys fail closed',
       () async {
         for (final raw in [

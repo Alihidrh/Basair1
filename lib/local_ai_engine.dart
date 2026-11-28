@@ -270,7 +270,9 @@ const _ollamaTimingKeys = {
 /// A bounded /api/generate response reader, NOT an HTTP sender or backend.
 /// The future adapter must pass actual HTTP headers/status and the exact token
 /// dispatched for that response. No endpoint/weight binding is inferred here.
-/// Deltas are provisional; no successful result before terminal AND clean EOF.
+/// Synchronous delta callbacks are provisional, never a persistence/approval
+/// hook. No successful result before terminal AND clean EOF. Async callback
+/// side effects are outside this reader and must not drive transport ownership.
 Future<OllamaGenerationResult> readOllamaGenerationResponse(
   Stream<List<int>> bytes, {
   required OllamaInferenceRequest request,
@@ -328,7 +330,16 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
     wall?.cancel();
     request._rejectResponse(owner);
     request._finishTransport(owner);
-    done.completeError(error, stack);
+    // jsonDecode/UTF-8 errors may carry the raw response as FormatException
+    // source. Do not leak model text, native thinking or unknown field values.
+    done.completeError(
+      error is FormatException
+          ? const FormatException(
+              'استجابة Ollama غير معتمدة؛ يبقى النص جزئيًا والحجز محفوظًا',
+            )
+          : error,
+      stack,
+    );
   }
 
   void abort() => fail(AiCancelled(), StackTrace.current);
@@ -352,7 +363,9 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
       line,
     ); // Strict, including partial/malformed UTF-8.
     line.clear();
-    if (value.trim().isEmpty) return;
+    if (value.codeUnits.every((c) => c == 32 || c == 9 || c == 13 || c == 10)) {
+      return;
+    }
     if (terminal != null || ++frames > maxFrames) {
       throw const FormatException('بيانات بعد نهاية Ollama أو إطارات زائدة');
     }
@@ -472,19 +485,22 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
         try {
           request._checkActive(owner);
           received += chunk.length;
-          if (received > maxBytes)
+          if (received > maxBytes) {
             throw const FormatException('استجابة Ollama كبيرة');
+          }
           for (final byte in chunk) {
             if (finished) break;
-            if (byte < 0 || byte > 255)
+            if (byte < 0 || byte > 255) {
               throw const FormatException('بايت غير صالح');
+            }
             if (streaming && byte == 10) {
               parseLine();
               continue;
             }
             line.add(byte);
-            if (line.length > maxLineBytes)
+            if (line.length > maxLineBytes) {
               throw const FormatException('سطر Ollama كبير');
+            }
           }
         } catch (e, stack) {
           fail(e, stack);
@@ -496,8 +512,9 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
         try {
           parseLine();
           if (finished) return;
-          if (terminal == null)
+          if (terminal == null) {
             throw const FormatException('انتهت الاستجابة دون نهاية معتمدة');
+          }
           request._finishTransport(owner);
           finished = true;
           idle?.cancel();
