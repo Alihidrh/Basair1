@@ -686,11 +686,12 @@ void main() {
           );
           final mode = request.headers.value('x-fixture-mode')!;
           final data = mode.startsWith('gzip') ? gzip.encode(frame()) : frame();
-          if (mode.startsWith('gzip'))
+          if (mode.startsWith('gzip')) {
             request.response.headers.set(
               HttpHeaders.contentEncodingHeader,
               'gzip',
             );
+          }
           if (mode != 'chunked') request.response.contentLength = data.length;
           request.response.add(data);
           await request.response.close();
