@@ -376,6 +376,9 @@ void main() {
         expect(error.runtimeType, type);
         expect(error.toString(), isNot(contains('PRIVATE')));
         if (error is FormatException) expect(error.source, isNull);
+        if (error is OllamaResponseFailure) {
+          expect(error.kind, OllamaResponseFailureKind.processing);
+        }
         expect(stack.toString(), isEmpty);
         return;
       }
@@ -535,6 +538,19 @@ void main() {
       );
     }
     test(
+      'native length observations still reject shorter or longer bodies',
+      () async {
+        for (final data in [
+          frame().sublist(0, frame().length - 1),
+          [...frame(), 32],
+        ]) {
+          final f = fresh();
+          await rejected(read(f.request, fixture(source: Stream.value(data))));
+          retained(f.lease);
+        }
+      },
+    );
+    test(
       'unknown close-delimited and chunked envelopes use actual -1 length',
       () async {
         for (final transfer in [null, ' \tChUnKeD\t ']) {
@@ -669,7 +685,9 @@ void main() {
             'application/x-ndjson',
           );
           final mode = request.headers.value('x-fixture-mode');
-          final data = mode == 'gzip' ? gzip.encode(frame()) : frame();
+          final data = mode!.startsWith('gzip')
+              ? gzip.encode(frame())
+              : frame();
           if (mode == 'gzip')
             request.response.headers.set(
               HttpHeaders.contentEncodingHeader,
@@ -681,7 +699,7 @@ void main() {
         });
         final client = HttpClient()..findProxy = ((_) => 'DIRECT');
         try {
-          for (final mode in ['fixed', 'chunked', 'gzip']) {
+          for (final mode in ['fixed', 'chunked', 'gzip', 'gzip-raw']) {
             final raw = AiEnvironment(
               endpoint: 'http://127.0.0.1:${server.port}',
             ).encode();
@@ -701,6 +719,7 @@ void main() {
               textPermit: body.confirmForDispatch(),
               bodyJson: body.wireJson,
             );
+            client.autoUncompress = mode != 'gzip-raw';
             final httpRequest = await client.getUrl(localTarget.generateUri);
             httpRequest.followRedirects = false;
             httpRequest.headers.set('x-fixture-mode', mode);
@@ -715,7 +734,9 @@ void main() {
             if (mode == 'gzip') {
               expect(
                 response.compressionState,
-                HttpClientResponseCompressionState.decompressed,
+                mode == 'gzip-raw'
+                    ? HttpClientResponseCompressionState.compressed
+                    : HttpClientResponseCompressionState.decompressed,
               );
               await rejected(result);
               retained(lease);
@@ -724,7 +745,7 @@ void main() {
               expect(lease.hasPendingOllamaRequest, isFalse);
             }
           }
-          expect(seen, ['GET', 'GET', 'GET']);
+          expect(seen, ['GET', 'GET', 'GET', 'GET']);
         } finally {
           client.close(force: true);
           await serving.cancel();
