@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,17 +166,35 @@ class DevelopmentPackageTests(unittest.TestCase):
         with self.assertRaises(pkg.PackageError):
             pkg.verify_package(self.archive)
 
-    def test_zip_symlink_metadata_is_rejected(self):
+    def test_zip_non_regular_metadata_is_rejected(self):
         self.make()
         with zipfile.ZipFile(self.archive) as z:
             files = {name: z.read(name) for name in z.namelist()}
-        with zipfile.ZipFile(self.archive, 'w') as z:
-            for name, data in files.items():
-                info = zipfile.ZipInfo(name)
-                if name == 'lib/main.dart':
-                    info.create_system = 3
-                    info.external_attr = 0o120777 << 16
-                z.writestr(info, data)
+        for mode in [0o120777, 0o010644, 0o060644]:
+            with self.subTest(mode=mode):
+                with zipfile.ZipFile(self.archive, 'w') as z:
+                    for name, data in files.items():
+                        info = zipfile.ZipInfo(name)
+                        if name == 'lib/main.dart':
+                            info.create_system = 3
+                            info.external_attr = mode << 16
+                        z.writestr(info, data)
+                with self.assertRaises(pkg.PackageError):
+                    pkg.verify_package(self.archive)
+
+    def test_size_limits_are_checked_before_reading_payloads(self):
+        self.make()
+        with mock.patch.object(pkg, 'MAX_FILE', 1), self.assertRaises(pkg.PackageError):
+            pkg.verify_package(self.archive)
+        with mock.patch.object(pkg, 'MAX_TOTAL', 1), self.assertRaises(pkg.PackageError):
+            pkg.verify_package(self.archive)
+
+    def test_manifest_cannot_claim_a_release_or_boolean_version(self):
+        self.make()
+        self.rewrite(lambda _files, manifest: manifest.update(release_ready=True))
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(self.archive)
+        self.rewrite(lambda _files, manifest: manifest.update(release_ready=False, version=True))
         with self.assertRaises(pkg.PackageError):
             pkg.verify_package(self.archive)
 

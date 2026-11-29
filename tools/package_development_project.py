@@ -22,7 +22,7 @@ BUNDLE = 'handoff/project_history.bundle'
 MANIFEST = 'handoff/manifest.json'
 GUIDE = 'handoff/HANDOFF_AR.txt'
 MAX_FILE = 64 * 1024 * 1024
-MAX_TOTAL = 1024 * 1024 * 1024
+MAX_TOTAL = 256 * 1024 * 1024
 DIRECTORIES = {'lib', 'test', 'tests', 'assets', 'docs', 'tools', 'windows', 'Original_Update_Files'}
 TOP = {'.gitignore', '.metadata', 'BUILD_WINDOWS.bat', 'SETUP_WINDOWS.bat',
        'analysis_options.yaml', 'pubspec.yaml', 'pubspec.lock', 'README_ابدأ_هنا.md'}
@@ -148,13 +148,15 @@ def verify_package(archive):
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
         safe_names([i.filename for i in entries])
-        require(all(not i.is_dir() and not stat.S_ISLNK(i.external_attr >> 16)
+        require(all(not i.is_dir()
+                    and stat.S_IFMT(i.external_attr >> 16) in {0, stat.S_IFREG}
                     and not (i.flag_bits & 1) and i.file_size <= MAX_FILE for i in entries),
                 'Unsafe/oversized/encrypted ZIP entry')
         require(sum(i.file_size for i in entries) <= MAX_TOTAL, 'Archive too large')
         require(z.getinfo(MANIFEST).file_size <= 2 * 1024 * 1024, 'Manifest too large')
         manifest = json.loads(z.read(MANIFEST))
-        require(manifest['version'] == 1 and manifest['release_ready'] is False, 'Invalid development manifest')
+        require(type(manifest['version']) is int and manifest['version'] == 1
+                and manifest['release_ready'] is False, 'Invalid development manifest')
         sources, extra = manifest['source_files'], manifest['handoff_files']
         require(not (sources.keys() & extra.keys()), 'Overlapping file roles')
         require(set(z.namelist()) == set(sources) | set(extra) | {MANIFEST}, 'ZIP file-set mismatch')
@@ -171,7 +173,9 @@ def verify_package(archive):
         require(digest(z.read(SPEC)) == SPEC_SHA, 'Original specification changed')
         head, branch = manifest['source_head'], manifest['branch']
         require(re.fullmatch(r'[0-9a-f]{40}', head) is not None, 'Invalid commit')
-        require(isinstance(branch, str) and branch and not branch.startswith('-'), 'Invalid branch')
+        require(isinstance(branch, str) and
+                re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./-]*', branch) is not None,
+                'Unsupported branch name for handoff instructions')
         with tempfile.TemporaryDirectory(prefix='.basair-verify-', dir=archive.parent) as tmp:
             temp = Path(tmp)
             bundle = temp / 'history.bundle'
