@@ -114,7 +114,7 @@ void main() {
     testWidgets(
       'shows exact destination and disabled approval; declining never dispatches or writes settings',
       (tester) async {
-        final before = await db.query('local_meta');
+        final before = await tester.runAsync(() => db.query('local_meta'));
         final f = fresh();
         Future<OllamaTextPermit?>? task;
         await open(tester, f.body, (value) => task = value);
@@ -136,7 +136,7 @@ void main() {
         expect(await task, isNull);
         expect(f.lease.ollamaMayBeResident, isFalse);
         expect(() => f.body.confirmForDispatch(), throwsStateError);
-        expect(await db.query('local_meta'), before);
+        expect(await tester.runAsync(() => db.query('local_meta')), before);
         expect(tester.takeException(), isNull);
       },
     );
