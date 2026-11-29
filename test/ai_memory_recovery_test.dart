@@ -199,6 +199,362 @@ class ThrowingByteList extends ListBase<int> {
 }
 
 void main() {
+  group('Ollama response envelope', () {
+    const model = 'envelope-fixture';
+    final target = OllamaRequestTarget.capture(null);
+    final uri = target.generateUri;
+    ({AiInferenceLease lease, OllamaInferenceRequest request}) fresh({
+      bool streaming = true,
+      bool unload = false,
+    }) {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      if (unload) {
+        final seed = lease.prepareOllamaRequest(model, target: target)
+          ..markDispatched(currentEnvironmentRaw: null, requestUri: uri);
+        seed.observeTerminal({
+          'model': model,
+          'done': true,
+          'done_reason': 'stop',
+        });
+        seed.finishTransport();
+      }
+      final request = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: unload,
+      );
+      if (unload) {
+        request.markDispatched(currentEnvironmentRaw: null, requestUri: uri);
+      } else {
+        final body = request.prepareTextSubmission(
+          prompt: 'synthetic',
+          streaming: streaming,
+        );
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: uri,
+          textPermit: body.confirmForDispatch(),
+          bodyJson: body.wireJson,
+        );
+      }
+      return (lease: lease, request: request);
+    }
+
+    List<int> frame({bool unload = false}) => utf8.encode(
+      '${jsonEncode({'model': model, 'response': unload ? '' : 'جواب 𐐀', 'thinking': '', 'done': true, 'done_reason': unload ? 'unload' : 'stop'})}\n',
+    );
+    Future<OllamaGenerationResult> read(
+      OllamaInferenceRequest request,
+      Stream<List<int>> source, {
+      List<String> encodings = const [],
+      HttpClientResponseCompressionState compression =
+          HttpClientResponseCompressionState.notCompressed,
+      int? length,
+      int maxBytes = 8 * 1024 * 1024,
+      bool streaming = true,
+      OllamaResponseControl? control,
+      void Function(String)? onText,
+    }) => readOllamaGenerationResponse(
+      source,
+      request: request,
+      control: control ?? OllamaResponseControl(),
+      statusCode: 200,
+      responseUri: uri,
+      contentType: streaming ? 'application/x-ndjson' : 'application/json',
+      contentEncodings: encodings,
+      compressionState: compression,
+      contentLength: length,
+      streaming: streaming,
+      maxBytes: maxBytes,
+      onTextDelta: onText,
+    );
+    void retained(AiInferenceLease lease) {
+      expect(lease.hasPendingOllamaRequest, isTrue);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    }
+
+    Future<void> rejected(Future<Object?> result) async {
+      try {
+        await result;
+      } catch (error, stack) {
+        expect(error, isA<FormatException>());
+        expect((error as FormatException).source, isNull);
+        expect(error.toString(), isNot(contains('PRIVATE')));
+        expect(stack.toString(), isEmpty);
+        return;
+      }
+      fail('Expected response envelope rejection');
+    }
+
+    for (final entry in <String, List<String>>{
+      'gzip': ['gzip'],
+      'deflate': ['deflate'],
+      'br': ['br'],
+      'zstd': ['zstd'],
+      'joined codings': ['identity, gzip'],
+      'duplicate headers': ['identity', 'identity'],
+      'empty header': [''],
+      'private value': ['PRIVATE_ENCODING'],
+      'CRLF': ['identity\r\n'],
+      'unicode whitespace': ['\u00a0identity'],
+    }.entries) {
+      test('rejects ${entry.key} before listen or deltas', () async {
+        final f = fresh();
+        var listened = false, deltas = 0;
+        final source = Stream<List<int>>.multi((sink) {
+          listened = true;
+          sink.add(frame());
+          sink.close();
+        });
+        await rejected(
+          read(
+            f.request,
+            source,
+            encodings: entry.value,
+            onText: (_) => deltas++,
+          ),
+        );
+        expect(listened, isFalse);
+        expect(deltas, 0);
+        retained(f.lease);
+        await expectLater(
+          read(f.request, Stream.value(frame())),
+          throwsStateError,
+        );
+      });
+    }
+    for (final state in [
+      HttpClientResponseCompressionState.compressed,
+      HttpClientResponseCompressionState.decompressed,
+    ]) {
+      test(
+        'rejects transport compression state $state even without header',
+        () async {
+          final f = fresh();
+          var listens = 0;
+          final source = Stream<List<int>>.multi((sink) {
+            listens++;
+            sink.add(frame());
+            sink.close();
+          });
+          await rejected(read(f.request, source, compression: state));
+          expect(listens, 0);
+          retained(f.lease);
+        },
+      );
+    }
+    for (final mode in [true, false]) {
+      for (final entry in <String, List<String>>{
+        'absent': [],
+        'identity': ['identity'],
+        'ASCII OWS and case': [' \tIdEnTiTy\t '],
+      }.entries) {
+        test(
+          'accepts ${entry.key} with exact UTF8 length stream=$mode only after EOF',
+          () async {
+            final f = fresh(streaming: mode);
+            final data = frame();
+            final source = StreamController<List<int>>();
+            var settled = false;
+            final result = read(
+              f.request,
+              source.stream,
+              encodings: entry.value,
+              length: data.length,
+              maxBytes: data.length,
+              streaming: mode,
+            )..then((_) => settled = true, onError: (Object _) => false);
+            for (final byte in data) {
+              source.add([byte]);
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            expect(settled, isFalse);
+            expect(f.lease.hasPendingOllamaRequest, isTrue);
+            await source.close();
+            expect((await result).text, 'جواب 𐐀');
+            expect(f.lease.hasPendingOllamaRequest, isFalse);
+            expect(f.lease.ollamaMayBeResident, isTrue);
+            expect(f.lease.release, throwsStateError);
+          },
+        );
+      }
+      for (final offset in [-1, 1]) {
+        test('rejects declared length mismatch $offset stream=$mode', () async {
+          final f = fresh(streaming: mode);
+          final data = frame();
+          await rejected(
+            read(
+              f.request,
+              Stream.value(data),
+              length: data.length + offset,
+              streaming: mode,
+            ),
+          );
+          retained(f.lease);
+        });
+      }
+    }
+    for (final length in [-1, 8 * 1024 * 1024 + 1]) {
+      test(
+        'rejects invalid or oversized declared length $length before listen',
+        () async {
+          final f = fresh();
+          var listens = 0;
+          final source = Stream<List<int>>.multi((sink) {
+            listens++;
+            sink.add(frame());
+            sink.close();
+          });
+          await rejected(read(f.request, source, length: length));
+          expect(listens, 0);
+          retained(f.lease);
+        },
+      );
+    }
+    test(
+      'declared length obeys the caller reduced maxBytes before listen',
+      () async {
+        final f = fresh();
+        var listens = 0;
+        final source = Stream<List<int>>.multi((sink) {
+          listens++;
+          sink.add(frame());
+          sink.close();
+        });
+        await rejected(read(f.request, source, length: 101, maxBytes: 100));
+        expect(listens, 0);
+        retained(f.lease);
+      },
+    );
+    test(
+      'chunk exceeding declared length publishes no part of that chunk',
+      () async {
+        final f = fresh();
+        final data = frame();
+        var deltas = 0;
+        await rejected(
+          read(
+            f.request,
+            Stream.value(data),
+            length: data.length - 1,
+            onText: (_) => deltas++,
+          ),
+        );
+        expect(deltas, 0);
+        retained(f.lease);
+      },
+    );
+    test(
+      'matching length and done do not replace EOF or hide extra whitespace bytes',
+      () async {
+        final f = fresh();
+        final data = frame();
+        final source = StreamController<List<int>>();
+        var settled = false;
+        final result = read(f.request, source.stream, length: data.length)
+          ..then((_) => settled = true, onError: (Object _) => false);
+        final check = rejected(result);
+        source.add(data);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(settled, isFalse);
+        source.add([32]);
+        await source.close();
+        await check;
+        retained(f.lease);
+      },
+    );
+    test(
+      'unknown length still accepts clean EOF but not missing terminal',
+      () async {
+        final f = fresh();
+        expect((await read(f.request, Stream.value(frame()))).text, 'جواب 𐐀');
+        expect(f.lease.ollamaMayBeResident, isTrue);
+        final missing = fresh();
+        await rejected(read(missing.request, const Stream.empty()));
+        retained(missing.lease);
+      },
+    );
+    test(
+      'zero declared length plus empty body cannot complete a generation',
+      () async {
+        final f = fresh();
+        await rejected(read(f.request, const Stream.empty(), length: 0));
+        retained(f.lease);
+      },
+    );
+    test('truncated unload after terminal cannot release residency', () async {
+      final f = fresh(unload: true);
+      final data = frame(unload: true);
+      await rejected(
+        read(f.request, Stream.value(data), length: data.length + 1),
+      );
+      retained(f.lease);
+    });
+    test(
+      'exact unload length still requires EOF and only then allows release',
+      () async {
+        final f = fresh(unload: true);
+        final data = frame(unload: true);
+        final source = StreamController<List<int>>();
+        final result = read(f.request, source.stream, length: data.length);
+        source.add(data);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(f.lease.release, throwsStateError);
+        await source.close();
+        expect((await result).doneReason, 'unload');
+        expect(f.lease.ollamaMayBeResident, isFalse);
+        f.lease.release();
+      },
+    );
+    test(
+      'envelope rejection frees control but never its poisoned request lease',
+      () async {
+        final f = fresh();
+        final control = OllamaResponseControl();
+        await rejected(
+          read(
+            f.request,
+            Stream.value(frame()),
+            encodings: ['gzip'],
+            control: control,
+          ),
+        );
+        final other = fresh();
+        expect(
+          (await read(
+            other.request,
+            Stream.value(frame()),
+            control: control,
+          )).text,
+          'جواب 𐐀',
+        );
+        retained(f.lease);
+        await expectLater(
+          read(f.request, Stream.value(frame()), control: control),
+          throwsStateError,
+        );
+      },
+    );
+    test(
+      'competing reader with invalid envelope cannot poison the owner',
+      () async {
+        final f = fresh();
+        final source = StreamController<List<int>>();
+        final data = frame();
+        final result = read(f.request, source.stream, length: data.length);
+        await expectLater(
+          read(f.request, Stream.value(data), encodings: ['gzip']),
+          throwsStateError,
+        );
+        source.add(data);
+        await source.close();
+        expect((await result).text, 'جواب 𐐀');
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+      },
+    );
+  });
+
   final target = OllamaRequestTarget.capture(null);
   final generateUri = target.generateUri;
   late Directory root;
@@ -279,6 +635,9 @@ void main() {
       control: control ?? OllamaResponseControl(),
       statusCode: 200,
       responseUri: generateUri,
+      contentEncodings: const [],
+      compressionState: HttpClientResponseCompressionState.notCompressed,
+      contentLength: null,
       contentType: 'application/x-ndjson',
       streaming: true,
       onTextDelta: onText,
@@ -587,6 +946,9 @@ void main() {
       control: control ?? OllamaResponseControl(),
       statusCode: 200,
       responseUri: generateUri,
+      contentEncodings: const [],
+      compressionState: HttpClientResponseCompressionState.notCompressed,
+      contentLength: null,
       streaming: streaming,
       contentType:
           mime ?? (streaming ? 'application/x-ndjson' : 'application/json'),
@@ -1403,6 +1765,10 @@ void main() {
               control: OllamaResponseControl(),
               statusCode: 200,
               responseUri: Uri.parse('http://localhost:11434/api/generate'),
+              contentEncodings: const [],
+              compressionState:
+                  HttpClientResponseCompressionState.notCompressed,
+              contentLength: null,
               contentType: 'application/json',
               streaming: false,
               onTextDelta: (_) => deltas++,
@@ -1446,6 +1812,9 @@ void main() {
             control: OllamaResponseControl(),
             statusCode: 200,
             responseUri: captured.generateUri,
+            contentEncodings: const [],
+            compressionState: HttpClientResponseCompressionState.notCompressed,
+            contentLength: null,
             contentType: 'application/json',
             streaming: false,
           );
@@ -1520,6 +1889,9 @@ void main() {
       control: control ?? OllamaResponseControl(),
       statusCode: status,
       responseUri: generateUri,
+      contentEncodings: const [],
+      compressionState: HttpClientResponseCompressionState.notCompressed,
+      contentLength: null,
       contentType:
           type ?? (streaming ? 'application/x-ndjson' : 'application/json'),
       streaming: streaming,

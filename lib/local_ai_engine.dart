@@ -577,6 +577,12 @@ const _ollamaTimingKeys = {
 /// Reader failures expose safe categories and an empty stack, never external
 /// exception values. This cannot erase provisional text already shown to callers
 /// or capture errors from asynchronous callback work outside this contract.
+/// The trusted transport adapter must supply ALL Content-Encoding field values,
+/// the actual response compression state, and the uncompressed byte length
+/// (null ONLY if absent/unknown; normalize HttpClientResponse's -1 to null).
+/// It must disable automatic decompression and pass the untransformed byte
+/// stream. Only absent encoding or one identity token is supported. These
+/// observations are not server identity, a wire-header parser, or an HTTP sender.
 Future<OllamaGenerationResult> readOllamaGenerationResponse(
   Stream<List<int>> bytes, {
   required OllamaInferenceRequest request,
@@ -584,6 +590,9 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
   required int statusCode,
   required Uri responseUri,
   required String contentType,
+  required List<String> contentEncodings,
+  required HttpClientResponseCompressionState compressionState,
+  required int? contentLength,
   required bool streaming,
   Duration firstContentTimeout = const Duration(minutes: 3),
   Duration idleTimeout = const Duration(seconds: 45),
@@ -801,6 +810,29 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
         'نمط الاستجابة لا يطابق حزمة النصوص المعتمدة',
       );
     }
+    // Check the envelope after claiming this reader, before listen or deltas.
+    // Do not silently accept a client-decoded body: Content-Length must describe
+    // the same bytes that this reader counts. Never echo untrusted headers.
+    if (compressionState != HttpClientResponseCompressionState.notCompressed ||
+        contentEncodings.length > 1) {
+      throw const FormatException('ضغط استجابة Ollama غير مدعوم');
+    }
+    if (contentEncodings.isNotEmpty) {
+      final encoding = contentEncodings.single;
+      final identity = encoding.length <= 64
+          ? RegExp(
+              r'[ \t]*identity[ \t]*',
+              caseSensitive: false,
+            ).matchAsPrefix(encoding)
+          : null;
+      if (identity == null || identity.end != encoding.length) {
+        throw const FormatException('ترميز محتوى استجابة Ollama غير مدعوم');
+      }
+    }
+    if (contentLength != null &&
+        (contentLength < 0 || contentLength > maxBytes)) {
+      throw const FormatException('طول استجابة Ollama المعلن غير مقبول');
+    }
     final type = ContentType.parse(contentType);
     if (statusCode != 200 ||
         type.mimeType !=
@@ -823,8 +855,11 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
           try {
             request._checkActive(owner);
             received += chunk.length;
-            if (received > maxBytes) {
-              throw const FormatException('استجابة Ollama كبيرة');
+            if (received > maxBytes ||
+                (contentLength != null && received > contentLength)) {
+              throw const FormatException(
+                'استجابة Ollama تتجاوز طولها المعتمد',
+              );
             }
             for (final byte in chunk) {
               if (finished) break;
@@ -850,6 +885,11 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
         onDone: () {
           if (finished) return;
           try {
+            if (contentLength != null && received != contentLength) {
+              throw const FormatException(
+                'انتهت استجابة Ollama بطول غير مطابق',
+              );
+            }
             parseLine();
             if (finished) return;
             if (terminal == null) {
