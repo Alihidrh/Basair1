@@ -628,10 +628,17 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
 );
 
 /// Read an already-received dart:io response without manufacturing its envelope.
-/// Does NOT send, follow redirects, close the caller's HttpClient, or attest the
-/// response URI/server/weights. The sender must disable redirects and automatic
-/// decompression BEFORE dispatch, observe its actual response URI, enforce text
-/// permission/P6/identity/recovery, and force-close its client on failure. Rejecting
+/// Does NOT send, follow redirects, or attest the response URI/server/weights.
+/// Without ownedClient, lifetime remains entirely the caller's responsibility.
+/// Passing ownedClient transfers an EXCLUSIVE, per-request client only after
+/// reader preconditions/ownership succeed. It is force-closed once in finally on
+/// success, failure, cancellation or timeout; precondition rejection leaves it
+/// with the caller. Never pass a shared client. The response/client association
+/// is trusted input, not an attestation against arbitrary code in this isolate.
+/// Closing a socket is not remote cancellation, unloading, or lease release.
+/// The sender must disable redirects and automatic decompression BEFORE dispatch,
+/// observe its actual response URI and enforce text permission/P6/identity/recovery.
+/// It must also close its client on errors before ownership transfer. Rejecting
 /// a redirect history here cannot undo any data a misconfigured sender leaked.
 /// Metadata is inspected only after reader ownership and URI/mode validation;
 /// an unread rejected response is not drained or treated as an unload proof.
@@ -641,6 +648,7 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
   required OllamaResponseControl control,
   required Uri responseUri,
   required bool streaming,
+  HttpClient? ownedClient,
   Duration firstContentTimeout = const Duration(minutes: 3),
   Duration idleTimeout = const Duration(seconds: 45),
   Duration totalTimeout = const Duration(minutes: 30),
@@ -666,6 +674,9 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
   onTextDelta: onTextDelta,
   onThinkingDelta: onThinkingDelta,
   captureEnvelope: () => _captureOllamaHttpEnvelope(response),
+  closeOwnedClient: ownedClient == null
+      ? null
+      : () => ownedClient.close(force: true),
 );
 
 typedef _OllamaResponseEnvelope = ({
@@ -747,6 +758,7 @@ Future<OllamaGenerationResult> _readOllamaGenerationResponse(
   required Uri responseUri,
   required _OllamaResponseEnvelope Function() captureEnvelope,
   required bool streaming,
+  void Function()? closeOwnedClient,
   Duration firstContentTimeout = const Duration(minutes: 3),
   Duration idleTimeout = const Duration(seconds: 45),
   Duration totalTimeout = const Duration(minutes: 30),
@@ -1094,6 +1106,14 @@ Future<OllamaGenerationResult> _readOllamaGenerationResponse(
     } catch (_) {
       // A custom subscription may throw synchronously from cancel as well.
       // Cleanup must not leak its exception or replace the settled result.
+    }
+    try {
+      // Do not await a hostile subscription's cancel Future before closing.
+      // This is local resource cleanup only, never proof of remote unload.
+      closeOwnedClient?.call();
+    } catch (_) {
+      // Never render external close errors, leak their stacks, replace the
+      // settled result, or release an uncertain inference lease on this basis.
     }
   }
 }

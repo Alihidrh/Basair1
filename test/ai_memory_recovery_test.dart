@@ -272,7 +272,537 @@ class FixtureHttpResponse extends Stream<List<int>>
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class CountingHttpClient implements HttpClient {
+  CountingHttpClient({this.closeFailure});
+  final Object? closeFailure;
+  int closes = 0;
+  final forces = <bool>[];
+  @override
+  void close({bool force = false}) {
+    closes++;
+    forces.add(force);
+    if (closeFailure != null) {
+      Error.throwWithStackTrace(
+        closeFailure!,
+        StackTrace.fromString('PRIVATE_CLOSE_STACK'),
+      );
+    }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  group('owned Ollama HTTP client lifecycle', () {
+    const model = 'http-lifetime-fixture';
+    final target = OllamaRequestTarget.capture(null);
+    List<int> frame({bool unload = false}) => utf8.encode(
+      '${jsonEncode({'model': model, 'response': unload ? '' : 'نص اصطناعي', 'thinking': '', 'done': true, 'done_reason': unload ? 'unload' : 'stop'})}\n',
+    );
+    ({AiInferenceLease lease, OllamaInferenceRequest request}) fresh({
+      bool unload = false,
+      bool dispatched = true,
+    }) {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      if (unload) {
+        final seed = lease.prepareOllamaRequest(model, target: target)
+          ..markDispatched(
+            currentEnvironmentRaw: null,
+            requestUri: target.generateUri,
+          );
+        seed.observeTerminal({
+          'model': model,
+          'done': true,
+          'done_reason': 'stop',
+        });
+        seed.finishTransport();
+      }
+      final request = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: unload,
+      );
+      if (dispatched) {
+        if (unload) {
+          request.markDispatched(
+            currentEnvironmentRaw: null,
+            requestUri: target.generateUri,
+          );
+        } else {
+          final body = request.prepareTextSubmission(prompt: 'synthetic');
+          request.markDispatched(
+            currentEnvironmentRaw: null,
+            requestUri: target.generateUri,
+            textPermit: body.confirmForDispatch(),
+            bodyJson: body.wireJson,
+          );
+        }
+      }
+      return (lease: lease, request: request);
+    }
+
+    FixtureHttpResponse response({
+      Stream<List<int>>? source,
+      int status = 200,
+      Object? metadataFailure,
+      bool unload = false,
+    }) {
+      final data = frame(unload: unload);
+      return FixtureHttpResponse(
+        source ?? Stream.value(data),
+        {
+          'content-type': ['application/x-ndjson'],
+          'content-length': ['${data.length}'],
+        },
+        contentLength: data.length,
+        statusCode: status,
+        metadataFailure: metadataFailure,
+      );
+    }
+
+    Future<OllamaGenerationResult> read(
+      OllamaInferenceRequest request,
+      HttpClientResponse response, {
+      HttpClient? client,
+      OllamaResponseControl? control,
+      Uri? uri,
+      bool streaming = true,
+      int maxBytes = 8 * 1024 * 1024,
+      Duration first = const Duration(seconds: 2),
+      Duration idle = const Duration(seconds: 2),
+      Duration total = const Duration(seconds: 5),
+      void Function(String)? onText,
+    }) => readOllamaHttpGenerationResponse(
+      response,
+      request: request,
+      control: control ?? OllamaResponseControl(),
+      responseUri: uri ?? target.generateUri,
+      streaming: streaming,
+      ownedClient: client,
+      maxBytes: maxBytes,
+      firstContentTimeout: first,
+      idleTimeout: idle,
+      totalTimeout: total,
+      onTextDelta: onText,
+    );
+    Future<Object> rejected(Future<Object?> result, Type type) async {
+      try {
+        await result;
+      } catch (error, stack) {
+        expect(error.runtimeType, type);
+        expect(error.toString(), isNot(contains('PRIVATE')));
+        expect(stack.toString(), isEmpty);
+        return error;
+      }
+      throw StateError('Expected owned reader rejection');
+    }
+
+    void closed(CountingHttpClient client) {
+      expect(client.closes, 1);
+      expect(client.forces, [true]);
+    }
+
+    void retained(AiInferenceLease lease) {
+      expect(lease.hasPendingOllamaRequest, isTrue);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    }
+
+    test(
+      'client closes only after clean EOF not terminal or callback',
+      () async {
+        final f = fresh();
+        final source = StreamController<List<int>>();
+        final client = CountingHttpClient();
+        final result = read(
+          f.request,
+          response(source: source.stream),
+          client: client,
+          onText: (_) => expect(client.closes, 0),
+        );
+        source.add(frame());
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(client.closes, 0);
+        await source.close();
+        expect((await result).text, 'نص اصطناعي');
+        closed(client);
+        expect(f.lease.ollamaMayBeResident, isTrue);
+        expect(f.lease.release, throwsStateError);
+      },
+    );
+    test(
+      'without explicit client transfer reading does not close a caller client',
+      () async {
+        final f = fresh();
+        final callerClient = CountingHttpClient();
+        await read(f.request, response());
+        expect(callerClient.closes, 0);
+        callerClient.close(force: true);
+        closed(callerClient);
+      },
+    );
+    for (final reason in ['status', 'headers', 'URI', 'mode']) {
+      test(
+        'owned $reason rejection closes once before listen and retains lease',
+        () async {
+          final f = fresh();
+          final client = CountingHttpClient();
+          final failure = PrivateReadFailure();
+          final r = response(
+            status: reason == 'status' ? 500 : 200,
+            metadataFailure: reason == 'headers' ? failure : null,
+          );
+          final error = await rejected(
+            read(
+              f.request,
+              r,
+              client: client,
+              uri: reason == 'URI'
+                  ? Uri.parse('http://example.invalid/api/generate')
+                  : null,
+              streaming: reason != 'mode',
+            ),
+            reason == 'headers' ? OllamaResponseFailure : FormatException,
+          );
+          if (error is OllamaResponseFailure)
+            expect(error.kind, OllamaResponseFailureKind.processing);
+          expect(r.listens, 0);
+          expect(failure.rendered, isFalse);
+          closed(client);
+          retained(f.lease);
+          await expectLater(
+            read(f.request, response(), client: client),
+            throwsStateError,
+          );
+          closed(client);
+        },
+      );
+    }
+    test('source failures close once and retain source category', () async {
+      final f = fresh();
+      final client = CountingHttpClient();
+      final failure = PrivateReadFailure();
+      final error = await rejected(
+        read(
+          f.request,
+          response(source: Stream.error(failure)),
+          client: client,
+        ),
+        OllamaResponseFailure,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.source,
+      );
+      expect(failure.rendered, isFalse);
+      closed(client);
+      retained(f.lease);
+    });
+    test(
+      'callback failures close once without leaking private errors',
+      () async {
+        final f = fresh();
+        final client = CountingHttpClient();
+        final failure = PrivateReadFailure();
+        final error = await rejected(
+          read(
+            f.request,
+            response(),
+            client: client,
+            onText: (_) => throw failure,
+          ),
+          OllamaResponseFailure,
+        );
+        expect(
+          (error as OllamaResponseFailure).kind,
+          OllamaResponseFailureKind.callback,
+        );
+        expect(failure.rendered, isFalse);
+        closed(client);
+        retained(f.lease);
+      },
+    );
+    for (final before in [true, false]) {
+      test(
+        'local cancellation before listen=$before closes claimed client once',
+        () async {
+          final f = fresh();
+          final client = CountingHttpClient();
+          final source = StreamController<List<int>>();
+          final control = OllamaResponseControl();
+          if (before) control.cancel();
+          final r = response(source: source.stream);
+          final check = rejected(
+            read(f.request, r, client: client, control: control),
+            AiCancelled,
+          );
+          control.cancel();
+          await check;
+          closed(client);
+          retained(f.lease);
+          if (before) expect(r.listens, 0);
+          unawaited(source.close());
+        },
+      );
+    }
+    for (final phase in ['first', 'idle', 'total']) {
+      test(
+        '$phase timeout closes owned client and preserves pending request',
+        () async {
+          final f = fresh();
+          final client = CountingHttpClient();
+          final source = StreamController<List<int>>();
+          final task = read(
+            f.request,
+            response(source: source.stream),
+            client: client,
+            first: phase == 'first'
+                ? const Duration(milliseconds: 5)
+                : const Duration(seconds: 1),
+            idle: phase == 'idle'
+                ? const Duration(milliseconds: 5)
+                : const Duration(seconds: 1),
+            total: phase == 'total'
+                ? const Duration(milliseconds: 5)
+                : const Duration(seconds: 2),
+          );
+          final check = rejected(task, TimeoutException);
+          if (phase == 'idle')
+            source.add(
+              utf8.encode(
+                '${jsonEncode({'model': model, 'response': 'جزئي', 'done': false})}\n',
+              ),
+            );
+          await check;
+          closed(client);
+          retained(f.lease);
+          unawaited(source.close());
+        },
+      );
+    }
+    test(
+      'competing reader cannot close owner or competitor client before ownership',
+      () async {
+        final f = fresh();
+        final owner = CountingHttpClient(), other = CountingHttpClient();
+        final source = StreamController<List<int>>();
+        final result = read(
+          f.request,
+          response(source: source.stream),
+          client: owner,
+        );
+        final competitor = response();
+        await expectLater(
+          read(f.request, competitor, client: owner),
+          throwsStateError,
+        );
+        await expectLater(
+          read(f.request, competitor, client: other),
+          throwsStateError,
+        );
+        expect(owner.closes, 0);
+        expect(other.closes, 0);
+        expect(competitor.metadataReads, 0);
+        source.add(frame());
+        await source.close();
+        await result;
+        closed(owner);
+        expect(other.closes, 0);
+        other.close(force: true);
+      },
+    );
+    test(
+      'invalid arguments unsent and stale requests leave ownership with caller',
+      () async {
+        final f = fresh();
+        final client = CountingHttpClient();
+        await expectLater(
+          read(f.request, response(), client: client, maxBytes: 0),
+          throwsArgumentError,
+        );
+        expect(client.closes, 0);
+        final unsent = fresh(dispatched: false);
+        await expectLater(
+          read(unsent.request, response(), client: client),
+          throwsStateError,
+        );
+        expect(client.closes, 0);
+        unsent.request.abandonBeforeDispatch();
+        await expectLater(
+          read(unsent.request, response(), client: client),
+          throwsStateError,
+        );
+        expect(client.closes, 0);
+        await read(f.request, response(), client: client);
+        closed(client);
+      },
+    );
+    for (final success in [true, false]) {
+      test(
+        'external close failure cannot replace settled success=$success or leak',
+        () async {
+          final f = fresh();
+          final failure = PrivateReadFailure();
+          final client = CountingHttpClient(closeFailure: failure);
+          final task = read(
+            f.request,
+            response(status: success ? 200 : 500),
+            client: client,
+          );
+          if (success) {
+            expect((await task).text, 'نص اصطناعي');
+          } else {
+            await rejected(task, FormatException);
+            retained(f.lease);
+          }
+          expect(failure.rendered, isFalse);
+          closed(client);
+          expect(f.lease.ollamaMayBeResident, isTrue);
+        },
+      );
+    }
+    test(
+      'hanging subscription cancellation cannot delay owned client closure',
+      () async {
+        final f = fresh();
+        final client = CountingHttpClient();
+        final cancelDone = Completer<void>();
+        final source = StreamController<List<int>>(
+          onCancel: () => cancelDone.future,
+        );
+        final control = OllamaResponseControl();
+        final check = rejected(
+          read(
+            f.request,
+            response(source: source.stream),
+            client: client,
+            control: control,
+          ),
+          AiCancelled,
+        );
+        control.cancel();
+        await check;
+        closed(client);
+        retained(f.lease);
+        cancelDone.complete();
+        await source.close();
+      },
+    );
+    test(
+      'synchronous subscription cancellation errors do not skip client closure',
+      () async {
+        final f = fresh();
+        final client = CountingHttpClient();
+        final r = response(source: ThrowingCancelStream(Stream.value(frame())));
+        expect((await read(f.request, r, client: client)).text, 'نص اصطناعي');
+        closed(client);
+      },
+    );
+    test(
+      'valid synthetic unload closes client but truncation never frees residency',
+      () async {
+        for (final valid in [true, false]) {
+          final f = fresh(unload: true);
+          final client = CountingHttpClient();
+          final data = frame(unload: true);
+          final task = read(
+            f.request,
+            response(
+              unload: true,
+              source: Stream.value(
+                valid ? data : data.sublist(0, data.length - 1),
+              ),
+            ),
+            client: client,
+          );
+          if (valid) {
+            expect((await task).doneReason, 'unload');
+            f.lease.release();
+          } else {
+            await rejected(task, FormatException);
+            retained(f.lease);
+          }
+          closed(client);
+        }
+      },
+    );
+    test(
+      'real dedicated HTTP client closes on success and rejected response',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        var requests = 0;
+        final serving = server.listen((http) async {
+          requests++;
+          await http.drain<void>();
+          http.response.headers.set(
+            HttpHeaders.contentTypeHeader,
+            http.headers.value('x-fixture-outcome') == 'bad'
+                ? 'text/html'
+                : 'application/x-ndjson',
+          );
+          final data = frame();
+          http.response.contentLength = data.length;
+          http.response.add(data);
+          await http.response.close();
+        });
+        try {
+          final raw = AiEnvironment(
+            endpoint: 'http://127.0.0.1:${server.port}',
+          ).encode();
+          final local = OllamaRequestTarget.capture(raw);
+          for (final valid in [true, false]) {
+            final client = HttpClient()
+              ..autoUncompress = false
+              ..findProxy = ((_) => 'DIRECT');
+            try {
+              final lease = AiInferenceCoordinator().acquire(
+                AiInferenceEngine.ollama,
+              );
+              final token = lease.prepareOllamaRequest(model, target: local);
+              final body = token.prepareTextSubmission(prompt: 'synthetic');
+              token.markDispatched(
+                currentEnvironmentRaw: raw,
+                requestUri: local.generateUri,
+                textPermit: body.confirmForDispatch(),
+                bodyJson: body.wireJson,
+              );
+              final http = await client.getUrl(local.generateUri);
+              http.followRedirects = false;
+              http.headers.set('x-fixture-outcome', valid ? 'good' : 'bad');
+              final received = await http.close();
+              final result = readOllamaHttpGenerationResponse(
+                received,
+                request: token,
+                control: OllamaResponseControl(),
+                responseUri: http.uri,
+                streaming: true,
+                ownedClient: client,
+              );
+              if (valid) {
+                expect((await result).text, 'نص اصطناعي');
+                expect(lease.ollamaMayBeResident, isTrue);
+              } else {
+                await rejected(result, FormatException);
+                retained(lease);
+              }
+              await expectLater(
+                Future.sync(() => client.getUrl(local.generateUri)),
+                throwsStateError,
+              );
+            } finally {
+              client.close(force: true);
+            }
+          }
+          expect(requests, 2);
+        } finally {
+          await serving.cancel();
+          await server.close(force: true);
+        }
+      },
+    );
+  });
+
   group('Ollama received HTTP adapter', () {
     const model = 'http-adapter-fixture';
     final target = OllamaRequestTarget.capture(null);
