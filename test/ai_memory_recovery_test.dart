@@ -133,6 +133,282 @@ void main() {
     processes.clear();
     await root.delete(recursive: true);
   });
+  group('approved Ollama response framing', () {
+    const model = 'framing-model';
+    ({
+      AiInferenceCoordinator gate,
+      AiInferenceLease lease,
+      OllamaInferenceRequest request,
+      OllamaTextSubmission body,
+    })
+    fresh(bool streaming) {
+      final gate = AiInferenceCoordinator();
+      final lease = gate.acquire(AiInferenceEngine.ollama);
+      final request = lease.prepareOllamaRequest(model, target: target);
+      final body = request.prepareTextSubmission(
+        prompt: 'PRIVATE_APPROVED_PROMPT',
+        streaming: streaming,
+      );
+      expect(body.streaming, (jsonDecode(body.wireJson) as Map)['stream']);
+      request.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: generateUri,
+        textPermit: body.confirmForDispatch(),
+        bodyJson: body.wireJson,
+      );
+      return (gate: gate, lease: lease, request: request, body: body);
+    }
+
+    String frame({
+      bool done = true,
+      String text = 'جواب',
+      String thinking = '',
+    }) => jsonEncode({
+      'model': model,
+      'response': text,
+      'thinking': thinking,
+      'done': done,
+      if (done) 'done_reason': 'stop',
+    });
+    Future<OllamaGenerationResult> read(
+      OllamaInferenceRequest request,
+      Stream<List<int>> bytes,
+      bool streaming, {
+      OllamaResponseControl? control,
+      String? mime,
+      void Function(String)? onText,
+      void Function(String)? onThinking,
+    }) => readOllamaGenerationResponse(
+      bytes,
+      request: request,
+      control: control ?? OllamaResponseControl(),
+      statusCode: 200,
+      responseUri: generateUri,
+      streaming: streaming,
+      contentType:
+          mime ?? (streaming ? 'application/x-ndjson' : 'application/json'),
+      onTextDelta: onText,
+      onThinkingDelta: onThinking,
+    );
+    void retained(AiInferenceLease lease) {
+      expect(lease.hasPendingOllamaRequest, isTrue);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    }
+
+    for (final approvedMode in [true, false]) {
+      test(
+        'approved stream=$approvedMode rejects opposite reader before listen',
+        () async {
+          final f = fresh(approvedMode);
+          final texts = <String>[], thoughts = <String>[];
+          var listens = 0;
+          final source = Stream<List<int>>.multi((sink) {
+            listens++;
+            sink.add(utf8.encode(frame()));
+            sink.close();
+          });
+          await expectLater(
+            read(
+              f.request,
+              source,
+              !approvedMode,
+              onText: texts.add,
+              onThinking: thoughts.add,
+            ),
+            throwsA(
+              isA<FormatException>().having(
+                (error) => error.source,
+                'no private parser source',
+                isNull,
+              ),
+            ),
+          );
+          expect(listens, 0);
+          expect(texts, isEmpty);
+          expect(thoughts, isEmpty);
+          retained(f.lease);
+          expect(
+            () => f.gate.acquire(AiInferenceEngine.llamaCpp),
+            throwsStateError,
+          );
+          // Correcting framing later must not revive a poisoned response token.
+          await expectLater(
+            read(f.request, source, approvedMode),
+            throwsStateError,
+          );
+          expect(listens, 0);
+          retained(f.lease);
+        },
+      );
+    }
+    test(
+      'approved streaming body accepts NDJSON only after terminal and EOF',
+      () async {
+        final f = fresh(true);
+        final source = StreamController<List<int>>();
+        final texts = <String>[], thoughts = <String>[];
+        var completed = false;
+        final task =
+            read(
+              f.request,
+              source.stream,
+              true,
+              onText: texts.add,
+              onThinking: thoughts.add,
+            ).then((result) {
+              completed = true;
+              return result;
+            });
+        source.add(utf8.encode('${frame(done: false, thinking: 'تفكير')}\n'));
+        source.add(utf8.encode('${frame(text: 'خاتمة')}\n'));
+        await Future<void>.delayed(Duration.zero);
+        expect(completed, isFalse);
+        retained(f.lease);
+        await source.close();
+        final result = await task;
+        expect(result.text, 'جوابخاتمة');
+        expect(result.thinking, 'تفكير');
+        expect(texts, ['جواب', 'خاتمة']);
+        expect(thoughts, ['تفكير']);
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+        expect(f.lease.ollamaMayBeResident, isTrue);
+      },
+    );
+    test(
+      'approved non-streaming body accepts pretty JSON without fallback',
+      () async {
+        final f = fresh(false);
+        final frozen = f.body.wireJson;
+        f.body.deny(); // Revocation after dispatch is not server cancellation.
+        final pretty = const JsonEncoder.withIndent(
+          '  ',
+        ).convert(jsonDecode(frame()));
+        final result = await read(
+          f.request,
+          Stream.value(utf8.encode(pretty)),
+          false,
+        );
+        expect(result.text, 'جواب');
+        expect(f.body.wireJson, frozen);
+        expect((jsonDecode(frozen) as Map)['stream'], isFalse);
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+        expect(f.lease.release, throwsStateError);
+      },
+    );
+    test(
+      'matching approved mode never falls back to the other MIME type',
+      () async {
+        for (final mode in [true, false]) {
+          final f = fresh(mode);
+          var listens = 0;
+          final source = Stream<List<int>>.multi((sink) {
+            listens++;
+            sink.close();
+          });
+          await expectLater(
+            read(
+              f.request,
+              source,
+              mode,
+              mime: mode ? 'application/json' : 'application/x-ndjson',
+            ),
+            throwsFormatException,
+          );
+          expect(listens, 0);
+          retained(f.lease);
+        }
+      },
+    );
+    test(
+      'competing opposite-mode reader cannot poison the existing owner',
+      () async {
+        final f = fresh(true);
+        final source = StreamController<List<int>>();
+        final task = read(f.request, source.stream, true);
+        await expectLater(
+          read(f.request, Stream.value(utf8.encode(frame())), false),
+          throwsStateError,
+        );
+        source.add(utf8.encode('${frame()}\n'));
+        await source.close();
+        expect((await task).text, 'جواب');
+        expect(f.lease.hasPendingOllamaRequest, isFalse);
+      },
+    );
+    test(
+      'early framing rejection frees only control, never the old lease',
+      () async {
+        final a = fresh(false), b = fresh(true);
+        final control = OllamaResponseControl();
+        await expectLater(
+          read(
+            a.request,
+            Stream.value(utf8.encode(frame())),
+            true,
+            control: control,
+          ),
+          throwsFormatException,
+        );
+        final result = await read(
+          b.request,
+          Stream.value(utf8.encode('${frame()}\n')),
+          true,
+          control: control,
+        );
+        expect(result.text, 'جواب');
+        retained(a.lease);
+        expect(b.lease.hasPendingOllamaRequest, isFalse);
+        expect(b.lease.ollamaMayBeResident, isTrue);
+      },
+    );
+    test(
+      'sequential requests pin independent approved framing within one lease',
+      () async {
+        final a = fresh(true);
+        await read(a.request, Stream.value(utf8.encode('${frame()}\n')), true);
+        final next = a.lease.prepareOllamaRequest(model, target: target);
+        final body = next.prepareTextSubmission(
+          prompt: 'next',
+          streaming: false,
+        );
+        next.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+          textPermit: body.confirmForDispatch(),
+          bodyJson: body.wireJson,
+        );
+        expect((jsonDecode(a.body.wireJson) as Map)['stream'], isTrue);
+        expect((jsonDecode(body.wireJson) as Map)['stream'], isFalse);
+        expect(body.streaming, isFalse);
+        await read(next, Stream.value(utf8.encode(frame())), false);
+        expect(a.lease.hasPendingOllamaRequest, isFalse);
+        expect(a.lease.release, throwsStateError);
+        // Legacy bodyless unload simulation still uses its explicit framing.
+        final unload = a.lease.prepareOllamaRequest(
+          model,
+          target: target,
+          unload: true,
+        )..markDispatched(currentEnvironmentRaw: null, requestUri: generateUri);
+        await read(
+          unload,
+          Stream.value(
+            utf8.encode(
+              jsonEncode({
+                'model': model,
+                'response': '',
+                'done': true,
+                'done_reason': 'unload',
+              }),
+            ),
+          ),
+          false,
+        );
+        a.lease.release();
+        expect(a.gate.activeEngine, isNull);
+      },
+    );
+  });
   group('frozen Ollama text permission', () {
     ({
       AiInferenceLease lease,

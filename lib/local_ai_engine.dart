@@ -111,10 +111,18 @@ class OllamaRequestTarget {
 /// Frozen /api/generate text body. This is not a sender, server identity,
 /// content approval, or permission to use a different body/endpoint/model.
 class OllamaTextSubmission {
-  OllamaTextSubmission._(this._request, this.wireJson, this.wireBytes);
+  OllamaTextSubmission._(
+    this._request,
+    this.wireJson,
+    this.wireBytes,
+    this.streaming,
+  );
   final OllamaInferenceRequest _request;
   final String wireJson;
   final List<int> wireBytes;
+
+  /// Response framing is pinned to the same stream flag frozen in wireJson.
+  final bool streaming;
   OllamaTextPermit? _permit;
   bool _denied = false, _reviewing = false;
   OllamaRequestTarget get target => _request.target;
@@ -387,6 +395,7 @@ class OllamaInferenceRequest {
       this,
       encoded,
       List<int>.unmodifiable(bytes),
+      streaming,
     );
   }
 
@@ -541,7 +550,9 @@ const _ollamaTimingKeys = {
 /// A bounded /api/generate response reader, NOT an HTTP sender or backend.
 /// The future adapter must pass actual HTTP headers/status and the exact token
 /// dispatched for that response, including its actual response URI. Routing
-/// equality is checked; server/weight identity is not inferred or attested.
+/// equality and approved text-body framing are checked; server/weight identity
+/// is not inferred or attested. Bodyless lifecycle simulation has no approved
+/// text body and still requires an explicit reader mode; it is not text consent.
 /// Synchronous delta callbacks are provisional, never a persistence/approval
 /// hook. No successful result before terminal AND clean EOF. Async callback
 /// side effects are outside this reader and must not drive transport ownership.
@@ -745,6 +756,12 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
     if (control.cancelled) throw AiCancelled();
     if (responseUri != request.target.generateUri) {
       throw const FormatException('عنوان الاستجابة لا يطابق الطلب المحجوز');
+    }
+    final submission = request._textSubmission;
+    if (submission != null && submission.streaming != streaming) {
+      throw const FormatException(
+        'نمط الاستجابة لا يطابق حزمة النصوص المعتمدة',
+      );
     }
     final type = ContentType.parse(contentType);
     if (statusCode != 200 ||
