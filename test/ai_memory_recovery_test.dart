@@ -465,8 +465,9 @@ void main() {
             ),
             reason == 'headers' ? OllamaResponseFailure : FormatException,
           );
-          if (error is OllamaResponseFailure)
+          if (error is OllamaResponseFailure) {
             expect(error.kind, OllamaResponseFailureKind.processing);
+          }
           expect(r.listens, 0);
           expect(failure.rendered, isFalse);
           closed(client);
@@ -568,12 +569,13 @@ void main() {
                 : const Duration(seconds: 2),
           );
           final check = rejected(task, TimeoutException);
-          if (phase == 'idle')
+          if (phase == 'idle') {
             source.add(
               utf8.encode(
                 '${jsonEncode({'model': model, 'response': 'جزئي', 'done': false})}\n',
               ),
             );
+          }
           await check;
           closed(client);
           retained(f.lease);
