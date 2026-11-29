@@ -4889,4 +4889,315 @@ void main() {
       }
     },
   );
+
+  group('Ollama frozen text sender', () {
+    const model = 'sender-fixture';
+    const prompt = 'سؤال اصطناعي 𐐀';
+    late HttpServer server;
+    late int port;
+    late int connections;
+    late List<({String method, String path, List<int> body, String? type})>
+    received;
+    late Future<void> Function(HttpRequest) answer;
+    late HttpClient lastClient;
+
+    HttpClient open() {
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      lastClient = client;
+      return client;
+    }
+
+    String raw({int? at}) =>
+        AiEnvironment(endpoint: 'http://127.0.0.1:${at ?? port}').encode();
+
+    ({AiInferenceLease lease, OllamaInferenceRequest request,
+      OllamaTextSubmission body}) fresh({bool streaming = true, int? at}) {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      final target = OllamaRequestTarget.capture(raw(at: at));
+      final request = lease.prepareOllamaRequest(model, target: target);
+      final body = request.prepareTextSubmission(
+        prompt: prompt,
+        system: 'نظام اصطناعي',
+        options: const {'temperature': 0},
+        streaming: streaming,
+      );
+      return (lease: lease, request: request, body: body);
+    }
+
+    Future<OllamaGenerationResult> send(
+      ({AiInferenceLease lease, OllamaInferenceRequest request,
+        OllamaTextSubmission body}) f, {
+      OllamaTextPermit? permit,
+      OllamaResponseControl? control,
+      String? currentRaw,
+    }) => sendOllamaTextGeneration(
+      request: f.request,
+      submission: f.body,
+      textPermit: permit ?? f.body.confirmForDispatch(),
+      control: control ?? OllamaResponseControl(),
+      readCurrentEnvironmentRaw: () => currentRaw ?? raw(),
+      openClient: open,
+    );
+
+    Future<Object> rejected(
+      Future<Object?> task,
+      Type type, {
+      bool sanitized = false,
+    }) async {
+      try {
+        await task;
+      } catch (error, stack) {
+        expect(error.runtimeType, type);
+        expect(error.toString(), isNot(contains('PRIVATE')));
+        if (sanitized) expect(stack.toString(), isEmpty);
+        return error;
+      }
+      throw StateError('Expected sender rejection');
+    }
+
+    Future<void> reply(
+      HttpRequest r,
+      String text, {
+      String? doneModel,
+    }) async {
+      final bytes = utf8.encode(
+        '${jsonEncode({'model': doneModel ?? model, 'response': text, 'thinking': '', 'done': true, 'done_reason': 'stop'})}\n',
+      );
+      r.response.headers.contentType = ContentType(
+        'application',
+        'x-ndjson',
+        charset: 'utf-8',
+      );
+      r.response.contentLength = bytes.length;
+      r.response.add(bytes);
+      await r.response.close();
+    }
+
+    setUp(() async {
+      connections = 0;
+      received = [];
+      answer = (r) async {
+        r.response.statusCode = 500;
+        await r.response.close();
+      };
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      port = server.port;
+      server.listen((r) async {
+        connections++;
+        var body = const <int>[];
+        try {
+          body = await r.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        } catch (_) {}
+        received.add((
+          method: r.method,
+          path: r.uri.path,
+          body: body,
+          type: r.headers.contentType?.mimeType,
+        ));
+        try {
+          await answer(r);
+        } catch (_) {}
+      });
+    });
+    tearDown(() async {
+      await server.close(force: true);
+    });
+
+    test('posts the frozen body unchanged and reads the streamed answer', () async {
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final result = await send(f, permit: permit);
+      expect(result.text, 'جواب');
+      expect(result.target.endpoint.port, port);
+      expect(received, hasLength(1));
+      expect(received.single.method, 'POST');
+      expect(received.single.path, '/api/generate');
+      expect(received.single.type, 'application/json');
+      expect(received.single.body, f.body.wireBytes);
+      final decoded =
+          jsonDecode(utf8.decode(received.single.body)) as Map<String, dynamic>;
+      expect(decoded['model'], model);
+      expect(decoded['prompt'], prompt);
+      expect(decoded['system'], 'نظام اصطناعي');
+      expect(decoded['stream'], isTrue);
+      expect(decoded['options'], {'temperature': 0});
+      expect(permit.usable, isFalse);
+      expect(f.lease.hasPendingOllamaRequest, isFalse);
+      expect(f.lease.release, throwsStateError);
+      await expectLater(
+        Future.sync(
+          () => lastClient.getUrl(Uri.parse('http://127.0.0.1:$port/')),
+        ),
+        throwsStateError,
+      );
+    });
+
+    test('a non-streaming submission is answered by one JSON object', () async {
+      answer = (r) async {
+        final bytes = utf8.encode(
+          jsonEncode({'model': model, 'response': 'جواب', 'thinking': '', 'done': true, 'done_reason': 'stop'}),
+        );
+        r.response.headers.contentType = ContentType('application', 'json');
+        r.response.contentLength = bytes.length;
+        r.response.add(bytes);
+        await r.response.close();
+      };
+      final f = fresh(streaming: false);
+      expect((await send(f)).text, 'جواب');
+      final decoded =
+          jsonDecode(utf8.decode(received.single.body)) as Map<String, dynamic>;
+      expect(decoded['stream'], isFalse);
+    });
+
+    test('a denied submission never opens a connection', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      f.body.deny();
+      await rejected(send(f, permit: permit), StateError);
+      expect(connections, 0);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a permit belonging to another request is rejected before the wire', () async {
+      final a = fresh();
+      final b = fresh();
+      final foreign = a.body.confirmForDispatch();
+      await rejected(send(b, permit: foreign), StateError);
+      expect(connections, 0);
+      expect(b.lease.ollamaMayBeResident, isFalse);
+      expect(foreign.usable, isTrue);
+      b.request.abandonBeforeDispatch();
+      b.lease.release();
+      a.request.abandonBeforeDispatch();
+      a.lease.release();
+    });
+
+    test('a changed endpoint rejects dispatch and keeps the permit usable', () async {
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await rejected(
+        send(f, permit: permit, currentRaw: raw(at: port + 1)),
+        StateError,
+      );
+      expect(received, isEmpty);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      expect(permit.usable, isTrue);
+      expect((await send(f, permit: permit)).text, 'جواب');
+    });
+
+    test('a refused connection is not a dispatched request', () async {
+      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final dead = probe.port;
+      await probe.close(force: true);
+      final f = fresh(at: dead);
+      final error = await rejected(send(f), OllamaResponseFailure);
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.dispatch,
+      );
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a non-200 response poisons the request and keeps the lease', () async {
+      final f = fresh();
+      await rejected(send(f), FormatException, sanitized: true);
+      expect(received, hasLength(1));
+      expect(f.lease.hasPendingOllamaRequest, isTrue);
+      expect(f.lease.release, throwsStateError);
+      await expectLater(
+        Future.sync(
+          () => lastClient.getUrl(Uri.parse('http://127.0.0.1:$port/')),
+        ),
+        throwsStateError,
+      );
+    });
+
+    test('a redirect response is not followed', () async {
+      answer = (r) async {
+        r.response.statusCode = 302;
+        r.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:$port/api/other',
+        );
+        await r.response.close();
+      };
+      final f = fresh();
+      await rejected(send(f), FormatException, sanitized: true);
+      expect(received, hasLength(1));
+      expect(received.single.path, '/api/generate');
+      expect(f.lease.release, throwsStateError);
+    });
+
+    test('a compressed response is rejected before its body is used', () async {
+      answer = (r) async {
+        final bytes = gzip.encode(utf8.encode('{"model":"$model"}'));
+        r.response.headers.contentType = ContentType(
+          'application',
+          'x-ndjson',
+        );
+        r.response.headers.set(
+          HttpHeaders.contentEncodingHeader,
+          'gzip',
+        );
+        r.response.contentLength = bytes.length;
+        r.response.add(bytes);
+        await r.response.close();
+      };
+      final f = fresh();
+      await rejected(send(f), FormatException, sanitized: true);
+      expect(f.lease.release, throwsStateError);
+    });
+
+    test('a terminal frame for another model is rejected', () async {
+      answer = (r) => reply(r, 'جواب', doneModel: 'other-model');
+      final f = fresh();
+      await rejected(send(f), FormatException, sanitized: true);
+      expect(f.lease.release, throwsStateError);
+    });
+
+    test('cancellation before dispatch opens no connection', () async {
+      final f = fresh();
+      final control = OllamaResponseControl()..cancel();
+      await rejected(send(f, control: control), AiCancelled);
+      expect(connections, 0);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('cancelling while awaiting headers keeps the uncertain lease', () async {
+      answer = (r) async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await reply(r, 'متأخر');
+      };
+      final f = fresh();
+      final control = OllamaResponseControl();
+      final task = send(f, control: control);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      control.cancel();
+      await rejected(task, AiCancelled);
+      expect(received, hasLength(1));
+      expect(f.lease.hasPendingOllamaRequest, isTrue);
+      expect(f.lease.release, throwsStateError);
+    });
+
+    test('a settled request cannot be sent again', () async {
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await send(f, permit: permit);
+      await rejected(
+        Future.sync(() => send(f, permit: permit)),
+        StateError,
+      );
+      expect(() => f.body.confirmForDispatch(), throwsStateError);
+      expect(received, hasLength(1));
+    });
+  });
 }

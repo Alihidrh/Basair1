@@ -506,7 +506,7 @@ class OllamaResponseControl {
 }
 
 /// Safe categories only: no external error object, message, cause or stack.
-enum OllamaResponseFailureKind { source, callback, processing }
+enum OllamaResponseFailureKind { source, callback, processing, dispatch }
 
 final class OllamaResponseFailure implements Exception {
   const OllamaResponseFailure._(this.kind);
@@ -520,6 +520,8 @@ final class OllamaResponseFailure implements Exception {
       'تعذر عرض جزء من استجابة Ollama؛ يبقى الحجز محفوظًا',
     OllamaResponseFailureKind.processing =>
       'تعذرت معالجة استجابة Ollama؛ يبقى الحجز محفوظًا',
+    OllamaResponseFailureKind.dispatch =>
+      'تعذر إرسال الطلب إلى Ollama؛ يبقى الحجز محفوظًا',
   };
 }
 
@@ -678,6 +680,127 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
       ? null
       : () => ownedClient.close(force: true),
 );
+
+/// Dispatch ONE frozen /api/generate text body after a one-use text permit.
+///
+/// This is the only supported text-send path: it posts [submission] bytes
+/// unchanged to the reserved generate URI over a dedicated, non-shared client
+/// with redirects and automatic decompression disabled, consumes the permit
+/// synchronously, then hands the live response and that client to
+/// [readOllamaHttpGenerationResponse], which frame-checks, bounds and
+/// force-closes it. Preconditions are checked before any connection; a permit
+/// for another request/body, a denied submission, an already-dispatched request
+/// or a control already in use never reaches the wire.
+///
+/// This is NOT server/weight identity, a P6 runtime attestation, a DNS pin,
+/// independent recovery, an unload receipt or a retry facility. A failed send
+/// after dispatch is uncertain: the request is poisoned and the lease is kept.
+/// Bodyless lifecycle/unload sending is deliberately unsupported here.
+/// `readCurrentEnvironmentRaw` must be a synchronous re-read performed at this
+/// call, not a snapshot taken earlier.
+Future<OllamaGenerationResult> sendOllamaTextGeneration({
+  required OllamaInferenceRequest request,
+  required OllamaTextSubmission submission,
+  required OllamaTextPermit textPermit,
+  required OllamaResponseControl control,
+  required String? Function() readCurrentEnvironmentRaw,
+  HttpClient Function()? openClient,
+  Duration connectionTimeout = const Duration(seconds: 30),
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
+}) async {
+  request._checkActive();
+  if (control._abort != null) {
+    throw StateError('التحكم مستخدم في قراءة أو إرسال آخر');
+  }
+  if (!identical(request._textSubmission, submission) || request._dispatched) {
+    throw StateError('حزمة النصوص غير مرتبطة بهذا الطلب أو بدأ إرساله');
+  }
+  if (!identical(textPermit._submission, submission) || !textPermit.usable) {
+    throw StateError('إذن النصوص غير صالح لهذا الطلب أو الجسم');
+  }
+  if (control.cancelled) throw AiCancelled();
+  final client = (openClient ?? HttpClient.new)();
+  client
+    ..connectionTimeout = connectionTimeout
+    ..autoUncompress = false;
+  void Function()? abort;
+  var handedToReader = false, finished = false;
+  try {
+    final http = await client.postUrl(submission.target.generateUri);
+    http
+      ..followRedirects = false
+      ..maxRedirects = 0;
+    http.headers.contentType = ContentType(
+      'application',
+      'json',
+      charset: 'utf-8',
+    );
+    http.contentLength = submission.wireBytes.length;
+    final requestUri = http.uri;
+    abort = http.abort;
+    control._abort = abort;
+    // Environment re-read, permit consumption and the dispatch mark are one
+    // synchronous step; no bytes are written if any of them rejects.
+    request.markDispatched(
+      currentEnvironmentRaw: readCurrentEnvironmentRaw(),
+      requestUri: requestUri,
+      textPermit: textPermit,
+      bodyJson: submission.wireJson,
+    );
+    http.add(submission.wireBytes);
+    final response = await http.close();
+    if (identical(control._abort, abort)) control._abort = null;
+    handedToReader = true;
+    final result = await readOllamaHttpGenerationResponse(
+      response,
+      request: request,
+      control: control,
+      responseUri: requestUri,
+      streaming: submission.streaming,
+      ownedClient: client,
+      firstContentTimeout: firstContentTimeout,
+      idleTimeout: idleTimeout,
+      totalTimeout: totalTimeout,
+      maxBytes: maxBytes,
+      maxLineBytes: maxLineBytes,
+      maxOutputChars: maxOutputChars,
+      maxFrames: maxFrames,
+      onTextDelta: onTextDelta,
+      onThinkingDelta: onThinkingDelta,
+    );
+    finished = true;
+    return result;
+  } catch (error) {
+    // The reader already sanitised its own failure and closed the client.
+    if (handedToReader) rethrow;
+    if (control.cancelled) throw AiCancelled();
+    if (error is StateError || error is ArgumentError) rethrow;
+    // A dispatched request that never produced a response stays uncertain:
+    // poison it so it cannot be reused, keep the lease, and expose no detail.
+    if (request._dispatched && !request._settled) request._rejectResponse();
+    throw const OllamaResponseFailure._(OllamaResponseFailureKind.dispatch);
+  } finally {
+    if (abort != null && identical(control._abort, abort)) {
+      control._abort = null;
+    }
+    if (!finished) {
+      // Closing twice is harmless; this covers failures before the reader ran.
+      try {
+        client.close(force: true);
+      } catch (_) {
+        // Never render external close errors or release an uncertain lease.
+      }
+    }
+  }
+}
 
 typedef _OllamaResponseEnvelope = ({
   int statusCode,
