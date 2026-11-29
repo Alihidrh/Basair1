@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:collection';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
@@ -109,6 +110,94 @@ class FakeProcess implements Process {
   }
 }
 
+class PrivateReadFailure implements Exception {
+  bool rendered = false;
+  @override
+  String toString() {
+    rendered = true;
+    return 'PRIVATE_ERROR_PAYLOAD';
+  }
+}
+
+class ThrowingListenStream extends Stream<List<int>> {
+  ThrowingListenStream(this.failure, this.privateStack);
+  final Object failure;
+  final StackTrace privateStack;
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => Error.throwWithStackTrace(failure, privateStack);
+}
+
+class ThrowingCancelStream extends Stream<List<int>> {
+  ThrowingCancelStream(this.source);
+  final Stream<List<int>> source;
+  bool cancelCalled = false;
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => ThrowingCancelSubscription(
+    source.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    ),
+    () => cancelCalled = true,
+  );
+}
+
+class ThrowingCancelSubscription implements StreamSubscription<List<int>> {
+  ThrowingCancelSubscription(this.source, this.markCancelled);
+  final StreamSubscription<List<int>> source;
+  final void Function() markCancelled;
+  @override
+  Future<void> cancel() {
+    markCancelled();
+    unawaited(source.cancel());
+    Error.throwWithStackTrace(
+      StateError('PRIVATE_CANCEL_PAYLOAD'),
+      StackTrace.fromString('PRIVATE_CANCEL_STACK'),
+    );
+  }
+
+  @override
+  void onData(void Function(List<int>)? handler) => source.onData(handler);
+  @override
+  void onError(Function? handler) => source.onError(handler);
+  @override
+  void onDone(void Function()? handler) => source.onDone(handler);
+  @override
+  void pause([Future<void>? resumeSignal]) => source.pause(resumeSignal);
+  @override
+  void resume() => source.resume();
+  @override
+  bool get isPaused => source.isPaused;
+  @override
+  Future<E> asFuture<E>([E? value]) => source.asFuture<E>(value);
+}
+
+class ThrowingByteList extends ListBase<int> {
+  @override
+  int get length => Error.throwWithStackTrace(
+    StateError('PRIVATE_CHUNK_PAYLOAD'),
+    StackTrace.fromString('PRIVATE_CHUNK_STACK'),
+  );
+  @override
+  set length(int value) => throw UnsupportedError('immutable');
+  @override
+  int operator [](int index) => 0;
+  @override
+  void operator []=(int index, int value) =>
+      throw UnsupportedError('immutable');
+}
+
 void main() {
   final target = OllamaRequestTarget.capture(null);
   final generateUri = target.generateUri;
@@ -132,6 +221,320 @@ void main() {
     }
     processes.clear();
     await root.delete(recursive: true);
+  });
+  group('Ollama reader error privacy', () {
+    const secret = 'PRIVATE_ERROR_PAYLOAD';
+    final privateStack = StackTrace.fromString('PRIVATE_STACK_PAYLOAD');
+    const model = 'error-privacy-model';
+    ({AiInferenceLease lease, OllamaInferenceRequest request}) fresh({
+      bool unload = false,
+    }) {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      if (unload) {
+        final seed = lease.prepareOllamaRequest(
+          model,
+          target: target,
+        )..markDispatched(currentEnvironmentRaw: null, requestUri: generateUri);
+        seed.observeTerminal({
+          'model': model,
+          'done': true,
+          'done_reason': 'stop',
+        });
+        seed.finishTransport();
+      }
+      final request = lease.prepareOllamaRequest(
+        model,
+        target: target,
+        unload: unload,
+      );
+      if (unload) {
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+        );
+      } else {
+        final body = request.prepareTextSubmission(prompt: secret);
+        request.markDispatched(
+          currentEnvironmentRaw: null,
+          requestUri: generateUri,
+          textPermit: body.confirmForDispatch(),
+          bodyJson: body.wireJson,
+        );
+      }
+      return (lease: lease, request: request);
+    }
+
+    String frame({bool unload = false, String text = 'جزئي'}) =>
+        '${jsonEncode({'model': model, 'done': true, 'done_reason': unload ? 'unload' : 'stop', 'response': unload ? '' : text, 'thinking': unload ? '' : 'تفكير'})}\n';
+    Future<OllamaGenerationResult> read(
+      OllamaInferenceRequest request,
+      Stream<List<int>> source, {
+      OllamaResponseControl? control,
+      void Function(String)? onText,
+      void Function(String)? onThinking,
+      Duration first = const Duration(seconds: 2),
+    }) => readOllamaGenerationResponse(
+      source,
+      request: request,
+      control: control ?? OllamaResponseControl(),
+      statusCode: 200,
+      responseUri: generateUri,
+      contentType: 'application/x-ndjson',
+      streaming: true,
+      onTextDelta: onText,
+      onThinkingDelta: onThinking,
+      firstContentTimeout: first,
+    );
+    Future<({Object error, StackTrace stack})> rejected(
+      Future<Object?> task,
+    ) async {
+      try {
+        await task;
+      } catch (e, s) {
+        return (error: e, stack: s);
+      }
+      throw StateError('Expected reader rejection');
+    }
+
+    void retained(AiInferenceLease lease) {
+      expect(lease.hasPendingOllamaRequest, isTrue);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    }
+
+    void redacted(({Object error, StackTrace stack}) result) {
+      expect(result.error.toString(), isNot(contains('PRIVATE')));
+      expect(result.stack.toString(), isNot(contains('PRIVATE')));
+      expect(result.stack.toString(), isEmpty);
+    }
+
+    test(
+      'source errors do not expose their object or supplied stack',
+      () async {
+        final f = fresh();
+        final original = StateError(secret);
+        final result = await rejected(
+          read(f.request, Stream.error(original, privateStack)),
+        );
+        redacted(result);
+        expect(identical(result.error, original), isFalse);
+        expect(
+          (result.error as OllamaResponseFailure).kind,
+          OllamaResponseFailureKind.source,
+        );
+        retained(f.lease);
+      },
+    );
+    test('synchronous listen failures are scrubbed too', () async {
+      final f = fresh();
+      final result = await rejected(
+        read(f.request, ThrowingListenStream(StateError(secret), privateStack)),
+      );
+      redacted(result);
+      retained(f.lease);
+    });
+    test(
+      'text callback errors suppress thinking and private details',
+      () async {
+        final f = fresh();
+        var thoughts = 0;
+        final result = await rejected(
+          read(
+            f.request,
+            Stream.value(utf8.encode(frame())),
+            onText: (_) =>
+                Error.throwWithStackTrace(StateError(secret), privateStack),
+            onThinking: (_) => thoughts++,
+          ),
+        );
+        redacted(result);
+        expect(thoughts, 0);
+        expect(
+          (result.error as OllamaResponseFailure).kind,
+          OllamaResponseFailureKind.callback,
+        );
+        retained(f.lease);
+      },
+    );
+    test('thinking callback errors keep delivered text provisional', () async {
+      final f = fresh();
+      final text = <String>[];
+      final result = await rejected(
+        read(
+          f.request,
+          Stream.value(utf8.encode(frame())),
+          onText: text.add,
+          onThinking: (_) =>
+              Error.throwWithStackTrace(StateError(secret), privateStack),
+        ),
+      );
+      redacted(result);
+      expect(text, ['جزئي']);
+      retained(f.lease);
+    });
+    test('source error toString is never invoked during redaction', () async {
+      final f = fresh();
+      final original = PrivateReadFailure();
+      final result = await rejected(
+        read(f.request, Stream.error(original, privateStack)),
+      );
+      redacted(result);
+      expect(original.rendered, isFalse);
+      retained(f.lease);
+    });
+    test('callback exception toString is never invoked', () async {
+      final f = fresh();
+      final original = PrivateReadFailure();
+      final result = await rejected(
+        read(
+          f.request,
+          Stream.value(utf8.encode(frame())),
+          onText: (_) => Error.throwWithStackTrace(original, privateStack),
+        ),
+      );
+      redacted(result);
+      expect(original.rendered, isFalse);
+      retained(f.lease);
+    });
+    test(
+      'externally forged timeout or cancellation is not trusted as local control',
+      () async {
+        for (final error in <Object>[TimeoutException(secret), AiCancelled()]) {
+          final f = fresh();
+          final result = await rejected(
+            read(f.request, Stream.error(error, privateStack)),
+          );
+          redacted(result);
+          expect(result.error, isNot(isA<TimeoutException>()));
+          expect(result.error, isNot(isA<AiCancelled>()));
+          retained(f.lease);
+        }
+      },
+    );
+    test(
+      'format exceptions from callbacks do not retain sources or stacks',
+      () async {
+        final f = fresh();
+        final result = await rejected(
+          read(
+            f.request,
+            Stream.value(utf8.encode(frame())),
+            onThinking: (_) => Error.throwWithStackTrace(
+              const FormatException(secret, secret),
+              privateStack,
+            ),
+          ),
+        );
+        redacted(result);
+        retained(f.lease);
+      },
+    );
+    test(
+      'processing failures from custom byte lists cannot leak details',
+      () async {
+        final f = fresh();
+        final result = await rejected(
+          read(f.request, Stream.value(ThrowingByteList())),
+        );
+        redacted(result);
+        retained(f.lease);
+      },
+    );
+    test(
+      'source failure after unload terminal still prevents lease release',
+      () async {
+        final f = fresh(unload: true);
+        final source = StreamController<List<int>>();
+        final task = rejected(read(f.request, source.stream));
+        source.add(utf8.encode(frame(unload: true)));
+        source.addError(StateError(secret), privateStack);
+        final result = await task;
+        redacted(result);
+        retained(f.lease);
+        await source.close();
+      },
+    );
+    test(
+      'redacted errors free only reader control for an independent request',
+      () async {
+        final a = fresh(), b = fresh();
+        final control = OllamaResponseControl();
+        final result = await rejected(
+          read(
+            a.request,
+            Stream.error(StateError(secret), privateStack),
+            control: control,
+          ),
+        );
+        redacted(result);
+        expect(
+          (await read(
+            b.request,
+            Stream.value(utf8.encode(frame())),
+            control: control,
+          )).text,
+          'جزئي',
+        );
+        retained(a.lease);
+        expect(b.lease.hasPendingOllamaRequest, isFalse);
+        expect(b.lease.ollamaMayBeResident, isTrue);
+      },
+    );
+    test(
+      'synchronous cancel cleanup cannot replace failure or success',
+      () async {
+        for (final cancel in [true, false]) {
+          final f = fresh();
+          final source = StreamController<List<int>>();
+          final wrapper = ThrowingCancelStream(source.stream);
+          final control = OllamaResponseControl();
+          final task = read(f.request, wrapper, control: control);
+          if (cancel) {
+            final pending = rejected(task);
+            control.cancel();
+            final result = await pending;
+            expect(result.error, isA<AiCancelled>());
+            redacted(result);
+            retained(f.lease);
+            await source.close();
+          } else {
+            source.add(utf8.encode(frame()));
+            await source.close();
+            expect((await task).text, 'جزئي');
+            expect(f.lease.hasPendingOllamaRequest, isFalse);
+            expect(f.lease.ollamaMayBeResident, isTrue);
+            expect(f.lease.release, throwsStateError);
+          }
+          expect(wrapper.cancelCalled, isTrue);
+        }
+      },
+    );
+    test(
+      'local cancellation and deadline remain recognizable without raw stacks',
+      () async {
+        final a = fresh();
+        final cancelled = OllamaResponseControl()..cancel();
+        final cancelResult = await rejected(
+          read(a.request, const Stream.empty(), control: cancelled),
+        );
+        expect(cancelResult.error, isA<AiCancelled>());
+        redacted(cancelResult);
+        retained(a.lease);
+        final b = fresh();
+        final source = StreamController<List<int>>();
+        final timeoutResult = await rejected(
+          read(
+            b.request,
+            source.stream,
+            first: const Duration(milliseconds: 20),
+          ),
+        );
+        expect(timeoutResult.error, isA<TimeoutException>());
+        redacted(timeoutResult);
+        retained(b.lease);
+        await source.close();
+      },
+    );
   });
   group('approved Ollama response framing', () {
     const model = 'framing-model';
@@ -1574,7 +1977,13 @@ void main() {
             body(line(frame(done: true, text: 'partial'))),
             onText: (_) => f.request.finishTransport(),
           ),
-          throwsStateError,
+          throwsA(
+            isA<OllamaResponseFailure>().having(
+              (e) => e.kind,
+              'callback failure',
+              OllamaResponseFailureKind.callback,
+            ),
+          ),
         );
         retained(f.lease);
       },
@@ -1695,7 +2104,13 @@ void main() {
             body(line(frame(done: true, text: 'partial'))),
             onText: (_) => throw StateError('consumer'),
           ),
-          throwsStateError,
+          throwsA(
+            isA<OllamaResponseFailure>().having(
+              (e) => e.kind,
+              'callback failure',
+              OllamaResponseFailureKind.callback,
+            ),
+          ),
         );
         retained(f.lease);
       },
@@ -1707,7 +2122,16 @@ void main() {
         final f = fresh(unload: true);
         final source = StreamController<List<int>>();
         final task = read(f.request, source.stream);
-        final expectation = expectLater(task, throwsStateError);
+        final expectation = expectLater(
+          task,
+          throwsA(
+            isA<OllamaResponseFailure>().having(
+              (e) => e.kind,
+              'source failure',
+              OllamaResponseFailureKind.source,
+            ),
+          ),
+        );
         source.add(
           utf8.encode(line({...frame(done: true), 'done_reason': 'unload'})),
         );

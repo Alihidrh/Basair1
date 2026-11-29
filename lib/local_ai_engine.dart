@@ -505,6 +505,24 @@ class OllamaResponseControl {
   }
 }
 
+/// Safe categories only: no external error object, message, cause or stack.
+enum OllamaResponseFailureKind { source, callback, processing }
+
+final class OllamaResponseFailure implements Exception {
+  const OllamaResponseFailure._(this.kind);
+  final OllamaResponseFailureKind kind;
+
+  @override
+  String toString() => switch (kind) {
+    OllamaResponseFailureKind.source =>
+      'تعذر قراءة مصدر استجابة Ollama؛ يبقى الحجز محفوظًا',
+    OllamaResponseFailureKind.callback =>
+      'تعذر عرض جزء من استجابة Ollama؛ يبقى الحجز محفوظًا',
+    OllamaResponseFailureKind.processing =>
+      'تعذرت معالجة استجابة Ollama؛ يبقى الحجز محفوظًا',
+  };
+}
+
 /// Protocol completion only, not citation approval or runtime/weight identity.
 class OllamaGenerationResult {
   OllamaGenerationResult._(
@@ -556,6 +574,9 @@ const _ollamaTimingKeys = {
 /// Synchronous delta callbacks are provisional, never a persistence/approval
 /// hook. No successful result before terminal AND clean EOF. Async callback
 /// side effects are outside this reader and must not drive transport ownership.
+/// Reader failures expose safe categories and an empty stack, never external
+/// exception values. This cannot erase provisional text already shown to callers
+/// or capture errors from asynchronous callback work outside this contract.
 Future<OllamaGenerationResult> readOllamaGenerationResponse(
   Stream<List<int>> bytes, {
   required OllamaInferenceRequest request,
@@ -607,26 +628,31 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
   Timer? idle, wall;
   var finished = false, received = 0, frames = 0, outputChars = 0;
 
-  void fail(Object error, StackTrace stack) {
+  void fail(Object error, {bool localControl = false}) {
     if (finished) return;
     finished = true;
     idle?.cancel();
     wall?.cancel();
     request._rejectResponse(owner);
     request._finishTransport(owner);
-    // jsonDecode/UTF-8 errors may carry the raw response as FormatException
-    // source. Do not leak model text, native thinking or unknown field values.
-    done.completeError(
-      error is FormatException
-          ? const FormatException(
-              'استجابة Ollama غير معتمدة؛ يبقى النص جزئيًا والحجز محفوظًا',
-            )
-          : error,
-      stack,
-    );
+    // Boundaries below never retain/render external errors or their stacks.
+    // Only cancellation/deadlines created here preserve their control type.
+    final Object safeError;
+    if (localControl || error is OllamaResponseFailure) {
+      safeError = error;
+    } else if (error is FormatException) {
+      safeError = const FormatException(
+        'استجابة Ollama غير معتمدة؛ يبقى النص جزئيًا والحجز محفوظًا',
+      );
+    } else {
+      safeError = const OllamaResponseFailure._(
+        OllamaResponseFailureKind.processing,
+      );
+    }
+    done.completeError(safeError, StackTrace.empty);
   }
 
-  void abort() => fail(AiCancelled(), StackTrace.current);
+  void abort() => fail(AiCancelled(), localControl: true);
   void arm(Duration duration) {
     idle?.cancel();
     idle = Timer(
@@ -636,9 +662,18 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
           'توقفت استجابة Ollama؛ النص الظاهر جزئي والحجز باقٍ',
           duration,
         ),
-        StackTrace.current,
+        localControl: true,
       ),
     );
+  }
+
+  void publish(void Function(String)? callback, String value) {
+    if (callback == null) return;
+    try {
+      callback(value);
+    } catch (_) {
+      throw const OllamaResponseFailure._(OllamaResponseFailureKind.callback);
+    }
   }
 
   void parseLine() {
@@ -747,13 +782,16 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
     text.write(chunk);
     thinking.write(thought);
     if (chunk.isNotEmpty || thought.isNotEmpty || isDone) arm(idleTimeout);
-    if (chunk.isNotEmpty) onTextDelta?.call(chunk);
-    if (!finished && thought.isNotEmpty) onThinkingDelta?.call(thought);
+    if (chunk.isNotEmpty) publish(onTextDelta, chunk);
+    if (!finished && thought.isNotEmpty) publish(onThinkingDelta, thought);
   }
 
   control._abort = abort;
   try {
-    if (control.cancelled) throw AiCancelled();
+    if (control.cancelled) {
+      abort();
+      return await done.future;
+    }
     if (responseUri != request.target.generateUri) {
       throw const FormatException('عنوان الاستجابة لا يطابق الطلب المحجوز');
     }
@@ -775,66 +813,72 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
       totalTimeout,
       () => fail(
         TimeoutException('تجاوزت استجابة Ollama المهلة الكلية', totalTimeout),
-        StackTrace.current,
+        localControl: true,
       ),
     );
-    subscription = bytes.listen(
-      (chunk) {
-        if (finished) return;
-        try {
-          request._checkActive(owner);
-          received += chunk.length;
-          if (received > maxBytes) {
-            throw const FormatException('استجابة Ollama كبيرة');
-          }
-          for (final byte in chunk) {
-            if (finished) break;
-            if (byte < 0 || byte > 255) {
-              throw const FormatException('بايت غير صالح');
-            }
-            if (streaming && byte == 10) {
-              parseLine();
-              continue;
-            }
-            line.add(byte);
-            if (line.length > maxLineBytes) {
-              throw const FormatException('سطر Ollama كبير');
-            }
-          }
-        } catch (e, stack) {
-          fail(e, stack);
-        }
-      },
-      onError: (Object e, StackTrace stack) => fail(e, stack),
-      onDone: () {
-        if (finished) return;
-        try {
-          parseLine();
+    try {
+      subscription = bytes.listen(
+        (chunk) {
           if (finished) return;
-          if (terminal == null) {
-            throw const FormatException('انتهت الاستجابة دون نهاية معتمدة');
+          try {
+            request._checkActive(owner);
+            received += chunk.length;
+            if (received > maxBytes) {
+              throw const FormatException('استجابة Ollama كبيرة');
+            }
+            for (final byte in chunk) {
+              if (finished) break;
+              if (byte < 0 || byte > 255) {
+                throw const FormatException('بايت غير صالح');
+              }
+              if (streaming && byte == 10) {
+                parseLine();
+                continue;
+              }
+              line.add(byte);
+              if (line.length > maxLineBytes) {
+                throw const FormatException('سطر Ollama كبير');
+              }
+            }
+          } catch (e) {
+            fail(e);
           }
-          request._finishTransport(owner);
-          finished = true;
-          idle?.cancel();
-          wall?.cancel();
-          done.complete(
-            OllamaGenerationResult._(
-              text.toString(),
-              thinking.toString(),
-              terminal!['done_reason'] as String,
-              request.target,
-              timings,
-            ),
-          );
-        } catch (e, stack) {
-          fail(e, stack);
-        }
-      },
-    );
+        },
+        onError: (Object _, StackTrace _) => fail(
+          const OllamaResponseFailure._(OllamaResponseFailureKind.source),
+        ),
+        onDone: () {
+          if (finished) return;
+          try {
+            parseLine();
+            if (finished) return;
+            if (terminal == null) {
+              throw const FormatException('انتهت الاستجابة دون نهاية معتمدة');
+            }
+            request._finishTransport(owner);
+            finished = true;
+            idle?.cancel();
+            wall?.cancel();
+            done.complete(
+              OllamaGenerationResult._(
+                text.toString(),
+                thinking.toString(),
+                terminal!['done_reason'] as String,
+                request.target,
+                timings,
+              ),
+            );
+          } catch (e) {
+            fail(e);
+          }
+        },
+      );
+    } catch (_) {
+      fail(const OllamaResponseFailure._(OllamaResponseFailureKind.source));
+    }
     return await done.future;
-  } catch (e, stack) {
-    if (!finished) fail(e, stack);
+  } catch (e) {
+    if (!finished) fail(e);
     return await done.future;
   } finally {
     idle?.cancel();
@@ -842,9 +886,15 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
     if (identical(control._abort, abort)) control._abort = null;
     // A hostile/custom stream may never complete its cancel Future. Detach the
     // listener without letting that future keep this operation or its control.
-    unawaited(
-      subscription?.cancel().catchError((Object _) {}) ?? Future<void>.value(),
-    );
+    try {
+      unawaited(
+        subscription?.cancel().catchError((Object _) {}) ??
+            Future<void>.value(),
+      );
+    } catch (_) {
+      // A custom subscription may throw synchronously from cancel as well.
+      // Cleanup must not leak its exception or replace the settled result.
+    }
   }
 }
 
