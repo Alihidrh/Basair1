@@ -221,7 +221,8 @@ def create_package(root, archive, evidence=()):
         extra[name] = path.read_bytes()
     guide = ('هذه حزمة مصدر بصائر كاملة وفق commit المرفق، وليست EXE أو بناء Windows معتمدًا.\n'
              'المصدر والأصول وسكربتات Windows والاختبارات في جذر الحزمة.\n'
-             'تحتاج Flutter/Dart وGit وPython3.10+ لأداة الحزم، وعلى Windows أدوات C++ المناسبة.\n'
+             'للتطوير: Flutter/Dart وأدوات C++ المناسبة على Windows؛ وللتاريخ/التحقق Git وPython3.10+.\n'
+             'Python أداة حزم/تحقق اختيارية للمطور وليست متطلب تشغيل جديدًا لتطبيق بصائر.\n'
              'راجع README_ابدأ_هنا.md وSETUP_WINDOWS.bat ثم BUILD_WINDOWS.bat.\n'
              'SDK وأوزان النماذج والمحركات الخارجية وقاعدة المستخدم والاعتمادات غير مضمنة.\n'
              'bootstrap.sqlite.gz أصل تهيئة متتبع وليس قاعدة المستخدم.\n'
