@@ -214,8 +214,9 @@ class _OllamaPayloadBudget {
   int remaining = 64 * 1024;
   void consume(int units) {
     remaining -= units;
-    if (remaining < 0)
+    if (remaining < 0) {
       throw const FormatException('خيارات النصوص أكبر من الحد');
+    }
   }
 }
 
