@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'ai_model_identity.dart';
 import 'ai_runtime_identity.dart';
+import 'ai_environment.dart' show AiEnvironment, ollamaEndpoint;
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -43,6 +44,1080 @@ Future<void> verifyAiModel(
   }
 }
 
+/// In-process admission only: no OS lock, model identity, or remote unload proof.
+/// Future generation backends must share [AiInferenceCoordinator.shared] and
+/// retain their lease until resident models/requests are confirmed stopped.
+enum AiInferenceEngine { llamaCpp, ollama }
+
+class AiInferenceCoordinator {
+  static final shared = AiInferenceCoordinator();
+  AiInferenceLease? _active;
+
+  AiInferenceEngine? get activeEngine => _active?.engine;
+
+  /// Synchronous acquisition: no queued work or automatic backend switching.
+  AiInferenceLease acquire(AiInferenceEngine engine) {
+    if (_active != null) {
+      throw StateError(
+        'هناك محرك محجوز داخل بصائر؛ أنهِ المهمة وفرّغ نماذجه قبل تشغيل محرك آخر. لا يجري إيقاف خادم خارجي تلقائيًا.',
+      );
+    }
+    return _active = AiInferenceLease._(this, engine);
+  }
+}
+
+/// Immutable routing/configuration snapshot only, NOT a server identity,
+/// permission grant, DNS pin, weight binding or proof of remote execution.
+/// Capture the exact raw environment value read from AiEnvironmentStore.
+class OllamaRequestTarget {
+  OllamaRequestTarget._(this._environmentRaw, this.endpoint);
+
+  factory OllamaRequestTarget.capture(String? environmentRaw) {
+    if (environmentRaw != null && environmentRaw.length > 64 * 1024) {
+      throw const FormatException('إعداد البيئة أكبر من حد ربط الطلب');
+    }
+    // Never echo raw settings or parser sources: unknown fields may be private.
+    try {
+      final environment = environmentRaw == null
+          ? AiEnvironment()
+          : AiEnvironment.decode(environmentRaw);
+      return OllamaRequestTarget._(
+        environmentRaw,
+        ollamaEndpoint(environment.endpoint),
+      );
+    } catch (_) {
+      throw const FormatException('إعداد البيئة غير صالح لربط الطلب');
+    }
+  }
+
+  final String? _environmentRaw;
+  final Uri endpoint;
+  Uri get generateUri => endpoint.replace(path: '/api/generate');
+
+  bool _sameAs(OllamaRequestTarget other) =>
+      endpoint == other.endpoint && _environmentRaw == other._environmentRaw;
+
+  /// The future sender must re-read settings immediately before dispatch, use
+  /// its actual request URI and disable redirects. This does not perform IO or
+  /// close the DB-read/send race; do not manufacture these arguments from this
+  /// snapshot instead of observing the adapter's actual state.
+  void _checkDispatch(String? currentEnvironmentRaw, Uri requestUri) {
+    if (currentEnvironmentRaw != _environmentRaw || requestUri != generateUri) {
+      throw StateError('تغيرت بيئة الطلب أو عنوانه؛ لم يعتمد الإرسال');
+    }
+  }
+}
+
+/// Frozen /api/generate text body. This is not a sender, server identity,
+/// content approval, or permission to use a different body/endpoint/model.
+class OllamaTextSubmission {
+  OllamaTextSubmission._(
+    this._request,
+    this.wireJson,
+    this.wireBytes,
+    this.streaming,
+  );
+  final OllamaInferenceRequest _request;
+  final String wireJson;
+  final List<int> wireBytes;
+
+  /// Response framing is pinned to the same stream flag frozen in wireJson.
+  final bool streaming;
+  OllamaTextPermit? _permit;
+  bool _denied = false, _reviewing = false;
+  OllamaRequestTarget get target => _request.target;
+  String get model => _request.model;
+  int get byteLength => wireBytes.length;
+
+  void _checkUnsent() {
+    _request._checkActive();
+    if (_request._dispatched ||
+        !identical(_request._textSubmission, this) ||
+        _denied) {
+      throw StateError('حزمة النصوص قديمة أو ملغاة أو بدأ إرسالها');
+    }
+  }
+
+  /// Trusted UI boundary: call ONLY for an explicit user confirmation after
+  /// showing destination and the frozen body. This method cannot attest a
+  /// human gesture against arbitrary application code in the same isolate.
+  OllamaTextPermit confirmForDispatch({
+    Duration validFor = const Duration(minutes: 2),
+  }) {
+    _checkUnsent();
+    if (_reviewing ||
+        _permit != null ||
+        validFor <= Duration.zero ||
+        validFor > const Duration(minutes: 2)) {
+      throw StateError('يلزم إذن جديد محدود لطلب جديد؛ لا يجدد الإذن نفسه');
+    }
+    return _permit = OllamaTextPermit._(this, validFor);
+  }
+
+  /// Single concurrent review; dismiss/decline/error permanently denies this
+  /// frozen submission. A delayed approval cannot revive an abandoned request.
+  Future<OllamaTextPermit?> review(
+    Future<bool?> Function(OllamaTextSubmission) showDecision,
+  ) async {
+    _checkUnsent();
+    if (_reviewing || _permit != null) {
+      throw StateError('مراجعة الإذن قائمة أو انتهت');
+    }
+    _reviewing = true;
+    try {
+      final yes = await showDecision(this);
+      _checkUnsent();
+      if (yes != true) {
+        deny();
+        return null;
+      }
+      return _permit = OllamaTextPermit._(this, const Duration(minutes: 2));
+    } catch (_) {
+      deny();
+      rethrow;
+    } finally {
+      _reviewing = false;
+    }
+  }
+
+  /// Sticky denial/revocation only. After dispatch it cannot cancel the server
+  /// or release admission; transport cancellation remains a separate action.
+  void deny() {
+    _denied = true;
+    _permit?.revoke();
+  }
+}
+
+/// One-use, request-owned, monotonic-lived UI decision; never persisted.
+class OllamaTextPermit {
+  OllamaTextPermit._(this._submission, this._validFor);
+  final OllamaTextSubmission _submission;
+  final Duration _validFor;
+  final Stopwatch _age = Stopwatch()..start();
+  bool _revoked = false, _consumed = false;
+  bool get usable =>
+      !_revoked &&
+      !_consumed &&
+      !_submission._denied &&
+      !_submission._request._settled &&
+      !_submission._request._dispatched &&
+      identical(
+        _submission._request._lease._ollamaRequest,
+        _submission._request,
+      ) &&
+      _age.elapsed < _validFor;
+  void revoke() => _revoked = true;
+  void _consume(OllamaInferenceRequest request, String? actualBody) {
+    _submission._checkUnsent();
+    if (!usable ||
+        !identical(_submission._request, request) ||
+        actualBody != _submission.wireJson) {
+      throw StateError('إذن النصوص غير صالح لهذا الطلب أو الجسم');
+    }
+    _consumed = true;
+  }
+}
+
+class _OllamaPayloadBudget {
+  int remaining = 64 * 1024;
+  void consume(int units) {
+    remaining -= units;
+    if (remaining < 0) {
+      throw const FormatException('خيارات النصوص أكبر من الحد');
+    }
+  }
+}
+
+void _validateOllamaPayloadValue(
+  Object? value, [
+  int depth = 0,
+  _OllamaPayloadBudget? shared,
+]) {
+  final budget = shared ?? _OllamaPayloadBudget();
+  budget.consume(8);
+  if (depth > 6) {
+    throw const FormatException('خيارات النصوص متداخلة أكثر من الحد');
+  }
+  if (value == null || value is bool) return;
+  if (value is num && value.isFinite && value.abs() <= 9223372036854775807) {
+    return;
+  }
+  if (value is String && value.length <= 8192 && _wellFormedOllamaText(value)) {
+    budget.consume(value.length);
+    return;
+  }
+  if (value is List && value.length <= 128) {
+    for (final item in value) {
+      _validateOllamaPayloadValue(item, depth + 1, budget);
+    }
+    return;
+  }
+  if (value is Map && value.length <= 64) {
+    for (final entry in value.entries) {
+      if (entry.key is! String ||
+          !_validOllamaLifecycleText(entry.key) ||
+          !_wellFormedOllamaText(entry.key as String)) {
+        throw const FormatException('مفتاح خيار نصوص غير صالح');
+      }
+      budget.consume((entry.key as String).length);
+      _validateOllamaPayloadValue(entry.value, depth + 1, budget);
+    }
+    return;
+  }
+  throw const FormatException('قيمة خيار نصوص غير صالحة؛ لم يعتمد الجسم');
+}
+
+/// Opaque ownership token; stale/double release cannot free a newer owner.
+class AiInferenceLease {
+  AiInferenceLease._(this._coordinator, this.engine);
+  final AiInferenceCoordinator _coordinator;
+  final AiInferenceEngine engine;
+  OllamaInferenceRequest? _ollamaRequest;
+  String? _ollamaModel;
+  OllamaRequestTarget? _ollamaTarget;
+  bool _ollamaMayBeResident = false;
+
+  bool get hasPendingOllamaRequest => _ollamaRequest != null;
+  bool get ollamaMayBeResident => _ollamaMayBeResident;
+
+  /// Adapter-side lifecycle contract only; sends no HTTP and attests no server,
+  /// weight identity or shutdown. Pins routing/configuration for this lease;
+  /// the future connector must observe its actual request/response and settings.
+  /// Never use this for metadata reads, which do not load models.
+  OllamaInferenceRequest prepareOllamaRequest(
+    String model, {
+    required OllamaRequestTarget target,
+    bool unload = false,
+  }) {
+    if (!identical(_coordinator._active, this) ||
+        engine != AiInferenceEngine.ollama ||
+        _ollamaRequest != null) {
+      throw StateError('حجز Ollama غير نشط أو له طلب معلّق');
+    }
+    if (!_validOllamaLifecycleText(model) ||
+        (_ollamaModel != null && model != _ollamaModel)) {
+      throw ArgumentError('يلزم اسم النموذج نفسه دون تخمين مرادفات');
+    }
+    if (_ollamaTarget != null && !_ollamaTarget!._sameAs(target)) {
+      throw StateError('لا يبدل عنوان Ollama أو إعداد البيئة داخل الحجز');
+    }
+    if (unload && !_ollamaMayBeResident) {
+      throw StateError('لا يرسل تفريغ لنموذج لم يبدأ تحميله عبر هذا الحجز');
+    }
+    _ollamaModel = model;
+    _ollamaTarget = target;
+    return _ollamaRequest = OllamaInferenceRequest._(
+      this,
+      model,
+      unload,
+      target,
+    );
+  }
+
+  void release() {
+    if (!identical(_coordinator._active, this)) return;
+    if (hasPendingOllamaRequest || ollamaMayBeResident) {
+      throw StateError(
+        'يبقى الحجز: الطلب معلّق أو لم يعتمد انتهاء التفريغ. قطع الاتصال أو قائمة إقامة فارغة ليسا تأكيدًا.',
+      );
+    }
+    _coordinator._active = null;
+  }
+}
+
+bool _validOllamaLifecycleText(Object? value) =>
+    value is String &&
+    value.isNotEmpty &&
+    value.length <= 512 &&
+    value.trim() == value &&
+    !RegExp(r'[\x00-\x1f\x7f]').hasMatch(value);
+
+/// Opaque request ownership, not a network client or a remote unload receipt.
+/// Completion requires BOTH a validated terminal response and drained transport.
+/// A malformed response poisons this token; no reset/force-release is offered.
+/// Socket cancellation/timeout alone leaves an unresolved request and its lease.
+class OllamaInferenceRequest {
+  OllamaInferenceRequest._(this._lease, this.model, this.unload, this.target);
+  final AiInferenceLease _lease;
+  final String model;
+  final bool unload;
+  final OllamaRequestTarget target;
+  bool _dispatched = false;
+  bool _terminal = false;
+  bool _transportClosed = false;
+  bool _invalidResponse = false;
+  bool _settled = false;
+  Object? _responseOwner;
+  OllamaTextSubmission? _textSubmission;
+
+  /// Freeze the full text body BEFORE consent. Only /api/generate text is
+  /// represented; no chat tools/images/context or unreviewed extension fields.
+  /// The future HTTP adapter must use this path for ALL text-bearing sends,
+  /// then send wireBytes unchanged. Bodyless lifecycle simulation is not text
+  /// permission. Identity, recovery, capability and content/P6 gates remain.
+  OllamaTextSubmission prepareTextSubmission({
+    required String prompt,
+    String? system,
+    String? template,
+    Map<String, dynamic> options = const {},
+    bool streaming = true,
+    bool? think,
+  }) {
+    _checkActive();
+    if (unload || _dispatched || _textSubmission != null) {
+      throw StateError('لا تستبدل حزمة نصوص أو تضف نصًا للتفريغ');
+    }
+    if (!_wellFormedOllamaText(model) ||
+        prompt.isEmpty ||
+        prompt.length > 512 * 1024 ||
+        !_wellFormedOllamaText(prompt) ||
+        [system, template].any(
+          (s) =>
+              s != null && (s.length > 128 * 1024 || !_wellFormedOllamaText(s)),
+        )) {
+      throw const FormatException('نصوص الطلب غير صالحة أو تتجاوز حد المراجعة');
+    }
+    _validateOllamaPayloadValue(options);
+    final encoded = jsonEncode({
+      'model': model,
+      'prompt': prompt,
+      if (system != null) 'system': system,
+      if (template != null) 'template': template,
+      if (options.isNotEmpty) 'options': options,
+      'stream': streaming,
+      if (think != null) 'think': think,
+    });
+    final bytes = utf8.encode(encoded);
+    if (bytes.length > 1024 * 1024) {
+      throw const FormatException('جسم النصوص أكبر من حد المراجعة');
+    }
+    return _textSubmission = OllamaTextSubmission._(
+      this,
+      encoded,
+      List<int>.unmodifiable(bytes),
+      streaming,
+    );
+  }
+
+  void _checkActive([Object? responseOwner]) {
+    if (_settled ||
+        !identical(_lease._coordinator._active, _lease) ||
+        !identical(_lease._ollamaRequest, this) ||
+        (_responseOwner != null && !identical(_responseOwner, responseOwner))) {
+      throw StateError('رمز طلب قديم أو منتهٍ');
+    }
+  }
+
+  /// Call immediately before dispatch, including a possibly-failing send.
+  /// Failure after this point is uncertain, never equivalent to an unsent call.
+  void markDispatched({
+    required String? currentEnvironmentRaw,
+    required Uri requestUri,
+    OllamaTextPermit? textPermit,
+    String? bodyJson,
+  }) {
+    _checkActive();
+    if (_dispatched) throw StateError('بدأ إرسال الطلب بالفعل');
+    target._checkDispatch(currentEnvironmentRaw, requestUri);
+    if (_textSubmission != null) {
+      if (textPermit == null) throw StateError('لم توافق على حزمة النصوص');
+      textPermit._consume(this, bodyJson);
+    } else if (textPermit != null || bodyJson != null) {
+      throw StateError('يلزم تجهيز حزمة النصوص قبل الإذن والإرسال');
+    }
+    _dispatched = true;
+    _lease._ollamaMayBeResident = true;
+  }
+
+  /// Safe only before dispatch; an unsent operation cannot have loaded a model.
+  void abandonBeforeDispatch() {
+    _checkActive();
+    if (_dispatched) {
+      throw StateError('قد وصل الطلب للخادم؛ لا يُهجر كطلب غير مرسل');
+    }
+    _settled = true;
+    _lease._ollamaRequest = null;
+  }
+
+  /// The adapter must check HTTP status, framing and limits independently and
+  /// call rejectResponse on ANY error, even after a previously valid done frame.
+  /// Exact model matching is conservative: aliases are not runtime identity.
+  /// No terminal replay is accepted after transport closure/cancellation.
+  void observeTerminal(Object? response) => _observeTerminal(response);
+
+  void _observeTerminal(Object? response, [Object? owner]) {
+    _checkActive(owner);
+    if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
+    if (_invalidResponse ||
+        _terminal ||
+        _transportClosed ||
+        response is! Map ||
+        response['done'] != true ||
+        response['model'] != model ||
+        !_validOllamaLifecycleText(response['done_reason']) ||
+        (unload
+            ? (response['done_reason'] != 'unload' ||
+                  response['response'] != '')
+            : response['done_reason'] == 'unload')) {
+      _invalidResponse = true;
+      throw const FormatException('نهاية طلب Ollama غير معتمدة؛ يبقى الحجز');
+    }
+    _terminal = true;
+    _settleIfConfirmed();
+  }
+
+  void rejectResponse() => _rejectResponse();
+
+  void _rejectResponse([Object? owner]) {
+    _checkActive(owner);
+    if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
+    _invalidResponse = true;
+  }
+
+  /// Call only after all response parsing/callbacks have drained. This does not
+  /// assert server cancellation, nor allow release on EOF/disconnect alone.
+  void finishTransport() => _finishTransport();
+
+  void _finishTransport([Object? owner]) {
+    if (_settled) return;
+    _checkActive(owner);
+    if (!_dispatched) throw StateError('لم يبدأ إرسال الطلب');
+    _transportClosed = true;
+    _settleIfConfirmed();
+  }
+
+  void _settleIfConfirmed() {
+    if (!_terminal || !_transportClosed || _invalidResponse) return;
+    _settled = true;
+    _lease._ollamaRequest = null;
+    if (unload) _lease._ollamaMayBeResident = false;
+  }
+}
+
+/// Cancellation belongs to one response reader at a time, never to a server.
+class OllamaResponseControl {
+  bool _cancelled = false;
+  void Function()? _abort;
+  bool get cancelled => _cancelled;
+  void cancel() {
+    _cancelled = true;
+    _abort?.call();
+  }
+}
+
+/// Safe categories only: no external error object, message, cause or stack.
+enum OllamaResponseFailureKind { source, callback, processing }
+
+final class OllamaResponseFailure implements Exception {
+  const OllamaResponseFailure._(this.kind);
+  final OllamaResponseFailureKind kind;
+
+  @override
+  String toString() => switch (kind) {
+    OllamaResponseFailureKind.source =>
+      'تعذر قراءة مصدر استجابة Ollama؛ يبقى الحجز محفوظًا',
+    OllamaResponseFailureKind.callback =>
+      'تعذر عرض جزء من استجابة Ollama؛ يبقى الحجز محفوظًا',
+    OllamaResponseFailureKind.processing =>
+      'تعذرت معالجة استجابة Ollama؛ يبقى الحجز محفوظًا',
+  };
+}
+
+/// Protocol completion only, not citation approval or runtime/weight identity.
+class OllamaGenerationResult {
+  OllamaGenerationResult._(
+    this.text,
+    this.thinking,
+    this.doneReason,
+    this.target,
+    Map<String, int> timings,
+  ) : declaredTimings = Map.unmodifiable(timings);
+  final String text;
+  final String thinking;
+  final String doneReason;
+
+  /// Routing provenance from the request, not independently attested identity.
+  final OllamaRequestTarget target;
+  final Map<String, int> declaredTimings;
+}
+
+bool _wellFormedOllamaText(String value) {
+  for (var i = 0; i < value.length; i++) {
+    final c = value.codeUnitAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (++i == value.length) return false;
+      final low = value.codeUnitAt(i);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const _ollamaTimingKeys = {
+  'total_duration',
+  'load_duration',
+  'prompt_eval_count',
+  'prompt_eval_cached_count',
+  'prompt_eval_duration',
+  'eval_count',
+  'eval_duration',
+};
+
+/// A bounded /api/generate response reader, NOT an HTTP sender or backend.
+/// The future adapter must pass actual HTTP headers/status and the exact token
+/// dispatched for that response, including its actual response URI. Routing
+/// equality and approved text-body framing are checked; server/weight identity
+/// is not inferred or attested. Bodyless lifecycle simulation has no approved
+/// text body and still requires an explicit reader mode; it is not text consent.
+/// Synchronous delta callbacks are provisional, never a persistence/approval
+/// hook. No successful result before terminal AND clean EOF. Async callback
+/// side effects are outside this reader and must not drive transport ownership.
+/// Reader failures expose safe categories and an empty stack, never external
+/// exception values. This cannot erase provisional text already shown to callers
+/// or capture errors from asynchronous callback work outside this contract.
+/// The trusted transport adapter must supply ALL Content-Encoding field values,
+/// the actual response compression state, and the uncompressed byte length
+/// (null ONLY if absent/unknown; normalize HttpClientResponse's -1 to null).
+/// It must disable automatic decompression and pass the untransformed byte
+/// stream. Only absent encoding or one identity token is supported. These
+/// observations are not server identity, a wire-header parser, or an HTTP sender.
+Future<OllamaGenerationResult> readOllamaGenerationResponse(
+  Stream<List<int>> bytes, {
+  required OllamaInferenceRequest request,
+  required OllamaResponseControl control,
+  required int statusCode,
+  required Uri responseUri,
+  required String contentType,
+  required List<String> contentEncodings,
+  required HttpClientResponseCompressionState compressionState,
+  required int? contentLength,
+  required bool streaming,
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
+}) => _readOllamaGenerationResponse(
+  bytes,
+  request: request,
+  control: control,
+  responseUri: responseUri,
+  streaming: streaming,
+  firstContentTimeout: firstContentTimeout,
+  idleTimeout: idleTimeout,
+  totalTimeout: totalTimeout,
+  maxBytes: maxBytes,
+  maxLineBytes: maxLineBytes,
+  maxOutputChars: maxOutputChars,
+  maxFrames: maxFrames,
+  onTextDelta: onTextDelta,
+  onThinkingDelta: onThinkingDelta,
+  captureEnvelope: () => (
+    statusCode: statusCode,
+    contentType: contentType,
+    contentEncodings: contentEncodings,
+    compressionState: compressionState,
+    contentLength: contentLength,
+  ),
+);
+
+/// Read an already-received dart:io response without manufacturing its envelope.
+/// Does NOT send, follow redirects, or attest the response URI/server/weights.
+/// Without ownedClient, lifetime remains entirely the caller's responsibility.
+/// Passing ownedClient transfers an EXCLUSIVE, per-request client only after
+/// reader preconditions/ownership succeed. It is force-closed once in finally on
+/// success, failure, cancellation or timeout; precondition rejection leaves it
+/// with the caller. Never pass a shared client. The response/client association
+/// is trusted input, not an attestation against arbitrary code in this isolate.
+/// Closing a socket is not remote cancellation, unloading, or lease release.
+/// The sender must disable redirects and automatic decompression BEFORE dispatch,
+/// observe its actual response URI and enforce text permission/P6/identity/recovery.
+/// It must also close its client on errors before ownership transfer. Rejecting
+/// a redirect history here cannot undo any data a misconfigured sender leaked.
+/// Metadata is inspected only after reader ownership and URI/mode validation;
+/// an unread rejected response is not drained or treated as an unload proof.
+Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
+  HttpClientResponse response, {
+  required OllamaInferenceRequest request,
+  required OllamaResponseControl control,
+  required Uri responseUri,
+  required bool streaming,
+  HttpClient? ownedClient,
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
+}) => _readOllamaGenerationResponse(
+  response,
+  request: request,
+  control: control,
+  responseUri: responseUri,
+  streaming: streaming,
+  firstContentTimeout: firstContentTimeout,
+  idleTimeout: idleTimeout,
+  totalTimeout: totalTimeout,
+  maxBytes: maxBytes,
+  maxLineBytes: maxLineBytes,
+  maxOutputChars: maxOutputChars,
+  maxFrames: maxFrames,
+  onTextDelta: onTextDelta,
+  onThinkingDelta: onThinkingDelta,
+  captureEnvelope: () => _captureOllamaHttpEnvelope(response),
+  closeOwnedClient: ownedClient == null
+      ? null
+      : () => ownedClient.close(force: true),
+);
+
+typedef _OllamaResponseEnvelope = ({
+  int statusCode,
+  String contentType,
+  List<String> contentEncodings,
+  HttpClientResponseCompressionState compressionState,
+  int? contentLength,
+});
+
+bool _singleHttpToken(String value, String token) {
+  if (value.length > 64) return false;
+  final match = RegExp(
+    '[ \t]*$token[ \t]*',
+    caseSensitive: false,
+  ).matchAsPrefix(value);
+  return match != null && match.end == value.length;
+}
+
+_OllamaResponseEnvelope _captureOllamaHttpEnvelope(
+  HttpClientResponse response,
+) {
+  if (response.redirects.isNotEmpty) {
+    throw const FormatException('إعادة توجيه استجابة Ollama غير معتمدة');
+  }
+  final headers = response.headers;
+  final types = headers[HttpHeaders.contentTypeHeader];
+  if (types == null || types.length != 1 || types.single.length > 256) {
+    throw const FormatException('يلزم نوع محتوى واحد محدود لاستجابة Ollama');
+  }
+  final lengths = headers[HttpHeaders.contentLengthHeader];
+  final transfers = headers[HttpHeaders.transferEncodingHeader];
+  if (transfers != null &&
+      (transfers.length != 1 ||
+          !_singleHttpToken(transfers.single, 'chunked') ||
+          lengths != null)) {
+    throw const FormatException('تأطير نقل استجابة Ollama غير معتمد');
+  }
+  // dart:io uses -1 for unknown length. Do not hide contradictory fields or
+  // normalize other negative values into an apparently valid unknown length.
+  final observedLength = response.contentLength;
+  int? length;
+  if (lengths != null) {
+    if (lengths.length != 1 ||
+        lengths.single.isEmpty ||
+        lengths.single.length > 19) {
+      throw const FormatException('طول استجابة Ollama غير معتمد');
+    }
+    final raw = lengths.single;
+    final digits = RegExp(r'[0-9]+').matchAsPrefix(raw);
+    length = int.tryParse(raw);
+    if (digits == null ||
+        digits.end != raw.length ||
+        length == null ||
+        length < 0 ||
+        length != observedLength) {
+      throw const FormatException('طول استجابة Ollama غير متسق');
+    }
+  } else if (observedLength != -1) {
+    throw const FormatException('طول استجابة Ollama لا يطابق ترويساتها');
+  }
+  final encodings = headers[HttpHeaders.contentEncodingHeader];
+  if (encodings != null && encodings.length != 1) {
+    throw const FormatException('ترميز استجابة Ollama متعدد أو فارغ');
+  }
+  return (
+    statusCode: response.statusCode,
+    contentType: types.single,
+    contentEncodings: encodings == null ? const [] : [encodings.single],
+    compressionState: response.compressionState,
+    contentLength: length,
+  );
+}
+
+Future<OllamaGenerationResult> _readOllamaGenerationResponse(
+  Stream<List<int>> bytes, {
+  required OllamaInferenceRequest request,
+  required OllamaResponseControl control,
+  required Uri responseUri,
+  required _OllamaResponseEnvelope Function() captureEnvelope,
+  required bool streaming,
+  void Function()? closeOwnedClient,
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
+}) async {
+  if (maxBytes <= 0 ||
+      maxBytes > 8 * 1024 * 1024 ||
+      maxLineBytes <= 0 ||
+      maxLineBytes > 1024 * 1024 ||
+      maxOutputChars <= 0 ||
+      maxOutputChars > 2 * 1024 * 1024 ||
+      maxFrames <= 0 ||
+      maxFrames > 65536 ||
+      firstContentTimeout <= Duration.zero ||
+      idleTimeout <= Duration.zero ||
+      totalTimeout <= Duration.zero ||
+      totalTimeout > const Duration(minutes: 30)) {
+    throw ArgumentError('حدود قراءة Ollama غير صالحة');
+  }
+  request._checkActive();
+  if (!request._dispatched ||
+      request._transportClosed ||
+      request._terminal ||
+      request._invalidResponse ||
+      control._abort != null) {
+    throw StateError('يلزم طلب مرسل غير مقروء وتحكم غير مستخدم');
+  }
+  final owner = Object();
+  request._responseOwner = owner;
+  final done = Completer<OllamaGenerationResult>();
+  final text = StringBuffer(), thinking = StringBuffer();
+  final line = <int>[];
+  Map<String, dynamic>? terminal;
+  Map<String, int> timings = {};
+  StreamSubscription<List<int>>? subscription;
+  Timer? idle, wall;
+  var finished = false, received = 0, frames = 0, outputChars = 0;
+
+  void fail(Object error, {bool localControl = false}) {
+    if (finished) return;
+    finished = true;
+    idle?.cancel();
+    wall?.cancel();
+    request._rejectResponse(owner);
+    request._finishTransport(owner);
+    // Boundaries below never retain/render external errors or their stacks.
+    // Only cancellation/deadlines created here preserve their control type.
+    final Object safeError;
+    if (localControl || error is OllamaResponseFailure) {
+      safeError = error;
+    } else if (error is FormatException) {
+      safeError = const FormatException(
+        'استجابة Ollama غير معتمدة؛ يبقى النص جزئيًا والحجز محفوظًا',
+      );
+    } else {
+      safeError = const OllamaResponseFailure._(
+        OllamaResponseFailureKind.processing,
+      );
+    }
+    done.completeError(safeError, StackTrace.empty);
+  }
+
+  void abort() => fail(AiCancelled(), localControl: true);
+  void arm(Duration duration) {
+    idle?.cancel();
+    idle = Timer(
+      duration,
+      () => fail(
+        TimeoutException(
+          'توقفت استجابة Ollama؛ النص الظاهر جزئي والحجز باقٍ',
+          duration,
+        ),
+        localControl: true,
+      ),
+    );
+  }
+
+  void publish(void Function(String)? callback, String value) {
+    if (callback == null) return;
+    try {
+      callback(value);
+    } catch (_) {
+      throw const OllamaResponseFailure._(OllamaResponseFailureKind.callback);
+    }
+  }
+
+  void parseLine() {
+    if (finished) return;
+    // utf8.decode silently strips a leading BOM on every call. NDJSON frames
+    // must not turn a post-terminal BOM into an apparently empty line.
+    if (line.length >= 3 &&
+        line[0] == 0xef &&
+        line[1] == 0xbb &&
+        line[2] == 0xbf) {
+      throw const FormatException('علامة BOM غير مسموحة في استجابة Ollama');
+    }
+    final value = utf8.decode(line); // Reject partial/malformed UTF-8.
+    line.clear();
+    if (value.codeUnits.every((c) => c == 32 || c == 9 || c == 13 || c == 10)) {
+      return;
+    }
+    if (terminal != null || ++frames > maxFrames) {
+      throw const FormatException('بيانات بعد نهاية Ollama أو إطارات زائدة');
+    }
+    // Bound nesting BEFORE jsonDecode, including unknown fields. Brackets in
+    // quoted/escaped strings are not structure; duplicate keys are rejected.
+    final stack = <int>[];
+    final keys = <Set<String>?>[];
+    var quoted = false, escaped = false, stringStart = 0;
+    for (var i = 0; i < value.length; i++) {
+      final c = value.codeUnitAt(i);
+      if (quoted) {
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (c == 92) {
+          escaped = true;
+          continue;
+        }
+        if (c == 34) {
+          quoted = false;
+          var after = i + 1;
+          while (after < value.length && ' \t\r\n'.contains(value[after])) {
+            after++;
+          }
+          if (after < value.length &&
+              value.codeUnitAt(after) == 58 &&
+              keys.isNotEmpty &&
+              keys.last != null) {
+            final key =
+                jsonDecode(value.substring(stringStart, i + 1)) as String;
+            if (!keys.last!.add(key) || keys.last!.length > 128) {
+              throw const FormatException('مفتاح JSON مكرر أو حقول زائدة');
+            }
+          }
+        }
+      } else if (c == 34) {
+        quoted = true;
+        stringStart = i;
+      } else if (c == 123 || c == 91) {
+        stack.add(c);
+        keys.add(c == 123 ? <String>{} : null);
+        if (stack.length > 16) throw const FormatException('تداخل JSON زائد');
+      } else if (c == 125 || c == 93) {
+        if (stack.isEmpty || stack.removeLast() != (c == 125 ? 123 : 91)) {
+          throw const FormatException('بنية JSON غير صالحة');
+        }
+        keys.removeLast();
+      }
+    }
+    final decoded = jsonDecode(value);
+    if (decoded is! Map<String, dynamic> ||
+        decoded.containsKey('error') ||
+        decoded['model'] != request.model ||
+        decoded['done'] is! bool ||
+        decoded['response'] is! String ||
+        (decoded.containsKey('thinking') && decoded['thinking'] is! String)) {
+      throw const FormatException('إطار Ollama غير صالح أو خطأ من الخادم');
+    }
+    final chunk = decoded['response'] as String;
+    final thought = decoded['thinking'] as String? ?? '';
+    if (!_wellFormedOllamaText(chunk) || !_wellFormedOllamaText(thought)) {
+      throw const FormatException('نص Ollama يحتوي محارف Unicode غير مكتملة');
+    }
+    final isDone = decoded['done'] as bool;
+    final declared = <String, int>{};
+    for (final key in _ollamaTimingKeys) {
+      if (!decoded.containsKey(key)) continue;
+      final n = decoded[key];
+      if (n is! int || n < 0 || n > 0x7fffffffffffffff) {
+        throw const FormatException('قياسات Ollama المعلنة غير صالحة');
+      }
+      declared[key] = n;
+    }
+    if ((!isDone && decoded.containsKey('done_reason')) ||
+        (request.unload &&
+            (!isDone || chunk.isNotEmpty || thought.isNotEmpty))) {
+      throw const FormatException('نهاية أو محتوى تفريغ Ollama غير صالح');
+    }
+    if (isDone) {
+      request._observeTerminal(decoded, owner);
+      terminal = decoded;
+      timings = declared;
+    }
+    outputChars += chunk.length + thought.length;
+    if (outputChars > maxOutputChars) {
+      throw const FormatException('نص Ollama تجاوز الحد الآمن');
+    }
+    text.write(chunk);
+    thinking.write(thought);
+    if (chunk.isNotEmpty || thought.isNotEmpty || isDone) arm(idleTimeout);
+    if (chunk.isNotEmpty) publish(onTextDelta, chunk);
+    if (!finished && thought.isNotEmpty) publish(onThinkingDelta, thought);
+  }
+
+  control._abort = abort;
+  try {
+    if (control.cancelled) {
+      abort();
+      return await done.future;
+    }
+    if (responseUri != request.target.generateUri) {
+      throw const FormatException('عنوان الاستجابة لا يطابق الطلب المحجوز');
+    }
+    final submission = request._textSubmission;
+    if (submission != null && submission.streaming != streaming) {
+      throw const FormatException(
+        'نمط الاستجابة لا يطابق حزمة النصوص المعتمدة',
+      );
+    }
+    final (
+      :statusCode,
+      :contentType,
+      :contentEncodings,
+      :compressionState,
+      :contentLength,
+    ) = captureEnvelope();
+    // Check the envelope after claiming this reader, before listen or deltas.
+    // Do not silently accept a client-decoded body: Content-Length must describe
+    // the same bytes that this reader counts. Never echo untrusted headers.
+    if (compressionState != HttpClientResponseCompressionState.notCompressed ||
+        contentEncodings.length > 1) {
+      throw const FormatException('ضغط استجابة Ollama غير مدعوم');
+    }
+    if (contentEncodings.isNotEmpty) {
+      final encoding = contentEncodings.single;
+      final identity = encoding.length <= 64
+          ? RegExp(
+              r'[ \t]*identity[ \t]*',
+              caseSensitive: false,
+            ).matchAsPrefix(encoding)
+          : null;
+      if (identity == null || identity.end != encoding.length) {
+        throw const FormatException('ترميز محتوى استجابة Ollama غير مدعوم');
+      }
+    }
+    if (contentLength != null &&
+        (contentLength < 0 || contentLength > maxBytes)) {
+      throw const FormatException('طول استجابة Ollama المعلن غير مقبول');
+    }
+    final type = ContentType.parse(contentType);
+    if (statusCode != 200 ||
+        type.mimeType !=
+            (streaming ? 'application/x-ndjson' : 'application/json') ||
+        (type.charset != null && type.charset!.toLowerCase() != 'utf-8')) {
+      throw const FormatException('حالة HTTP أو نوع استجابة Ollama غير مقبول');
+    }
+    arm(firstContentTimeout);
+    wall = Timer(
+      totalTimeout,
+      () => fail(
+        TimeoutException('تجاوزت استجابة Ollama المهلة الكلية', totalTimeout),
+        localControl: true,
+      ),
+    );
+    try {
+      subscription = bytes.listen(
+        (chunk) {
+          if (finished) return;
+          try {
+            request._checkActive(owner);
+            received += chunk.length;
+            if (received > maxBytes ||
+                (contentLength != null && received > contentLength)) {
+              throw const FormatException(
+                'استجابة Ollama تتجاوز طولها المعتمد',
+              );
+            }
+            for (final byte in chunk) {
+              if (finished) break;
+              if (byte < 0 || byte > 255) {
+                throw const FormatException('بايت غير صالح');
+              }
+              if (streaming && byte == 10) {
+                parseLine();
+                continue;
+              }
+              line.add(byte);
+              if (line.length > maxLineBytes) {
+                throw const FormatException('سطر Ollama كبير');
+              }
+            }
+          } catch (e) {
+            fail(e);
+          }
+        },
+        onError: (Object _, StackTrace _) => fail(
+          const OllamaResponseFailure._(OllamaResponseFailureKind.source),
+        ),
+        onDone: () {
+          if (finished) return;
+          try {
+            if (contentLength != null && received != contentLength) {
+              throw const FormatException(
+                'انتهت استجابة Ollama بطول غير مطابق',
+              );
+            }
+            parseLine();
+            if (finished) return;
+            if (terminal == null) {
+              throw const FormatException('انتهت الاستجابة دون نهاية معتمدة');
+            }
+            request._finishTransport(owner);
+            finished = true;
+            idle?.cancel();
+            wall?.cancel();
+            done.complete(
+              OllamaGenerationResult._(
+                text.toString(),
+                thinking.toString(),
+                terminal!['done_reason'] as String,
+                request.target,
+                timings,
+              ),
+            );
+          } catch (e) {
+            fail(e);
+          }
+        },
+      );
+    } catch (_) {
+      fail(const OllamaResponseFailure._(OllamaResponseFailureKind.source));
+    }
+    return await done.future;
+  } catch (e) {
+    if (!finished) fail(e);
+    return await done.future;
+  } finally {
+    idle?.cancel();
+    wall?.cancel();
+    if (identical(control._abort, abort)) control._abort = null;
+    // A hostile/custom stream may never complete its cancel Future. Detach the
+    // listener without letting that future keep this operation or its control.
+    try {
+      unawaited(
+        subscription?.cancel().catchError((Object _) {}) ??
+            Future<void>.value(),
+      );
+    } catch (_) {
+      // A custom subscription may throw synchronously from cancel as well.
+      // Cleanup must not leak its exception or replace the settled result.
+    }
+    try {
+      // Do not await a hostile subscription's cancel Future before closing.
+      // This is local resource cleanup only, never proof of remote unload.
+      closeOwnedClient?.call();
+    } catch (_) {
+      // Never render external close errors, leak their stacks, replace the
+      // settled result, or release an uncertain inference lease on this basis.
+    }
+  }
+}
+
 abstract class AiBackend {
   Future<List<double>> embed(String text);
   Future<String> complete(
@@ -72,14 +1147,20 @@ abstract interface class AiResearchBackend {
 
 /// A scoped, local-files guard. A fingerprint is not a capability certificate.
 abstract interface class AiResearchRuntimeBackend {
-  Future<String> prepareResearchRuntime({bool includeRetrieval = true, bool includeReranker = false});
+  Future<String> prepareResearchRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  });
   Future<void> validateResearchRuntime();
   void releaseResearchRuntime();
 }
 
 /// Chat holds the same exclusive local-files lease as research, with its own ID.
 abstract interface class AiChatRuntimeBackend {
-  Future<String> prepareChatRuntime({bool includeRetrieval = true, bool includeReranker = false});
+  Future<String> prepareChatRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  });
   Future<void> validateChatRuntime();
   void releaseChatRuntime();
 }
@@ -348,13 +1429,29 @@ class _EngineSession {
     }
   }
 
+  Future<void>? _closing;
   Future<void> close() async {
+    final existing = _closing;
+    if (existing != null) return existing;
+    final closing = _close();
+    _closing = closing;
+    try {
+      await closing;
+    } finally {
+      if (identical(_closing, closing)) _closing = null;
+    }
+  }
+
+  Future<void> _close() async {
     client.close(force: true);
+    if (exit != null) return;
     process.kill();
     try {
-      await process.exitCode.timeout(const Duration(seconds: 3));
-    } catch (_) {
+      exit = await process.exitCode.timeout(const Duration(seconds: 3));
+    } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
+      // Sending kill is not proof that RAM/VRAM has been released.
+      exit = await process.exitCode.timeout(const Duration(seconds: 3));
     }
   }
 }
@@ -434,7 +1531,10 @@ class LocalAiEngine
     this.options = const AiOptions(),
     this.launchProcess = _launchAi,
     this.onMemoryPressure,
-  }) : applicationRoot =
+    AiInferenceCoordinator? inferenceCoordinator,
+  }) : inferenceCoordinator =
+           inferenceCoordinator ?? AiInferenceCoordinator.shared,
+       applicationRoot =
            applicationRoot ?? p.dirname(Platform.resolvedExecutable),
        directory = Directory(
          resolveAiPath(
@@ -445,6 +1545,83 @@ class LocalAiEngine
   final Directory directory;
   final String applicationRoot;
   final AiLocalPaths paths;
+  final AiInferenceCoordinator inferenceCoordinator;
+  AiInferenceLease? _inferenceLease;
+  bool _inferenceActive = false;
+  final _retiring = <_EngineSession>{};
+
+  void _reserveInference() {
+    _inferenceLease ??= inferenceCoordinator.acquire(
+      AiInferenceEngine.llamaCpp,
+    );
+  }
+
+  Future<void> _checkRetirement() async {
+    // Allow already-completed exit notifications from synchronous cancel() to
+    // drain. A still-running process is rejected, not silently awaited/queued.
+    await Future<void>.value();
+    if (_retiring.isNotEmpty) {
+      throw StateError(
+        'انتظر تأكيد خروج عمليات المحرك السابقة قبل إعادة التحميل',
+      );
+    }
+  }
+
+  void _releaseInferenceIfIdle() {
+    if (_inferenceActive ||
+        _preparingRuntime ||
+        _runtimeEpoch != null ||
+        _retiring.isNotEmpty ||
+        _sessions.values.any((s) => s.exit == null)) {
+      return;
+    }
+    _inferenceLease?.release();
+    _inferenceLease = null;
+  }
+
+  /// All inference entry points, including indexing and benchmarks, use this
+  /// non-reentrant admission. Idle resident sessions retain the engine lease.
+  Future<T> _inference<T>(Future<T> Function() action) async {
+    if (_closed) throw AiCancelled();
+    if (_inferenceActive || _preparingRuntime) {
+      throw StateError(
+        'هناك طلب أو فحص بيئة قيد التنفيذ على المحرك؛ انتظر انتهاءه',
+      );
+    }
+    _reserveInference();
+    _inferenceActive = true;
+    final epoch = _epoch;
+    try {
+      if (_retiring.isNotEmpty) await _checkRetirement();
+      if (_closed || epoch != _epoch) throw AiCancelled();
+      return await action();
+    } finally {
+      _inferenceActive = false;
+      _releaseInferenceIfIdle();
+    }
+  }
+
+  Future<void> _closeSession(_EngineSession session) async {
+    _retiring.add(session);
+    try {
+      await session.close();
+    } finally {
+      if (session.exit != null) _retiring.remove(session);
+      _releaseInferenceIfIdle();
+    }
+  }
+
+  void _retireInBackground(_EngineSession session) {
+    // cancel() is synchronous. Keep the lease until exit, even if close fails.
+    unawaited(
+      _closeSession(session).catchError((Object _) {
+        _saveFailure(
+          'لم يُؤكد خروج عملية المحرك؛ بقي الحجز لمنع تحميل متعارض.',
+        );
+      }),
+    );
+  }
+
   final _verifiedRelocatedRoles = <String>{};
   WeightHashControl? _weightCheck;
   WeightHashControl? _runtimeHash;
@@ -454,58 +1631,105 @@ class LocalAiEngine
   final _runtimeMissing = <String>[];
 
   @override
-  Future<String> prepareResearchRuntime({bool includeRetrieval = true, bool includeReranker = false}) async {
+  Future<String> prepareResearchRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  }) async {
     if (_closed) throw AiCancelled();
-    if (_preparingRuntime || _runtimeBundles.isNotEmpty) {
+    if (_preparingRuntime || _runtimeEpoch != null || _inferenceActive) {
       throw StateError('هناك فحص/بحث آخر يستخدم بيئة المحرك؛ أنهه أولًا');
     }
+    _reserveInference();
     _preparingRuntime = true;
     final epoch = ++_epoch, control = WeightHashControl();
     _runtimeHash = control;
     try {
+      if (_retiring.isNotEmpty) await _checkRetirement();
+      if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
       // Never label a previously loaded process with a newly read executable.
       final sessions = _sessions.values.toList();
-      _sessions.clear(); _workingPlans.clear(); _verifiedRelocatedRoles.clear();
+      _sessions.clear();
+      _workingPlans.clear();
+      _verifiedRelocatedRoles.clear();
       _weightCheck?.cancel();
-      await Future.wait(sessions.map((s) => s.close()));
-      final modes = acceleration == 'cpu' || options.gpuLayers == 0 ? ['cpu']
-          : acceleration == 'gpu' ? ['vulkan'] : ['vulkan', 'cpu'];
-      final roles = ['chat', if (includeRetrieval) 'embedding', if (includeReranker) 'reranker'];
-      final bundles = <String, AiRuntimeBundle?>{}, byPath = <String, AiRuntimeBundle>{};
+      await Future.wait(sessions.map(_closeSession));
+      final modes = acceleration == 'cpu' || options.gpuLayers == 0
+          ? ['cpu']
+          : acceleration == 'gpu'
+          ? ['vulkan']
+          : ['vulkan', 'cpu'];
+      final roles = [
+        'chat',
+        if (includeRetrieval) 'embedding',
+        if (includeReranker) 'reranker',
+      ];
+      final bundles = <String, AiRuntimeBundle?>{},
+          byPath = <String, AiRuntimeBundle>{};
       final missing = <String>[];
       for (final role in roles) {
         var available = false;
         for (final mode in modes) {
-          if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
+          if (_closed || epoch != _epoch || control.cancelled) {
+            throw AiCancelled();
+          }
           final executable = enginePath(role, mode);
           if (!await File(executable).exists()) {
             if (paths.executable(modernRole(role), mode).isNotEmpty) {
-              throw AiEngineLoadFailure('ملف المحرك المحدد غير متاح: $executable. صحح المسار دون fallback صامت.');
+              throw AiEngineLoadFailure(
+                'ملف المحرك المحدد غير متاح: $executable. صحح المسار دون fallback صامت.',
+              );
             }
-            bundles['$role:$mode'] = null; missing.add(executable); continue;
+            bundles['$role:$mode'] = null;
+            missing.add(executable);
+            continue;
           }
           stage('فحص بصمة ملف $role/$mode وDLL المجاورة؛ لا تحميل أوزان…');
-          final bundle = byPath[executable] ?? await fingerprintAiRuntime(executable, control: control);
-          byPath[executable] = bundle; bundles['$role:$mode'] = bundle; available = true;
+          final bundle =
+              byPath[executable] ??
+              await fingerprintAiRuntime(executable, control: control);
+          byPath[executable] = bundle;
+          bundles['$role:$mode'] = bundle;
+          available = true;
         }
-        if (!available) throw AiEngineLoadFailure('لا محرك متاح لدور $role؛ صحح المسارات قبل بدء البحث');
+        if (!available) {
+          throw AiEngineLoadFailure(
+            'لا محرك متاح لدور $role؛ صحح المسارات قبل بدء البحث',
+          );
+        }
       }
       if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
-      for (final b in byPath.values) { await b.assertUnchanged(); }
+      for (final b in byPath.values) {
+        await b.assertUnchanged();
+      }
       if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
       _runtimeEpoch = epoch;
-      _runtimeBundles.addAll(byPath.values); _runtimeMissing.addAll(missing);
+      _runtimeBundles.addAll(byPath.values);
+      _runtimeMissing.addAll(missing);
       return researchRuntimeId(bundles, {
-        'policy': 'llama.cpp-bundled-role-config-v1', 'acceleration': acceleration,
-        'generation': options.toJson(), 'effectiveThreads': options.effectiveThreads,
+        'policy': 'llama.cpp-bundled-role-config-v1',
+        'acceleration': acceleration,
+        'generation': options.toJson(),
+        'effectiveThreads': options.effectiveThreads,
       });
-    } on WeightCancelled { throw AiCancelled(); }
-    finally { _runtimeHash = null; _preparingRuntime = false; }
+    } on WeightCancelled {
+      throw AiCancelled();
+    } finally {
+      _runtimeHash = null;
+      _preparingRuntime = false;
+      _releaseInferenceIfIdle();
+    }
   }
 
   @override
-  Future<String> prepareChatRuntime({bool includeRetrieval = true, bool includeReranker = false}) async =>
-      chatRuntimeId(await prepareResearchRuntime(includeRetrieval: includeRetrieval, includeReranker: includeReranker));
+  Future<String> prepareChatRuntime({
+    bool includeRetrieval = true,
+    bool includeReranker = false,
+  }) async => chatRuntimeId(
+    await prepareResearchRuntime(
+      includeRetrieval: includeRetrieval,
+      includeReranker: includeReranker,
+    ),
+  );
 
   @override
   Future<void> validateChatRuntime() => validateResearchRuntime();
@@ -516,18 +1740,29 @@ class LocalAiEngine
   @override
   Future<void> validateResearchRuntime() async {
     if (_preparingRuntime) throw StateError('انتظر انتهاء فحص بيئة البحث');
-    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch)) throw AiCancelled();
-    for (final bundle in _runtimeBundles) { await bundle.assertUnchanged(); }
+    if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch)) {
+      throw AiCancelled();
+    }
+    for (final bundle in _runtimeBundles) {
+      await bundle.assertUnchanged();
+    }
     for (final path in _runtimeMissing) {
-      if (await File(path).exists()) throw StateError('تغيرت المحركات المتاحة أثناء البحث؛ أعد التحقق قبل الاستكمال');
+      if (await File(path).exists()) {
+        throw StateError(
+          'تغيرت المحركات المتاحة أثناء البحث؛ أعد التحقق قبل الاستكمال',
+        );
+      }
     }
   }
 
   @override
   void releaseResearchRuntime() {
     _runtimeEpoch = null;
-    _runtimeBundles.clear(); _runtimeMissing.clear();
+    _runtimeBundles.clear();
+    _runtimeMissing.clear();
+    _releaseInferenceIfIdle();
   }
+
   Future<void> _verifyRoleFile(
     File file, {
     required int bytes,
@@ -752,7 +1987,7 @@ class LocalAiEngine
       })().timeout(timeout ?? Duration(seconds: options.prefillSeconds));
     } on TimeoutException {
       if (terminateOnTimeout) {
-        await session.close();
+        await _closeSession(session);
         _sessions.removeWhere((_, v) => identical(v, session));
       }
       rethrow;
@@ -761,20 +1996,22 @@ class LocalAiEngine
 
   Future<_EngineSession> _session(String role) async {
     if (_closed) throw AiCancelled();
+    final epoch = _epoch;
     await validateResearchRuntime();
+    if (_closed || epoch != _epoch) throw AiCancelled();
     final existing = _sessions[role];
     if (existing != null && existing.exit == null) return existing;
     if (existing != null) {
       _sessions.remove(role);
-      await existing.close();
+      await _closeSession(existing);
     }
     if (options.singleModel) {
       for (final key in _sessions.keys.where((k) => k != role).toList()) {
-        await _sessions.remove(key)!.close();
+        await _closeSession(_sessions.remove(key)!);
         _verifiedRelocatedRoles.remove(key);
       }
     }
-    final epoch = _epoch;
+    if (_closed || epoch != _epoch) throw AiCancelled();
     final model = role == 'embedding'
         ? embeddingPath
         : role == 'reranker'
@@ -890,7 +2127,13 @@ class LocalAiEngine
           process.stderr
               .transform(utf8.decoder)
               .listen(session.capture, onError: (_) {});
-          unawaited(process.exitCode.then((code) => session!.exit = code));
+          unawaited(
+            process.exitCode.then((code) {
+              session!.exit = code;
+              _retiring.remove(session);
+              _releaseInferenceIfIdle();
+            }),
+          );
           final startup = Stopwatch()..start();
           while (startup.elapsed < Duration(seconds: options.prefillSeconds)) {
             if (epoch != _epoch || _closed) throw AiCancelled();
@@ -922,7 +2165,7 @@ class LocalAiEngine
             'تجاوز تحميل النموذج مهلة البدء (${options.prefillSeconds} ثانية).',
           );
         } catch (e) {
-          if (session != null) await session.close();
+          if (session != null) await _closeSession(session);
           _sessions.removeWhere((_, s) => identical(s, session));
           if (e is AiCancelled || epoch != _epoch || _closed) {
             throw AiCancelled();
@@ -954,7 +2197,7 @@ class LocalAiEngine
           if (!memory) break;
           // Free the other model even if the user requested keeping both.
           for (final key in _sessions.keys.toList()) {
-            await _sessions.remove(key)!.close();
+            await _closeSession(_sessions.remove(key)!);
             _verifiedRelocatedRoles.remove(key);
           }
           onMemoryPressure?.call();
@@ -988,7 +2231,10 @@ class LocalAiEngine
   }
 
   @override
-  Future<List<AiRank>> rerank(String query, List<String> documents) async {
+  Future<List<AiRank>> rerank(String query, List<String> documents) =>
+      _inference(() => _rerank(query, documents));
+
+  Future<List<AiRank>> _rerank(String query, List<String> documents) async {
     if (documents.isEmpty) return [];
     if (documents.length > 64 ||
         query.runes.length > 3000 ||
@@ -1028,7 +2274,10 @@ class LocalAiEngine
   Future<List<double>> embed(String text) async =>
       (await embedMany([text])).single;
   @override
-  Future<List<List<double>>> embedMany(List<String> texts) async {
+  Future<List<List<double>>> embedMany(List<String> texts) =>
+      _inference(() => _embedMany(texts));
+
+  Future<List<List<double>>> _embedMany(List<String> texts) async {
     if (texts.isEmpty) return [];
     if (texts.length > options.embeddingBatch) {
       throw ArgumentError('دفعة الفهرسة أكبر من الإعداد الحالي');
@@ -1136,6 +2385,14 @@ class LocalAiEngine
     List<Map<String, String>> messages, {
     required int maxTokens,
     void Function(String)? onText,
+  }) => _inference(
+    () => _streamAdmitted(messages, maxTokens: maxTokens, onText: onText),
+  );
+
+  Future<String> _streamAdmitted(
+    List<Map<String, String>> messages, {
+    required int maxTokens,
+    void Function(String)? onText,
   }) async {
     final epoch = _epoch;
     final session = await _session('chat');
@@ -1214,7 +2471,7 @@ class LocalAiEngine
     } catch (e) {
       request?.abort();
       // A cancelled/failed stream must not keep generating in the background.
-      await session.close();
+      await _closeSession(session);
       _sessions.removeWhere((_, s) => identical(s, session));
       if (epoch != _epoch || _closed) throw AiCancelled();
       rethrow;
@@ -1227,11 +2484,12 @@ class LocalAiEngine
     _weightCheck?.cancel();
     _verifiedRelocatedRoles.clear();
     _epoch++;
-    final sessions = _sessions.values.toList();
+    final sessions = {..._sessions.values, ..._retiring};
     _sessions.clear();
     for (final session in sessions) {
-      unawaited(session.close());
+      _retireInBackground(session);
     }
+    _releaseInferenceIfIdle();
   }
 
   @override
@@ -1242,8 +2500,12 @@ class LocalAiEngine
     _verifiedRelocatedRoles.clear();
     _closed = true;
     _epoch++;
-    final sessions = _sessions.values.toList();
+    final sessions = {..._sessions.values, ..._retiring};
     _sessions.clear();
-    await Future.wait(sessions.map((s) => s.close()));
+    try {
+      await Future.wait(sessions.map(_closeSession));
+    } finally {
+      _releaseInferenceIfIdle();
+    }
   }
 }

@@ -351,6 +351,145 @@ Future<OllamaInventory> discoverOllama(
   );
 }, timeout);
 
+/// One read-only server observation. An empty list is NOT an unload receipt,
+/// resource lease, GGUF identity, or evidence about other servers/processes.
+/// Missing optional measurements stay missing; no defaults or totals invented.
+class OllamaResidencySnapshot {
+  OllamaResidencySnapshot._(
+    this.endpoint,
+    this.checkedAt,
+    this.models,
+    this.unhandledFields,
+  );
+  final String endpoint;
+  final DateTime checkedAt;
+  final List<Map<String, Object?>> models;
+  final List<String> unhandledFields;
+
+  Map<String, Object?> toJson() => {
+    'endpoint': endpoint,
+    'checked_at': checkedAt.toIso8601String(),
+    'source': '/api/ps',
+    'models': models,
+    'unhandled_fields': unhandledFields,
+  };
+}
+
+List<String> _unhandledResidencyFields(
+  Map<String, dynamic> value,
+  Set<String> handled,
+) {
+  if (value.length > 128) {
+    throw const FormatException('حقول بيانات الإقامة تتجاوز حدود الفحص');
+  }
+  for (final key in value.keys) {
+    if (_text(key, limit: 256, empty: false) != key) {
+      throw const FormatException('مفتاح بيانات إقامة غير صالح');
+    }
+  }
+  return List.unmodifiable(
+    value.keys.where((k) => !handled.contains(k)).toList()..sort(),
+  );
+}
+
+int _residencyInteger(Object? value) {
+  if (value is! int || value < 0 || value > 0x7fffffffffffffff) {
+    throw const FormatException('قياس إقامة غير صالح؛ يلزم عدد صحيح غير سالب');
+  }
+  return value;
+}
+
+String _residencyExpiry(Object? value) {
+  final text = _text(value, limit: 128, empty: false);
+  if (text != value) throw const FormatException('وقت إقامة غير صالح');
+  final m = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$',
+  ).firstMatch(text);
+  if (m == null) {
+    throw const FormatException('وقت الإقامة ليس RFC3339 بمنطقة زمنية');
+  }
+  final year = int.parse(m[1]!),
+      month = int.parse(m[2]!),
+      day = int.parse(m[3]!);
+  if (year < 1 ||
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > DateTime.utc(year, month + 1, 0).day ||
+      int.parse(m[4]!) > 23 ||
+      int.parse(m[5]!) > 59 ||
+      int.parse(m[6]!) > 59 ||
+      (m[7] != null && (int.parse(m[8]!) > 23 || int.parse(m[9]!) > 59))) {
+    throw const FormatException('تاريخ/وقت إقامة خارج نطاقه');
+  }
+  return text; // Preserve declared precision/zone; expiry is not unload proof.
+}
+
+Future<OllamaResidencySnapshot> inspectOllamaResidency(
+  String endpoint, {
+  required OllamaProbeControl control,
+  Duration timeout = const Duration(seconds: 20),
+}) => _probe(endpoint, control, (read) async {
+  final response = await read('/api/ps');
+  final unhandled = _unhandledResidencyFields(response, {'models'});
+  final raw = response['models'];
+  final registrations = _models(raw);
+  final rows = <Map<String, Object?>>[];
+  for (var i = 0; i < registrations.length; i++) {
+    control.check();
+    final source = (raw as List)[i] as Map<String, dynamic>;
+    final model = registrations[i];
+    final extra = _unhandledResidencyFields(source, {
+      'name',
+      'model',
+      'digest',
+      'size',
+      'details',
+      'expires_at',
+      'size_vram',
+      'context_length',
+      'runner',
+    });
+    _residencyInteger(model.bytes);
+    if (source.containsKey('details') && source['details'] == null) {
+      throw const FormatException('تفاصيل إقامة null غير صالحة');
+    }
+    rows.add(
+      Map.unmodifiable({
+        'name': model.name,
+        'digest': model.digest,
+        'declared_size_bytes': model.bytes,
+        if (source.containsKey('details')) ...{
+          'details': Map<String, String>.unmodifiable(model.details),
+          'unhandled_details': _unhandledResidencyFields(
+            source['details'] as Map<String, dynamic>,
+            {'format', 'family', 'parameter_size', 'quantization_level'},
+          ),
+        },
+        if (source.containsKey('model'))
+          'model': _text(source['model'], limit: 512, empty: false),
+        if (source.containsKey('runner'))
+          'runner': _text(source['runner'], limit: 512),
+        if (source.containsKey('size_vram'))
+          'declared_vram_bytes': _residencyInteger(source['size_vram']),
+        if (source.containsKey('context_length'))
+          'declared_context_length': _residencyInteger(
+            source['context_length'],
+          ),
+        if (source.containsKey('expires_at'))
+          'expires_at': _residencyExpiry(source['expires_at']),
+        'unhandled_fields': extra,
+      }),
+    );
+  }
+  return OllamaResidencySnapshot._(
+    ollamaEndpoint(endpoint).toString(),
+    DateTime.now().toUtc(),
+    List.unmodifiable(rows),
+    unhandled,
+  );
+}, timeout);
+
 /// A sampled server declaration, NOT a runtime/weight identity or activation.
 /// Kept in memory only. It must never be used as a P6 chat runtime ID.
 class OllamaDeclaredProfile {

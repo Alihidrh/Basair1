@@ -330,7 +330,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     }
     if(choice=='paths'){await pathSettings();return;}
     if(choice=='diagnostic'){await copyDiagnostic();return;}
-    if(choice=='unload'){chat.cancel();store.closeSearch();updateStatus('فُرغت النماذج وذاكرة البحث؛ ستُحمّل عند الطلب دون حذف الفهرس.');return;}
+    if(choice=='unload'){chat.cancel();store.closeSearch();updateStatus('طُلب تفريغ النماذج وأُغلقت ذاكرة البحث؛ يبقى الحجز حتى تأكيد خروج العمليات، دون حذف الفهرس.');return;}
     if(choice=='benchmark'){
       await run(() async {final result=await service.answer('أجب بكلمة واحدة فقط: جاهز',mode:'free',onText:showPartial);
         partialText='';updateStatus('اختبار الرد: ${result.text}\n${service.timingReport}');});return;

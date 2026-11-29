@@ -4,6 +4,133 @@ import 'package:flutter/material.dart';
 import 'ai_environment.dart';
 import 'ai_model_storage.dart';
 import 'ai_model_storage_page.dart';
+import 'local_ai_engine.dart' show OllamaTextSubmission, OllamaTextPermit;
+
+/// Future connector UI only; no live generation route calls this yet. A
+/// decision covers this frozen request, never server identity or another send.
+Future<OllamaTextPermit?> reviewOllamaTextSubmission(
+  BuildContext context,
+  OllamaTextSubmission submission,
+) => submission.review((value) async {
+  if (!context.mounted) return false;
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (_) => _OllamaTextConsentDialog(submission: value),
+  );
+  return context.mounted && yes == true;
+});
+
+class _OllamaTextConsentDialog extends StatefulWidget {
+  const _OllamaTextConsentDialog({required this.submission});
+  final OllamaTextSubmission submission;
+  @override
+  State<_OllamaTextConsentDialog> createState() =>
+      _OllamaTextConsentDialogState();
+}
+
+class _OllamaTextConsentDialogState extends State<_OllamaTextConsentDialog> {
+  bool acknowledged = false;
+  final starts = <int>[0];
+  int page = 0;
+  @override
+  Widget build(BuildContext context) {
+    final submission = widget.submission;
+    final body = submission.wireJson;
+    final start = starts[page];
+    var end = (start + 2048).clamp(0, body.length);
+    if (end < body.length &&
+        body.codeUnitAt(end - 1) >= 0xd800 &&
+        body.codeUnitAt(end - 1) <= 0xdbff) {
+      end--;
+    }
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        title: const Text('إذن إرسال نصوص لطلب واحد'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  '${submission.target.generateUri}\nالنموذج: ${submission.model}\nالحجم الفعلي: ${submission.byteLength} بايت UTF-8',
+                ),
+                const Text(
+                  'قد يكون الخادم خارج جهازك، وHTTP غير مشفر. الجسم أدناه قد يتضمن السؤال والسجل ونصوص المكتبة والمرفقات وsystem والقالب والخيارات. لا موافقة عامة أو حفظ دائم للإذن، ولا يعد هذا إثبات هوية الخادم أو الأوزان أو التعافي الآمن.',
+                ),
+                const SizedBox(height: 8),
+                const Text('جسم الطلب المحدد — نص عادي دون تنفيذ:'),
+                SizedBox(
+                  height: 160,
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      body.substring(start, end),
+                      key: const Key('ollama-text-preview'),
+                      textDirection: TextDirection.ltr,
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    TextButton(
+                      key: const Key('ollama-text-previous'),
+                      onPressed: page == 0
+                          ? null
+                          : () => setState(() => page--),
+                      child: const Text('السابق'),
+                    ),
+                    Expanded(
+                      child: Text(
+                        '$start–$end / ${body.length}',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('ollama-text-next'),
+                      onPressed: end == body.length
+                          ? null
+                          : () => setState(() {
+                              if (page + 1 == starts.length) starts.add(end);
+                              page++;
+                            }),
+                      child: const Text('التالي'),
+                    ),
+                  ],
+                ),
+                CheckboxListTile(
+                  key: const Key('ollama-text-acknowledge'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'أوافق على إرسال هذا الجسم المحدد إلى هذا العنوان مرة واحدة',
+                  ),
+                  value: acknowledged,
+                  onChanged: (value) =>
+                      setState(() => acknowledged = value == true),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('ollama-text-decline'),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('رفض'),
+          ),
+          FilledButton(
+            key: const Key('ollama-text-approve'),
+            onPressed: acknowledged ? () => Navigator.pop(context, true) : null,
+            child: const Text('منح الإذن لهذا الطلب'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _ProbeKind { inventory, model, profile, residency }
 
 class AiEnvironmentPage extends StatefulWidget {
   const AiEnvironmentPage({
@@ -96,7 +223,10 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     }
   }
 
-  Future<void> probe([OllamaModelInfo? model, bool profile = false]) async {
+  Future<void> probe({
+    OllamaModelInfo? model,
+    _ProbeKind kind = _ProbeKind.inventory,
+  }) async {
     try {
       if (draft().encode() != record!.settings.encode()) {
         setState(
@@ -123,9 +253,11 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
         builder: (ctx) => AlertDialog(
           title: const Text('موافقة اتصال ببيئة اختيارية'),
           content: Text(
-            'سيتصل بصائر بـ $endpoint لقراءة ${model == null
+            'سيتصل بصائر بـ $endpoint لقراءة ${kind == _ProbeKind.residency
+                ? 'النماذج المقيمة المعلنة عبر GET /api/ps واحد دون جسم طلب. قد يكشف أسماء نماذج ومقدار ذاكرة معلنًا لمستخدمين آخرين للخادم. تقرير مؤقت دون حفظ أو تفريغ نماذج؛ القائمة الفارغة ليست إيصال تفريغ أو إذن تحرير الحجز'
+                : model == null
                 ? 'إصدار Ollama وقائمة النماذج عبر /api/version و/api/tags'
-                : profile
+                : kind == _ProbeKind.profile
                 ? 'لقطة إعداد ${model.name} المعلنة: ستة طلبات version/tags/show، بما فيها القالب وsystem والخيارات والرسائل المضمنة. قد تتضمن بيانات خاصة أعدها صاحب النموذج؛ تعرض هنا في الذاكرة دون حفظها في قاعدة البيانات أو المحادثات'
                 : 'بيانات ${model.name} عبر /api/show؛ يُرسل اسم النموذج فقط'}. قد يكون الخادم خارج جهازك، وHTTP غير مشفر. لا تُرسل نصوص المكتبة أو الأسئلة ولا يبدأ توليد أو تنزيل أو تفعيل. البيانات معلنة من الخادم وليست اختبار جودة أو قدرات فعلية.',
           ),
@@ -145,7 +277,41 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
       if (yes != true || !mounted) return;
       control = token;
       setState(() => status = 'اتصال فعلي محدود؛ يمكنك الإلغاء…');
-      if (model == null) {
+      if (kind == _ProbeKind.residency) {
+        final observed = await inspectOllamaResidency(endpoint, control: token);
+        final current = await widget.store.load();
+        token.check();
+        if (current.raw != record!.raw) {
+          throw StateError('تغيرت إعدادات البيئة؛ أعد فتح المركز قبل الفحص');
+        }
+        if (!mounted) return;
+        setState(
+          () => status =
+              'قرئت قائمة إقامة معلنة من الخادم؛ ليست قياس موارد محليًا أو تأكيد تفريغ.',
+        );
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('إقامة معلنة — ليست تأكيد تفريغ'),
+            content: SizedBox(
+              width: 650,
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  'المصدر: ${observed.endpoint}\nوقت الفحص: ${observed.checkedAt.toIso8601String()}\nعدد السجلات المعلنة: ${observed.models.length}\n\nقراءة لحظية من GET /api/ps، لا حجز للخادم أو قياس مستقل لـRAM/VRAM. size وsize_vram مقادير معلنة بالبايت، وليسا أحجام أوزان GGUF أو مساحة قابلة للتحرير. context_length سياق معلن فقط. expires_at توقع من الخادم وليس إثبات خروج عملية. الغائب غير معلوم ولا يعوّض بصفر. digest معرّف تسجيل لا بصمة GGUF. unhandled_fields أسماء حقول لم تُفسر قيمها. القائمة الفارغة لا تثبت انتهاء طلب معلّق أو تفريغًا ناجحًا، ولا تُحرر حجز الاستدلال. لا تفريغ/توليد أو حفظ في قاعدة البيانات.\n\n${const JsonEncoder.withIndent('  ').convert(observed.toJson())}',
+                  key: const Key('environment-residency-report'),
+                  textDirection: TextDirection.ltr,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إغلاق'),
+              ),
+            ],
+          ),
+        );
+      } else if (model == null) {
         final found = await discoverOllama(endpoint, control: token);
         token.check();
         if (!mounted) return;
@@ -161,7 +327,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                 'اكتُشف ${found.models.length} نموذجًا؛ سجل تاريخي فقط، لا تفعيل أو اختبار inference.';
           });
         }
-      } else if (profile) {
+      } else if (kind == _ProbeKind.profile) {
         final captured = await captureOllamaDeclaredProfile(
           endpoint,
           model,
@@ -365,6 +531,13 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                   onPressed: enabled ? () => probe() : null,
                   child: const Text('اكتشاف Ollama — طلب اتصال'),
                 ),
+                OutlinedButton(
+                  key: const Key('environment-residency'),
+                  onPressed: enabled
+                      ? () => probe(kind: _ProbeKind.residency)
+                      : null,
+                  child: const Text('فحص النماذج المقيمة — دون تفريغ أو توليد'),
+                ),
                 if (busy)
                   TextButton(
                     key: const Key('environment-cancel'),
@@ -406,13 +579,21 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                         ),
                         TextButton(
                           key: Key('environment-profile-${model.name}'),
-                          onPressed: enabled ? () => probe(model, true) : null,
+                          onPressed: enabled
+                              ? () => probe(
+                                  model: model,
+                                  kind: _ProbeKind.profile,
+                                )
+                              : null,
                           child: const Text(
                             'فحص القالب وإعداد النموذج المعلنة — دون توليد',
                           ),
                         ),
                         TextButton(
-                          onPressed: enabled ? () => probe(model) : null,
+                          onPressed: enabled
+                              ? () =>
+                                    probe(model: model, kind: _ProbeKind.model)
+                              : null,
                           child: const Text(
                             'قراءة بيانات النموذج المعلنة — اتصال اختياري',
                           ),
