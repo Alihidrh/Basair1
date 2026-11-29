@@ -358,7 +358,8 @@ class OllamaInferenceRequest {
     if (unload || _dispatched || _textSubmission != null) {
       throw StateError('لا تستبدل حزمة نصوص أو تضف نصًا للتفريغ');
     }
-    if (prompt.isEmpty ||
+    if (!_wellFormedOllamaText(model) ||
+        prompt.isEmpty ||
         prompt.length > 512 * 1024 ||
         !_wellFormedOllamaText(prompt) ||
         [system, template].any(

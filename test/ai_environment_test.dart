@@ -153,7 +153,7 @@ void main() {
         await tester.tap(find.byKey(const Key('ollama-text-approve')));
         await tester.pumpAndSettle();
         final permit = await task;
-        expect(permit, notNull);
+        expect(permit, isNotNull);
         expect(permit!.usable, isTrue);
         expect(f.lease.ollamaMayBeResident, isFalse);
         expect(f.lease.hasPendingOllamaRequest, isTrue);
