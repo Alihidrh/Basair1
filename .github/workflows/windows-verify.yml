@@ -33,20 +33,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
           New-Item -ItemType Directory -Force -Path Releases | Out-Null
-          & ./tools/build_windows.ps1 2>&1 | Tee-Object -FilePath Releases/windows-verification.log
+          & ./tests/check_windows_release.ps1 2>&1 | Tee-Object -FilePath Releases/windows-verification.log
+          & ./tools/build_windows.ps1 2>&1 | Tee-Object -FilePath Releases/windows-verification.log -Append
 
       - name: Validate application artifacts and record provenance
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'build/windows/x64/runner/Release'
-          foreach ($file in @('Basair.exe', 'data/app.so', 'flutter_windows.dll', 'data/icudtl.dat')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $release $file) -PathType Leaf)) {
-              throw "Missing application artifact: $file"
-            }
+          $package = & ./tools/verify_windows_release.ps1 -ReleaseDirectory $release -ArchivePath Releases/Basair_Windows_x64.zip
+          $checksum = (Get-Content -LiteralPath Releases/Basair_Windows_x64.zip.sha256 -Raw).Trim()
+          if ($checksum -cne ($package.archive_sha256 + '  Basair_Windows_x64.zip')) {
+            throw 'Archive checksum file does not match the verified package'
           }
-          $forbidden = Get-ChildItem -LiteralPath $release -Recurse -File |
-            Where-Object { $_.Extension -in @('.gguf', '.sqlite', '.db', '.core', '.dill') }
-          if ($forbidden) { throw 'Unexpected model weights, database or diagnostic files in release' }
           git diff --exit-code -- lib test pubspec.yaml pubspec.lock docs/Basair_Final_Development_Prompt_AR_v2.txt
           if ($LASTEXITCODE -ne 0) { throw 'Build changed protected source inputs' }
           $sdk = ((& flutter --version --machine) -join "`n") | ConvertFrom-Json
@@ -68,6 +66,7 @@ jobs:
             workflow_run_id = $env:GITHUB_RUN_ID
             sdk = $sdk
             artifact_sha256 = $hashes
+            package_verification = $package
             original_spec_sha256 = (Get-FileHash docs/Basair_Final_Development_Prompt_AR_v2.txt -Algorithm SHA256).Hash.ToLowerInvariant()
             build_and_tests_completed = $true
             application_smoke_test_completed = $false
@@ -85,6 +84,7 @@ jobs:
             Releases/Basair_Windows_x64.zip
             Releases/Basair_Windows_x64.zip.sha256
             Releases/windows-build-info.json
+            Releases/windows-package-verification.json
             Releases/windows-verification.log
           if-no-files-found: error
           retention-days: 14
