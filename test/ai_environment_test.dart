@@ -184,7 +184,7 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
         const prefix = '{"model":"ui-model","prompt":"';
         final f = fresh(
-          prompt: 'a' * (2047 - prefix.length) + '𐐀' + 'ب' * 3000,
+          prompt: "${'a' * (2047 - prefix.length)}𐐀${'ب' * 3000}",
         );
         Future<OllamaTextPermit?>? task;
         await open(tester, f.body, (value) => task = value);
