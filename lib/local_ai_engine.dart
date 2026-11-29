@@ -603,6 +603,159 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
   int maxFrames = 65536,
   void Function(String delta)? onTextDelta,
   void Function(String delta)? onThinkingDelta,
+}) => _readOllamaGenerationResponse(
+  bytes,
+  request: request,
+  control: control,
+  responseUri: responseUri,
+  streaming: streaming,
+  firstContentTimeout: firstContentTimeout,
+  idleTimeout: idleTimeout,
+  totalTimeout: totalTimeout,
+  maxBytes: maxBytes,
+  maxLineBytes: maxLineBytes,
+  maxOutputChars: maxOutputChars,
+  maxFrames: maxFrames,
+  onTextDelta: onTextDelta,
+  onThinkingDelta: onThinkingDelta,
+  captureEnvelope: () => (
+    statusCode: statusCode,
+    contentType: contentType,
+    contentEncodings: contentEncodings,
+    compressionState: compressionState,
+    contentLength: contentLength,
+  ),
+);
+
+/// Read an already-received dart:io response without manufacturing its envelope.
+/// Does NOT send, follow redirects, close the caller's HttpClient, or attest the
+/// response URI/server/weights. The sender must disable redirects and automatic
+/// decompression BEFORE dispatch, observe its actual response URI, enforce text
+/// permission/P6/identity/recovery, and force-close its client on failure. Rejecting
+/// a redirect history here cannot undo any data a misconfigured sender leaked.
+/// Metadata is inspected only after reader ownership and URI/mode validation;
+/// an unread rejected response is not drained or treated as an unload proof.
+Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
+  HttpClientResponse response, {
+  required OllamaInferenceRequest request,
+  required OllamaResponseControl control,
+  required Uri responseUri,
+  required bool streaming,
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
+}) => _readOllamaGenerationResponse(
+  response,
+  request: request,
+  control: control,
+  responseUri: responseUri,
+  streaming: streaming,
+  firstContentTimeout: firstContentTimeout,
+  idleTimeout: idleTimeout,
+  totalTimeout: totalTimeout,
+  maxBytes: maxBytes,
+  maxLineBytes: maxLineBytes,
+  maxOutputChars: maxOutputChars,
+  maxFrames: maxFrames,
+  onTextDelta: onTextDelta,
+  onThinkingDelta: onThinkingDelta,
+  captureEnvelope: () => _captureOllamaHttpEnvelope(response),
+);
+
+typedef _OllamaResponseEnvelope = ({
+  int statusCode,
+  String contentType,
+  List<String> contentEncodings,
+  HttpClientResponseCompressionState compressionState,
+  int? contentLength,
+});
+
+bool _singleHttpToken(String value, String token) {
+  if (value.length > 64) return false;
+  final match = RegExp(
+    '[ \t]*$token[ \t]*',
+    caseSensitive: false,
+  ).matchAsPrefix(value);
+  return match != null && match.end == value.length;
+}
+
+_OllamaResponseEnvelope _captureOllamaHttpEnvelope(
+  HttpClientResponse response,
+) {
+  if (response.redirects.isNotEmpty) {
+    throw const FormatException('إعادة توجيه استجابة Ollama غير معتمدة');
+  }
+  final headers = response.headers;
+  final types = headers[HttpHeaders.contentTypeHeader];
+  if (types == null || types.length != 1 || types.single.length > 256) {
+    throw const FormatException('يلزم نوع محتوى واحد محدود لاستجابة Ollama');
+  }
+  final lengths = headers[HttpHeaders.contentLengthHeader];
+  final transfers = headers[HttpHeaders.transferEncodingHeader];
+  if (transfers != null &&
+      (transfers.length != 1 ||
+          !_singleHttpToken(transfers.single, 'chunked') ||
+          lengths != null)) {
+    throw const FormatException('تأطير نقل استجابة Ollama غير معتمد');
+  }
+  // dart:io uses -1 for unknown length. Do not hide contradictory fields or
+  // normalize other negative values into an apparently valid unknown length.
+  final observedLength = response.contentLength;
+  int? length;
+  if (lengths != null) {
+    if (lengths.length != 1 ||
+        lengths.single.isEmpty ||
+        lengths.single.length > 19) {
+      throw const FormatException('طول استجابة Ollama غير معتمد');
+    }
+    final raw = lengths.single;
+    final digits = RegExp(r'[0-9]+').matchAsPrefix(raw);
+    length = int.tryParse(raw);
+    if (digits == null ||
+        digits.end != raw.length ||
+        length == null ||
+        length < 0 ||
+        length != observedLength) {
+      throw const FormatException('طول استجابة Ollama غير متسق');
+    }
+  } else if (observedLength != -1) {
+    throw const FormatException('طول استجابة Ollama لا يطابق ترويساتها');
+  }
+  final encodings = headers[HttpHeaders.contentEncodingHeader];
+  if (encodings != null && encodings.length != 1) {
+    throw const FormatException('ترميز استجابة Ollama متعدد أو فارغ');
+  }
+  return (
+    statusCode: response.statusCode,
+    contentType: types.single,
+    contentEncodings: encodings == null ? const [] : [encodings.single],
+    compressionState: response.compressionState,
+    contentLength: length,
+  );
+}
+
+Future<OllamaGenerationResult> _readOllamaGenerationResponse(
+  Stream<List<int>> bytes, {
+  required OllamaInferenceRequest request,
+  required OllamaResponseControl control,
+  required Uri responseUri,
+  required _OllamaResponseEnvelope Function() captureEnvelope,
+  required bool streaming,
+  Duration firstContentTimeout = const Duration(minutes: 3),
+  Duration idleTimeout = const Duration(seconds: 45),
+  Duration totalTimeout = const Duration(minutes: 30),
+  int maxBytes = 8 * 1024 * 1024,
+  int maxLineBytes = 1024 * 1024,
+  int maxOutputChars = 2 * 1024 * 1024,
+  int maxFrames = 65536,
+  void Function(String delta)? onTextDelta,
+  void Function(String delta)? onThinkingDelta,
 }) async {
   if (maxBytes <= 0 ||
       maxBytes > 8 * 1024 * 1024 ||
@@ -810,6 +963,13 @@ Future<OllamaGenerationResult> readOllamaGenerationResponse(
         'نمط الاستجابة لا يطابق حزمة النصوص المعتمدة',
       );
     }
+    final (
+      :statusCode,
+      :contentType,
+      :contentEncodings,
+      :compressionState,
+      :contentLength,
+    ) = captureEnvelope();
     // Check the envelope after claiming this reader, before listen or deltas.
     // Do not silently accept a client-decoded body: Content-Length must describe
     // the same bytes that this reader counts. Never echo untrusted headers.

@@ -198,7 +198,542 @@ class ThrowingByteList extends ListBase<int> {
       throw UnsupportedError('immutable');
 }
 
+class FixtureHttpHeaders implements HttpHeaders {
+  FixtureHttpHeaders(this.fields);
+  final Map<String, List<String>> fields;
+  @override
+  List<String>? operator [](String name) => fields[name.toLowerCase()];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class FixtureRedirect implements RedirectInfo {
+  @override
+  int get statusCode => 302;
+  @override
+  String get method => 'GET';
+  @override
+  Uri get location => Uri.parse('http://example.invalid/redirect');
+}
+
+class FixtureHttpResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  FixtureHttpResponse(
+    this.source,
+    this.fields, {
+    required this.contentLength,
+    this.statusCode = 200,
+    this.compressionState = HttpClientResponseCompressionState.notCompressed,
+    this.redirectHistory = const [],
+    this.metadataFailure,
+  });
+  final Stream<List<int>> source;
+  final Map<String, List<String>> fields;
+  final List<RedirectInfo> redirectHistory;
+  final Object? metadataFailure;
+  int listens = 0, metadataReads = 0;
+  @override
+  final int contentLength;
+  @override
+  final int statusCode;
+  @override
+  final HttpClientResponseCompressionState compressionState;
+  @override
+  List<RedirectInfo> get redirects => redirectHistory;
+  @override
+  HttpHeaders get headers {
+    metadataReads++;
+    if (metadataFailure != null) {
+      Error.throwWithStackTrace(
+        metadataFailure!,
+        StackTrace.fromString('PRIVATE_HEADER_STACK'),
+      );
+    }
+    return FixtureHttpHeaders(fields);
+  }
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    listens++;
+    return source.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  group('Ollama received HTTP adapter', () {
+    const model = 'http-adapter-fixture';
+    final target = OllamaRequestTarget.capture(null);
+    List<int> frame() => utf8.encode(
+      '${jsonEncode({'model': model, 'done': true, 'done_reason': 'stop', 'response': 'جواب HTTP 𐐀', 'thinking': 'تفكير'})}\n',
+    );
+    ({AiInferenceLease lease, OllamaInferenceRequest request}) fresh({
+      bool streaming = true,
+    }) {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      final request = lease.prepareOllamaRequest(model, target: target);
+      final body = request.prepareTextSubmission(
+        prompt: 'synthetic',
+        streaming: streaming,
+      );
+      request.markDispatched(
+        currentEnvironmentRaw: null,
+        requestUri: target.generateUri,
+        textPermit: body.confirmForDispatch(),
+        bodyJson: body.wireJson,
+      );
+      return (lease: lease, request: request);
+    }
+
+    FixtureHttpResponse fixture({
+      Map<String, List<String>?> overrides = const {},
+      int? observedLength,
+      int status = 200,
+      HttpClientResponseCompressionState compression =
+          HttpClientResponseCompressionState.notCompressed,
+      List<RedirectInfo> redirects = const [],
+      Object? metadataFailure,
+      Stream<List<int>>? source,
+      bool streaming = true,
+    }) {
+      final data = frame();
+      final fields = <String, List<String>>{
+        'content-type': [
+          streaming ? 'application/x-ndjson' : 'application/json',
+        ],
+        'content-length': ['${data.length}'],
+      };
+      for (final entry in overrides.entries) {
+        if (entry.value == null) {
+          fields.remove(entry.key);
+        } else {
+          fields[entry.key] = entry.value!;
+        }
+      }
+      return FixtureHttpResponse(
+        source ?? Stream.value(data),
+        fields,
+        contentLength: observedLength ?? data.length,
+        statusCode: status,
+        compressionState: compression,
+        redirectHistory: redirects,
+        metadataFailure: metadataFailure,
+      );
+    }
+
+    Future<OllamaGenerationResult> read(
+      OllamaInferenceRequest request,
+      HttpClientResponse response, {
+      OllamaResponseControl? control,
+      Uri? uri,
+      bool streaming = true,
+      int maxBytes = 8 * 1024 * 1024,
+      int maxLineBytes = 1024 * 1024,
+      int maxOutputChars = 2 * 1024 * 1024,
+      int maxFrames = 65536,
+      Duration first = const Duration(seconds: 2),
+      void Function(String)? onText,
+      void Function(String)? onThinking,
+    }) => readOllamaHttpGenerationResponse(
+      response,
+      request: request,
+      control: control ?? OllamaResponseControl(),
+      responseUri: uri ?? target.generateUri,
+      streaming: streaming,
+      maxBytes: maxBytes,
+      maxLineBytes: maxLineBytes,
+      maxOutputChars: maxOutputChars,
+      maxFrames: maxFrames,
+      firstContentTimeout: first,
+      onTextDelta: onText,
+      onThinkingDelta: onThinking,
+    );
+    void retained(AiInferenceLease lease) {
+      expect(lease.hasPendingOllamaRequest, isTrue);
+      expect(lease.ollamaMayBeResident, isTrue);
+      expect(lease.release, throwsStateError);
+    }
+
+    Future<void> rejected(
+      Future<Object?> task, {
+      Type type = FormatException,
+    }) async {
+      try {
+        await task;
+      } catch (error, stack) {
+        expect(error.runtimeType, type);
+        expect(error.toString(), isNot(contains('PRIVATE')));
+        if (error is FormatException) expect(error.source, isNull);
+        expect(stack.toString(), isEmpty);
+        return;
+      }
+      fail('Expected HTTP adapter rejection');
+    }
+
+    for (final mode in [true, false]) {
+      test(
+        'reads actual envelope once with UTF8 content stream=$mode until EOF',
+        () async {
+          final f = fresh(streaming: mode);
+          final source = StreamController<List<int>>();
+          final response = fixture(source: source.stream, streaming: mode);
+          final texts = <String>[], thoughts = <String>[];
+          var settled = false;
+          final result = read(
+            f.request,
+            response,
+            streaming: mode,
+            onText: texts.add,
+            onThinking: thoughts.add,
+          )..then((_) => settled = true);
+          source.add(frame());
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          expect(settled, isFalse);
+          expect(response.metadataReads, 1);
+          expect(response.listens, 1);
+          await source.close();
+          final value = await result;
+          expect(value.text, 'جواب HTTP 𐐀');
+          expect(value.thinking, 'تفكير');
+          expect(texts, ['جواب HTTP 𐐀']);
+          expect(thoughts, ['تفكير']);
+          expect(f.lease.hasPendingOllamaRequest, isFalse);
+          expect(f.lease.ollamaMayBeResident, isTrue);
+        },
+      );
+    }
+    final n = frame().length;
+    final bad = <String, FixtureHttpResponse Function()>{
+      'missing content type': () => fixture(overrides: {'content-type': null}),
+      'duplicate content type': () => fixture(
+        overrides: {
+          'content-type': ['application/x-ndjson', 'application/x-ndjson'],
+        },
+      ),
+      'oversized content type': () => fixture(
+        overrides: {
+          'content-type': ['x' * 257],
+        },
+      ),
+      'empty content type': () => fixture(overrides: {'content-type': []}),
+      'duplicate length': () => fixture(
+        overrides: {
+          'content-length': ['$n', '$n'],
+        },
+      ),
+      'joined length': () => fixture(
+        overrides: {
+          'content-length': ['$n, $n'],
+        },
+      ),
+      'signed length': () => fixture(
+        overrides: {
+          'content-length': ['+$n'],
+        },
+      ),
+      'negative length': () => fixture(
+        overrides: {
+          'content-length': ['-1'],
+        },
+        observedLength: -1,
+      ),
+      'empty length': () => fixture(
+        overrides: {
+          'content-length': [''],
+        },
+      ),
+      'overflow length': () => fixture(
+        overrides: {
+          'content-length': ['9999999999999999999'],
+        },
+      ),
+      'Unicode length': () => fixture(
+        overrides: {
+          'content-length': ['١٢٣'],
+        },
+      ),
+      'newline length': () => fixture(
+        overrides: {
+          'content-length': ['$n\n'],
+        },
+      ),
+      'native length mismatch': () => fixture(
+        overrides: {
+          'content-length': ['${n + 1}'],
+        },
+      ),
+      'missing length but native known': () =>
+          fixture(overrides: {'content-length': null}),
+      'native invalid unknown': () =>
+          fixture(overrides: {'content-length': null}, observedLength: -2),
+      'length and chunked conflict': () => fixture(
+        overrides: {
+          'transfer-encoding': ['chunked'],
+        },
+      ),
+      'unsupported transfer': () => fixture(
+        overrides: {
+          'content-length': null,
+          'transfer-encoding': ['gzip'],
+        },
+        observedLength: -1,
+      ),
+      'duplicate transfer': () => fixture(
+        overrides: {
+          'content-length': null,
+          'transfer-encoding': ['chunked', 'chunked'],
+        },
+        observedLength: -1,
+      ),
+      'empty transfer': () => fixture(
+        overrides: {'content-length': null, 'transfer-encoding': []},
+        observedLength: -1,
+      ),
+      'duplicate encoding': () => fixture(
+        overrides: {
+          'content-encoding': ['identity', 'identity'],
+        },
+      ),
+      'empty encoding fields': () =>
+          fixture(overrides: {'content-encoding': []}),
+      'gzip encoding': () => fixture(
+        overrides: {
+          'content-encoding': ['gzip'],
+        },
+      ),
+      'native compressed': () =>
+          fixture(compression: HttpClientResponseCompressionState.compressed),
+      'native decompressed': () =>
+          fixture(compression: HttpClientResponseCompressionState.decompressed),
+      'redirect history': () => fixture(redirects: [FixtureRedirect()]),
+      'actual error status': () => fixture(status: 500),
+    };
+    for (final entry in bad.entries) {
+      test(
+        'rejects ${entry.key} from response without listening or deltas',
+        () async {
+          final f = fresh();
+          final response = entry.value();
+          var deltas = 0;
+          await rejected(read(f.request, response, onText: (_) => deltas++));
+          expect(response.listens, 0);
+          expect(deltas, 0);
+          retained(f.lease);
+        },
+      );
+    }
+    test(
+      'unknown close-delimited and chunked envelopes use actual -1 length',
+      () async {
+        for (final transfer in [null, ' \tChUnKeD\t ']) {
+          final f = fresh();
+          final response = fixture(
+            observedLength: -1,
+            overrides: {
+              'content-length': null,
+              if (transfer != null) 'transfer-encoding': [transfer],
+            },
+          );
+          expect((await read(f.request, response)).text, 'جواب HTTP 𐐀');
+          expect(f.lease.hasPendingOllamaRequest, isFalse);
+        }
+      },
+    );
+    test(
+      'metadata getter failures are private processing failures under ownership',
+      () async {
+        final f = fresh();
+        final failure = PrivateReadFailure();
+        final response = fixture(metadataFailure: failure);
+        final control = OllamaResponseControl();
+        await rejected(
+          read(f.request, response, control: control),
+          type: OllamaResponseFailure,
+        );
+        expect(failure.rendered, isFalse);
+        expect(response.listens, 0);
+        retained(f.lease);
+        final other = fresh();
+        expect(
+          (await read(other.request, fixture(), control: control)).text,
+          'جواب HTTP 𐐀',
+        );
+      },
+    );
+    test(
+      'URI and approved mode validation precede even failing metadata access',
+      () async {
+        for (final wrongUri in [true, false]) {
+          final f = fresh();
+          final failure = PrivateReadFailure();
+          final response = fixture(metadataFailure: failure);
+          await rejected(
+            read(
+              f.request,
+              response,
+              uri: wrongUri
+                  ? Uri.parse('http://example.invalid/api/generate')
+                  : null,
+              streaming: wrongUri ? true : false,
+            ),
+          );
+          expect(response.metadataReads, 0);
+          expect(response.listens, 0);
+          expect(failure.rendered, isFalse);
+          retained(f.lease);
+        }
+      },
+    );
+    test(
+      'competing HTTP reader cannot touch metadata or poison the owner',
+      () async {
+        final f = fresh();
+        final source = StreamController<List<int>>();
+        final result = read(f.request, fixture(source: source.stream));
+        final competitor = fixture(metadataFailure: PrivateReadFailure());
+        await expectLater(read(f.request, competitor), throwsStateError);
+        expect(competitor.metadataReads, 0);
+        expect(competitor.listens, 0);
+        source.add(frame());
+        await source.close();
+        expect((await result).text, 'جواب HTTP 𐐀');
+      },
+    );
+    test(
+      'cancelled control does not inspect headers or listen and keeps local type',
+      () async {
+        final f = fresh();
+        final response = fixture(metadataFailure: PrivateReadFailure());
+        await rejected(
+          read(f.request, response, control: OllamaResponseControl()..cancel()),
+          type: AiCancelled,
+        );
+        expect(response.metadataReads, 0);
+        expect(response.listens, 0);
+        retained(f.lease);
+      },
+    );
+    test(
+      'HTTP wrapper forwards all resource limits and first content timeout',
+      () async {
+        for (final limit in ['bytes', 'line', 'output', 'frames', 'first']) {
+          final f = fresh();
+          final source = StreamController<List<int>>();
+          final task = read(
+            f.request,
+            fixture(source: source.stream),
+            maxBytes: limit == 'bytes' ? 1 : 8 * 1024 * 1024,
+            maxLineBytes: limit == 'line' ? 1 : 1024 * 1024,
+            maxOutputChars: limit == 'output' ? 1 : 2 * 1024 * 1024,
+            maxFrames: limit == 'frames' ? 0 : 65536,
+            first: limit == 'first'
+                ? const Duration(milliseconds: 5)
+                : const Duration(seconds: 2),
+          );
+          final check = limit == 'frames'
+              ? expectLater(task, throwsArgumentError)
+              : rejected(
+                  task,
+                  type: limit == 'first' ? TimeoutException : FormatException,
+                );
+          if (limit != 'first') source.add(frame());
+          await check;
+          unawaited(source.close());
+          if (limit != 'frames') retained(f.lease);
+        }
+      },
+    );
+    test(
+      'real dart io loopback responses bind fixed length chunked and decompressed state',
+      () async {
+        // Synthetic GET-only fixture; no Ollama server, library text or weights.
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final seen = <String>[];
+        final serving = server.listen((request) async {
+          seen.add(request.method);
+          await request.drain<void>();
+          request.response.headers.set(
+            HttpHeaders.contentTypeHeader,
+            'application/x-ndjson',
+          );
+          final mode = request.headers.value('x-fixture-mode');
+          final data = mode == 'gzip' ? gzip.encode(frame()) : frame();
+          if (mode == 'gzip')
+            request.response.headers.set(
+              HttpHeaders.contentEncodingHeader,
+              'gzip',
+            );
+          if (mode != 'chunked') request.response.contentLength = data.length;
+          request.response.add(data);
+          await request.response.close();
+        });
+        final client = HttpClient()..findProxy = ((_) => 'DIRECT');
+        try {
+          for (final mode in ['fixed', 'chunked', 'gzip']) {
+            final raw = AiEnvironment(
+              endpoint: 'http://127.0.0.1:${server.port}',
+            ).encode();
+            final localTarget = OllamaRequestTarget.capture(raw);
+            final lease = AiInferenceCoordinator().acquire(
+              AiInferenceEngine.ollama,
+            );
+            final request = lease.prepareOllamaRequest(
+              model,
+              target: localTarget,
+            );
+            // No send implementation: only the contract token is dispatched here.
+            final body = request.prepareTextSubmission(prompt: 'synthetic');
+            request.markDispatched(
+              currentEnvironmentRaw: raw,
+              requestUri: localTarget.generateUri,
+              textPermit: body.confirmForDispatch(),
+              bodyJson: body.wireJson,
+            );
+            final httpRequest = await client.getUrl(localTarget.generateUri);
+            httpRequest.followRedirects = false;
+            httpRequest.headers.set('x-fixture-mode', mode);
+            final response = await httpRequest.close();
+            final result = readOllamaHttpGenerationResponse(
+              response,
+              request: request,
+              control: OllamaResponseControl(),
+              responseUri: httpRequest.uri,
+              streaming: true,
+            );
+            if (mode == 'gzip') {
+              expect(
+                response.compressionState,
+                HttpClientResponseCompressionState.decompressed,
+              );
+              await rejected(result);
+              retained(lease);
+            } else {
+              expect((await result).text, 'جواب HTTP 𐐀');
+              expect(lease.hasPendingOllamaRequest, isFalse);
+            }
+          }
+          expect(seen, ['GET', 'GET', 'GET']);
+        } finally {
+          client.close(force: true);
+          await serving.cancel();
+          await server.close(force: true);
+        }
+      },
+    );
+  });
+
   group('Ollama response envelope', () {
     const model = 'envelope-fixture';
     final target = OllamaRequestTarget.capture(null);
