@@ -108,6 +108,125 @@ class OllamaRequestTarget {
   }
 }
 
+/// Frozen /api/generate text body. This is not a sender, server identity,
+/// content approval, or permission to use a different body/endpoint/model.
+class OllamaTextSubmission {
+  OllamaTextSubmission._(this._request, this.wireJson, this.wireBytes);
+  final OllamaInferenceRequest _request;
+  final String wireJson;
+  final List<int> wireBytes;
+  OllamaTextPermit? _permit;
+  bool _denied = false, _reviewing = false;
+  OllamaRequestTarget get target => _request.target;
+  String get model => _request.model;
+  int get byteLength => wireBytes.length;
+
+  void _checkUnsent() {
+    _request._checkActive();
+    if (_request._dispatched ||
+        !identical(_request._textSubmission, this) ||
+        _denied) {
+      throw StateError('حزمة النصوص قديمة أو ملغاة أو بدأ إرسالها');
+    }
+  }
+
+  /// Trusted UI boundary: call ONLY for an explicit user confirmation after
+  /// showing destination and the frozen body. This method cannot attest a
+  /// human gesture against arbitrary application code in the same isolate.
+  OllamaTextPermit confirmForDispatch({
+    Duration validFor = const Duration(minutes: 2),
+  }) {
+    _checkUnsent();
+    if (_reviewing ||
+        _permit != null ||
+        validFor <= Duration.zero ||
+        validFor > const Duration(minutes: 2)) {
+      throw StateError('يلزم إذن جديد محدود لطلب جديد؛ لا يجدد الإذن نفسه');
+    }
+    return _permit = OllamaTextPermit._(this, validFor);
+  }
+
+  /// Single concurrent review; dismiss/decline/error permanently denies this
+  /// frozen submission. A delayed approval cannot revive an abandoned request.
+  Future<OllamaTextPermit?> review(
+    Future<bool?> Function(OllamaTextSubmission) showDecision,
+  ) async {
+    _checkUnsent();
+    if (_reviewing || _permit != null)
+      throw StateError('مراجعة الإذن قائمة أو انتهت');
+    _reviewing = true;
+    try {
+      final yes = await showDecision(this);
+      _checkUnsent();
+      if (yes != true) {
+        deny();
+        return null;
+      }
+      return _permit = OllamaTextPermit._(this, const Duration(minutes: 2));
+    } catch (_) {
+      deny();
+      rethrow;
+    } finally {
+      _reviewing = false;
+    }
+  }
+
+  /// Sticky denial/revocation only. After dispatch it cannot cancel the server
+  /// or release admission; transport cancellation remains a separate action.
+  void deny() {
+    _denied = true;
+    _permit?.revoke();
+  }
+}
+
+/// One-use, request-owned, monotonic-lived UI decision; never persisted.
+class OllamaTextPermit {
+  OllamaTextPermit._(this._submission, this._validFor);
+  final OllamaTextSubmission _submission;
+  final Duration _validFor;
+  final Stopwatch _age = Stopwatch()..start();
+  bool _revoked = false, _consumed = false;
+  bool get usable => !_revoked && !_consumed && _age.elapsed < _validFor;
+  void revoke() => _revoked = true;
+  void _consume(OllamaInferenceRequest request, String? actualBody) {
+    _submission._checkUnsent();
+    if (!usable ||
+        !identical(_submission._request, request) ||
+        actualBody != _submission.wireJson) {
+      throw StateError('إذن النصوص غير صالح لهذا الطلب أو الجسم');
+    }
+    _consumed = true;
+  }
+}
+
+void _validateOllamaPayloadValue(Object? value, [int depth = 0]) {
+  if (depth > 6)
+    throw const FormatException('خيارات النصوص متداخلة أكثر من الحد');
+  if (value == null || value is bool) return;
+  if (value is num && value.isFinite && value.abs() <= 9223372036854775807)
+    return;
+  if (value is String && value.length <= 8192 && _wellFormedOllamaText(value))
+    return;
+  if (value is List && value.length <= 128) {
+    for (final item in value) {
+      _validateOllamaPayloadValue(item, depth + 1);
+    }
+    return;
+  }
+  if (value is Map && value.length <= 64) {
+    for (final entry in value.entries) {
+      if (entry.key is! String ||
+          !_validOllamaLifecycleText(entry.key) ||
+          !_wellFormedOllamaText(entry.key as String)) {
+        throw const FormatException('مفتاح خيار نصوص غير صالح');
+      }
+      _validateOllamaPayloadValue(entry.value, depth + 1);
+    }
+    return;
+  }
+  throw const FormatException('قيمة خيار نصوص غير صالحة؛ لم يعتمد الجسم');
+}
+
 /// Opaque ownership token; stale/double release cannot free a newer owner.
 class AiInferenceLease {
   AiInferenceLease._(this._coordinator, this.engine);
@@ -189,6 +308,54 @@ class OllamaInferenceRequest {
   bool _invalidResponse = false;
   bool _settled = false;
   Object? _responseOwner;
+  OllamaTextSubmission? _textSubmission;
+
+  /// Freeze the full text body BEFORE consent. Only /api/generate text is
+  /// represented; no chat tools/images/context or unreviewed extension fields.
+  /// The future HTTP adapter must use this path for ALL text-bearing sends,
+  /// then send wireBytes unchanged. Bodyless lifecycle simulation is not text
+  /// permission. Identity, recovery, capability and content/P6 gates remain.
+  OllamaTextSubmission prepareTextSubmission({
+    required String prompt,
+    String? system,
+    String? template,
+    Map<String, dynamic> options = const {},
+    bool streaming = true,
+    bool? think,
+  }) {
+    _checkActive();
+    if (unload || _dispatched || _textSubmission != null) {
+      throw StateError('لا تستبدل حزمة نصوص أو تضف نصًا للتفريغ');
+    }
+    if (prompt.isEmpty ||
+        prompt.length > 512 * 1024 ||
+        !_wellFormedOllamaText(prompt) ||
+        [system, template].any(
+          (s) =>
+              s != null && (s.length > 128 * 1024 || !_wellFormedOllamaText(s)),
+        )) {
+      throw const FormatException('نصوص الطلب غير صالحة أو تتجاوز حد المراجعة');
+    }
+    _validateOllamaPayloadValue(options);
+    final encoded = jsonEncode({
+      'model': model,
+      'prompt': prompt,
+      if (system != null) 'system': system,
+      if (template != null) 'template': template,
+      if (options.isNotEmpty) 'options': options,
+      'stream': streaming,
+      if (think != null) 'think': think,
+    });
+    final bytes = utf8.encode(encoded);
+    if (bytes.length > 1024 * 1024) {
+      throw const FormatException('جسم النصوص أكبر من حد المراجعة');
+    }
+    return _textSubmission = OllamaTextSubmission._(
+      this,
+      encoded,
+      List<int>.unmodifiable(bytes),
+    );
+  }
 
   void _checkActive([Object? responseOwner]) {
     if (_settled ||
@@ -204,10 +371,18 @@ class OllamaInferenceRequest {
   void markDispatched({
     required String? currentEnvironmentRaw,
     required Uri requestUri,
+    OllamaTextPermit? textPermit,
+    String? bodyJson,
   }) {
     _checkActive();
     if (_dispatched) throw StateError('بدأ إرسال الطلب بالفعل');
     target._checkDispatch(currentEnvironmentRaw, requestUri);
+    if (_textSubmission != null) {
+      if (textPermit == null) throw StateError('لم توافق على حزمة النصوص');
+      textPermit._consume(this, bodyJson);
+    } else if (textPermit != null || bodyJson != null) {
+      throw StateError('يلزم تجهيز حزمة النصوص قبل الإذن والإرسال');
+    }
     _dispatched = true;
     _lease._ollamaMayBeResident = true;
   }
