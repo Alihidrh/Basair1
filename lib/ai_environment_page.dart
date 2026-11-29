@@ -38,8 +38,9 @@ class _OllamaTextConsentDialogState extends State<_OllamaTextConsentDialog> {
     var end = (start + 2048).clamp(0, body.length);
     if (end < body.length &&
         body.codeUnitAt(end - 1) >= 0xd800 &&
-        body.codeUnitAt(end - 1) <= 0xdbff)
+        body.codeUnitAt(end - 1) <= 0xdbff) {
       end--;
+    }
     return Directionality(
       textDirection: TextDirection.rtl,
       child: AlertDialog(

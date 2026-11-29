@@ -152,8 +152,9 @@ class OllamaTextSubmission {
     Future<bool?> Function(OllamaTextSubmission) showDecision,
   ) async {
     _checkUnsent();
-    if (_reviewing || _permit != null)
+    if (_reviewing || _permit != null) {
       throw StateError('مراجعة الإذن قائمة أو انتهت');
+    }
     _reviewing = true;
     try {
       final yes = await showDecision(this);
@@ -199,17 +200,36 @@ class OllamaTextPermit {
   }
 }
 
-void _validateOllamaPayloadValue(Object? value, [int depth = 0]) {
-  if (depth > 6)
+class _OllamaPayloadBudget {
+  int remaining = 64 * 1024;
+  void consume(int units) {
+    remaining -= units;
+    if (remaining < 0)
+      throw const FormatException('خيارات النصوص أكبر من الحد');
+  }
+}
+
+void _validateOllamaPayloadValue(
+  Object? value, [
+  int depth = 0,
+  _OllamaPayloadBudget? shared,
+]) {
+  final budget = shared ?? _OllamaPayloadBudget();
+  budget.consume(8);
+  if (depth > 6) {
     throw const FormatException('خيارات النصوص متداخلة أكثر من الحد');
+  }
   if (value == null || value is bool) return;
-  if (value is num && value.isFinite && value.abs() <= 9223372036854775807)
+  if (value is num && value.isFinite && value.abs() <= 9223372036854775807) {
     return;
-  if (value is String && value.length <= 8192 && _wellFormedOllamaText(value))
+  }
+  if (value is String && value.length <= 8192 && _wellFormedOllamaText(value)) {
+    budget.consume(value.length);
     return;
+  }
   if (value is List && value.length <= 128) {
     for (final item in value) {
-      _validateOllamaPayloadValue(item, depth + 1);
+      _validateOllamaPayloadValue(item, depth + 1, budget);
     }
     return;
   }
@@ -220,7 +240,8 @@ void _validateOllamaPayloadValue(Object? value, [int depth = 0]) {
           !_wellFormedOllamaText(entry.key as String)) {
         throw const FormatException('مفتاح خيار نصوص غير صالح');
       }
-      _validateOllamaPayloadValue(entry.value, depth + 1);
+      budget.consume((entry.key as String).length);
+      _validateOllamaPayloadValue(entry.value, depth + 1, budget);
     }
     return;
   }
