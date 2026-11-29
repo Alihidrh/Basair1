@@ -1,0 +1,390 @@
+{
+  "version": "9.0.0",
+  "engine": {
+    "name": "llama.cpp",
+    "tag": "b6901",
+    "commit": "8da3c0e20",
+    "license": "MIT",
+    "source": "https://github.com/ggml-org/llama.cpp/tree/b6901"
+  },
+  "chat": {
+    "name": "Qwen3-4B-Instruct-2507 Q4_K_M",
+    "revision": "a06e946bb6b655725eafa393f4a9745d460374c9",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    "upstream_sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+  },
+  "embedding": {
+    "name": "Qwen3-Embedding-0.6B Q8_0",
+    "dimensions": 1024,
+    "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+    "license": "Apache-2.0",
+    "source": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF"
+  },
+  "runtime": {
+    "name": "Microsoft Visual C++ 2022 14.44.35211",
+    "source": "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+  },
+  "files": [
+    {
+      "path": "engine/cpu/LICENSE-curl",
+      "size": 1062,
+      "sha256": "55f407e7e7100c3188c8988374f472e0a7c0ecaf7ee3ff4796ea391274cc346d"
+    },
+    {
+      "path": "engine/cpu/LICENSE-httplib",
+      "size": 1095,
+      "sha256": "d5eab7ee2adb2247b367450741f932c6820a883a45ea682a4e2588a8d28b88e9"
+    },
+    {
+      "path": "engine/cpu/LICENSE-jsonhpp",
+      "size": 1096,
+      "sha256": "61e08da79c44061654015ce6b0c4061c23ee1dd18237fbf09e9bfda3c0ea2831"
+    },
+    {
+      "path": "engine/cpu/LICENSE-linenoise",
+      "size": 1498,
+      "sha256": "6d7830bc0b53fa551168ef13b12e27073f451edd751d4b4b2ff03442cfe77378"
+    },
+    {
+      "path": "engine/cpu/concrt140.dll",
+      "size": 324208,
+      "sha256": "2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376"
+    },
+    {
+      "path": "engine/cpu/ggml-base.dll",
+      "size": 669184,
+      "sha256": "d4e779ace27fddc4c96961d9349ca8309bfe40087ece9940257196e3e807e243"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-alderlake.dll",
+      "size": 928256,
+      "sha256": "4a9623bace50f7d15a841a00d896921ebd4c32c5ae2ef15baebe06fad9348f5c"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-haswell.dll",
+      "size": 931840,
+      "sha256": "331ed5efecd9466b99c768db817cd242475357fcd59387c08623777cf8662e5a"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-icelake.dll",
+      "size": 1158144,
+      "sha256": "206c1da5f3f8b6180aaeff0cb20e59041b514af700ee2ceba25ec3d8c5e46950"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-sandybridge.dll",
+      "size": 817152,
+      "sha256": "052b537d29f1a9b480bf7531bd275badf5ebeba76e44ca001b5b51e93eb314d6"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-sapphirerapids.dll",
+      "size": 1421312,
+      "sha256": "ab62f84438046c584129e1fd5e2935f4d8099e3d1afe69b27a98b8edfcf5f185"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-skylakex.dll",
+      "size": 1156608,
+      "sha256": "907fbcd468322f4a5827ab7d3d41818fb306957fc9fa544aa86c83d2ca23c6b2"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-sse42.dll",
+      "size": 652800,
+      "sha256": "868bd629bbb46a2121595e35bf5b87179e7dac383bce98c0baa64afbde54f01e"
+    },
+    {
+      "path": "engine/cpu/ggml-cpu-x64.dll",
+      "size": 645120,
+      "sha256": "07db4c458e2f6e30f06b6022522fd25dc35dd16d9a324f695d102efbd0325024"
+    },
+    {
+      "path": "engine/cpu/ggml-rpc.dll",
+      "size": 145920,
+      "sha256": "6b597c8503e0aaa421094f92b731b3568ed9b9722ed083d7f5da986f4b22dcf0"
+    },
+    {
+      "path": "engine/cpu/ggml.dll",
+      "size": 93696,
+      "sha256": "9b12d4a54e3fa99d3fd35cf37ac8b993e3d5615e1ad03215d65432b36e749ff7"
+    },
+    {
+      "path": "engine/cpu/libcurl-x64.dll",
+      "size": 3144776,
+      "sha256": "5bd5fda8cf2bef630dd4eed5e60b65af2aed9c76c1818c36133701c09cf6d0ac"
+    },
+    {
+      "path": "engine/cpu/libomp140.x86_64.dll",
+      "size": 634936,
+      "sha256": "9ab1cb787e52b2a36133899c01c1db1f876067d1471cd224ead85f40a8152b99"
+    },
+    {
+      "path": "engine/cpu/llama-server.exe",
+      "size": 5259264,
+      "sha256": "4c52e78a7c3216cb479d57a50fa52e117067fa34a3d74b9f3ed6c54b15062865"
+    },
+    {
+      "path": "engine/cpu/llama.dll",
+      "size": 2010624,
+      "sha256": "00894f822ffa98226ca8edf07b3fcc4f1d4d7baa3027b13e4902e4422170fd7b"
+    },
+    {
+      "path": "engine/cpu/msvcp140.dll",
+      "size": 557728,
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9"
+    },
+    {
+      "path": "engine/cpu/msvcp140_1.dll",
+      "size": 35952,
+      "sha256": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d"
+    },
+    {
+      "path": "engine/cpu/msvcp140_2.dll",
+      "size": 280200,
+      "sha256": "3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9"
+    },
+    {
+      "path": "engine/cpu/msvcp140_atomic_wait.dll",
+      "size": 50304,
+      "sha256": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479"
+    },
+    {
+      "path": "engine/cpu/msvcp140_codecvt_ids.dll",
+      "size": 31872,
+      "sha256": "f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18"
+    },
+    {
+      "path": "engine/cpu/mtmd.dll",
+      "size": 715776,
+      "sha256": "55e6b0fdfee4a823d14c1a6be30bd88e9a208a4885dbb84801d3604a5192f6c0"
+    },
+    {
+      "path": "engine/cpu/vcamp140.dll",
+      "size": 418944,
+      "sha256": "52af68f35476bd03d7b97752b01bef358ffdda568d150057d6ce809f77c4f704"
+    },
+    {
+      "path": "engine/cpu/vccorlib140.dll",
+      "size": 352384,
+      "sha256": "19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd"
+    },
+    {
+      "path": "engine/cpu/vcomp140.dll",
+      "size": 193152,
+      "sha256": "55aba23cdcd6484fbb06f4155b8ca75adfce7a881f10afd0c49457165e677164"
+    },
+    {
+      "path": "engine/cpu/vcruntime140.dll",
+      "size": 124544,
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066"
+    },
+    {
+      "path": "engine/cpu/vcruntime140_1.dll",
+      "size": 49792,
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+    },
+    {
+      "path": "engine/cpu/vcruntime140_threads.dll",
+      "size": 38528,
+      "sha256": "219915cf20822f34d5e7c1fdd4e21ae7f3396881096c51036225fb8f84b47afa"
+    },
+    {
+      "path": "engine/vulkan/LICENSE-curl",
+      "size": 1062,
+      "sha256": "55f407e7e7100c3188c8988374f472e0a7c0ecaf7ee3ff4796ea391274cc346d"
+    },
+    {
+      "path": "engine/vulkan/LICENSE-httplib",
+      "size": 1095,
+      "sha256": "d5eab7ee2adb2247b367450741f932c6820a883a45ea682a4e2588a8d28b88e9"
+    },
+    {
+      "path": "engine/vulkan/LICENSE-jsonhpp",
+      "size": 1096,
+      "sha256": "61e08da79c44061654015ce6b0c4061c23ee1dd18237fbf09e9bfda3c0ea2831"
+    },
+    {
+      "path": "engine/vulkan/LICENSE-linenoise",
+      "size": 1498,
+      "sha256": "6d7830bc0b53fa551168ef13b12e27073f451edd751d4b4b2ff03442cfe77378"
+    },
+    {
+      "path": "engine/vulkan/concrt140.dll",
+      "size": 324208,
+      "sha256": "2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376"
+    },
+    {
+      "path": "engine/vulkan/ggml-base.dll",
+      "size": 669184,
+      "sha256": "d4e779ace27fddc4c96961d9349ca8309bfe40087ece9940257196e3e807e243"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-alderlake.dll",
+      "size": 928256,
+      "sha256": "4a9623bace50f7d15a841a00d896921ebd4c32c5ae2ef15baebe06fad9348f5c"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-haswell.dll",
+      "size": 931840,
+      "sha256": "331ed5efecd9466b99c768db817cd242475357fcd59387c08623777cf8662e5a"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-icelake.dll",
+      "size": 1158144,
+      "sha256": "206c1da5f3f8b6180aaeff0cb20e59041b514af700ee2ceba25ec3d8c5e46950"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-sandybridge.dll",
+      "size": 817152,
+      "sha256": "052b537d29f1a9b480bf7531bd275badf5ebeba76e44ca001b5b51e93eb314d6"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-sapphirerapids.dll",
+      "size": 1421312,
+      "sha256": "ab62f84438046c584129e1fd5e2935f4d8099e3d1afe69b27a98b8edfcf5f185"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-skylakex.dll",
+      "size": 1156608,
+      "sha256": "907fbcd468322f4a5827ab7d3d41818fb306957fc9fa544aa86c83d2ca23c6b2"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-sse42.dll",
+      "size": 652800,
+      "sha256": "868bd629bbb46a2121595e35bf5b87179e7dac383bce98c0baa64afbde54f01e"
+    },
+    {
+      "path": "engine/vulkan/ggml-cpu-x64.dll",
+      "size": 645120,
+      "sha256": "07db4c458e2f6e30f06b6022522fd25dc35dd16d9a324f695d102efbd0325024"
+    },
+    {
+      "path": "engine/vulkan/ggml-rpc.dll",
+      "size": 145920,
+      "sha256": "6b597c8503e0aaa421094f92b731b3568ed9b9722ed083d7f5da986f4b22dcf0"
+    },
+    {
+      "path": "engine/vulkan/ggml-vulkan.dll",
+      "size": 48466944,
+      "sha256": "03ef65a75f1e55bb6b2e84bdeb5e2d83af71fe3ab4a1c43b5917a479f98c37dd"
+    },
+    {
+      "path": "engine/vulkan/ggml.dll",
+      "size": 93696,
+      "sha256": "9b12d4a54e3fa99d3fd35cf37ac8b993e3d5615e1ad03215d65432b36e749ff7"
+    },
+    {
+      "path": "engine/vulkan/libcurl-x64.dll",
+      "size": 3144776,
+      "sha256": "5bd5fda8cf2bef630dd4eed5e60b65af2aed9c76c1818c36133701c09cf6d0ac"
+    },
+    {
+      "path": "engine/vulkan/libomp140.x86_64.dll",
+      "size": 634936,
+      "sha256": "9ab1cb787e52b2a36133899c01c1db1f876067d1471cd224ead85f40a8152b99"
+    },
+    {
+      "path": "engine/vulkan/llama-server.exe",
+      "size": 5259264,
+      "sha256": "4c52e78a7c3216cb479d57a50fa52e117067fa34a3d74b9f3ed6c54b15062865"
+    },
+    {
+      "path": "engine/vulkan/llama.dll",
+      "size": 2010624,
+      "sha256": "00894f822ffa98226ca8edf07b3fcc4f1d4d7baa3027b13e4902e4422170fd7b"
+    },
+    {
+      "path": "engine/vulkan/msvcp140.dll",
+      "size": 557728,
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9"
+    },
+    {
+      "path": "engine/vulkan/msvcp140_1.dll",
+      "size": 35952,
+      "sha256": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d"
+    },
+    {
+      "path": "engine/vulkan/msvcp140_2.dll",
+      "size": 280200,
+      "sha256": "3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9"
+    },
+    {
+      "path": "engine/vulkan/msvcp140_atomic_wait.dll",
+      "size": 50304,
+      "sha256": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479"
+    },
+    {
+      "path": "engine/vulkan/msvcp140_codecvt_ids.dll",
+      "size": 31872,
+      "sha256": "f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18"
+    },
+    {
+      "path": "engine/vulkan/mtmd.dll",
+      "size": 715776,
+      "sha256": "55e6b0fdfee4a823d14c1a6be30bd88e9a208a4885dbb84801d3604a5192f6c0"
+    },
+    {
+      "path": "engine/vulkan/vcamp140.dll",
+      "size": 418944,
+      "sha256": "52af68f35476bd03d7b97752b01bef358ffdda568d150057d6ce809f77c4f704"
+    },
+    {
+      "path": "engine/vulkan/vccorlib140.dll",
+      "size": 352384,
+      "sha256": "19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd"
+    },
+    {
+      "path": "engine/vulkan/vcomp140.dll",
+      "size": 193152,
+      "sha256": "55aba23cdcd6484fbb06f4155b8ca75adfce7a881f10afd0c49457165e677164"
+    },
+    {
+      "path": "engine/vulkan/vcruntime140.dll",
+      "size": 124544,
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066"
+    },
+    {
+      "path": "engine/vulkan/vcruntime140_1.dll",
+      "size": 49792,
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+    },
+    {
+      "path": "engine/vulkan/vcruntime140_threads.dll",
+      "size": 38528,
+      "sha256": "219915cf20822f34d5e7c1fdd4e21ae7f3396881096c51036225fb8f84b47afa"
+    },
+    {
+      "path": "licenses/LLAMA_CPP_MIT.txt",
+      "size": 1078,
+      "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d"
+    },
+    {
+      "path": "licenses/MICROSOFT_REDISTRIBUTABLE_LICENSE.rtf",
+      "size": 9235,
+      "sha256": "8099dc3cf9502c335da829e5c755948a12e3e6de490eb492a99deb673d883d8b"
+    },
+    {
+      "path": "licenses/QWEN_CHAT_APACHE_2.txt",
+      "size": 11343,
+      "sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+    },
+    {
+      "path": "licenses/QWEN_EMBEDDING_APACHE_2.txt",
+      "size": 11343,
+      "sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+    },
+    {
+      "path": "models/chat-00001-of-00002.gguf",
+      "size": 1703690816,
+      "sha256": "0a149e64caa2dc036e43ad36867c8a31e303b58540c3fc45e65f759cc514bb52"
+    },
+    {
+      "path": "models/chat-00002-of-00002.gguf",
+      "size": 793590496,
+      "sha256": "280768059eff3bbdb7ae1a42a035d0fe77fcb6c84da97aafa7d7ddf3000e539a"
+    },
+    {
+      "path": "models/embedding.gguf",
+      "size": 639150592,
+      "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+import 'dart:async';
+import 'ai_runtime_identity.dart';
+import 'local_ai_engine.dart';
+import 'local_ai_service.dart';
+import 'local_ai_store.dart';
+
+/// Persistence boundary for interactive chat. Raw answer()/benchmark calls are
+/// deliberately separate and do not acquire a persisted session identity.
+class LocalAiChat {
+  LocalAiChat(this.store, this.service, {this.onStatus});
+  final LocalAiStore store;
+  final LocalAiService service;
+  final void Function(String)? onStatus;
+  bool _busy = false;
+  int _epoch = 0;
+
+  void cancel() {
+    _epoch++;
+    service.cancel();
+  }
+
+  void _check(int epoch) {
+    if (epoch != _epoch) throw AiCancelled();
+  }
+
+  Future<void> send(
+    String question, {
+    int? session,
+    String mode = 'chat',
+    String analysisInput = '',
+    List<String>? documentIds,
+    Map<String, dynamic> context = const {},
+    FutureOr<void> Function(int session)? onAccepted,
+    void Function(String)? onText,
+  }) async {
+    if (_busy) throw StateError('هناك طلب محادثة قيد التنفيذ');
+    final query = question.trim();
+    if (query.isEmpty ||
+        query.runes.length > 3000 ||
+        analysisInput.runes.length > 60000) {
+      throw const FormatException(
+        'حد السؤال 1–3000 حرف، والمرفق حتى 60000 حرف',
+      );
+    }
+    if (service.options.profile == 'fast' && query.runes.length > 1600) {
+      throw const FormatException(
+        'السؤال طويل للوضع السريع؛ اختر متوازن أو موسع',
+      );
+    }
+    _busy = true;
+    final epoch = _epoch;
+    final backend = service.backend;
+    final runtime = backend is AiChatRuntimeBackend
+        ? backend as AiChatRuntimeBackend
+        : null;
+    var acquired = false;
+    AiChatSnapshot? pending;
+    var partial = '';
+    try {
+      await store.initialize();
+      final snapshot = await store.chatSnapshot(session);
+      final saved = snapshot.runtimeIdentity;
+      if (saved != null && runtime == null) {
+        throw StateError(
+          'المحرك الحالي لا يثبت بيئة المحادثة؛ لا استكمال صامت',
+        );
+      }
+      if (runtime != null && saved == null && snapshot.messages.isNotEmpty) {
+        throw StateError(
+          'محادثة قديمة بلا بصمة تشغيل؛ تبقى للقراءة والنسخ. ابدأ محادثة جديدة بدل ختم رسائلها بأثر رجعي.',
+        );
+      }
+      String? identity;
+      if (runtime != null) {
+        onStatus?.call(
+          'فحص بصمة المحرك وDLL المجاورة قبل إرسال رسالة المحادثة…',
+        );
+        _check(epoch);
+        identity = await runtime.prepareChatRuntime(
+          includeRetrieval: mode != 'free',
+          includeReranker: mode != 'free' && service.options.reranking,
+        );
+        acquired = true;
+        parseChatRuntimeIdentity(identity);
+        _check(epoch);
+        if (saved != null && saved != identity) {
+          throw StateError(
+            'تغيرت ملفات المحركات/DLL أو إعدادات المحادثة. أعد البيئة السابقة أو ابدأ محادثة جديدة؛ لم تُضف الرسالة ولم تُحذف الرسائل السابقة.',
+          );
+        }
+        await runtime.validateChatRuntime();
+      }
+      _check(epoch);
+      pending = await store.beginChatTurn(
+        snapshot,
+        title: String.fromCharCodes(query.runes.take(70)),
+        content: analysisInput.isEmpty
+            ? query
+            : '$query\n\n[نص/محادثة للتحليل]\n$analysisInput',
+        context: context,
+        runtimeIdentity: identity,
+        checkCancelled: () => _check(epoch),
+      );
+      await onAccepted?.call(pending.session!);
+      _check(epoch);
+      final reply = await service.answer(
+        query,
+        mode: mode,
+        documentIds: documentIds,
+        analysisInput: analysisInput,
+        history: [
+          for (final row in snapshot.messages)
+            if (row['role'] == 'user' || row['role'] == 'assistant')
+              {
+                'role': row['role'] as String,
+                'content': row['content'] as String,
+              },
+        ],
+        onText: (text) {
+          partial = text;
+          onText?.call(text);
+        },
+      );
+      _check(epoch);
+      if (runtime != null) await runtime.validateChatRuntime();
+      _check(epoch);
+      await store.finishChatTurn(
+        pending,
+        reply.text,
+        sources: reply.sources,
+        checkCancelled: () => _check(epoch),
+      );
+    } catch (_) {
+      if (pending != null && partial.isNotEmpty) {
+        // Incomplete output is retained as unverified and NEVER reused as
+        // assistant history, even after a runtime mismatch or cancellation.
+        await store.finishChatTurn(
+          pending,
+          '[إجابة جزئية غير معتمدة — أُوقفت أو انقطعت العملية أو تغيرت بيئتها]\n$partial',
+          partial: true,
+          checkCancelled: () {},
+        );
+      }
+      rethrow;
+    } finally {
+      if (acquired) runtime!.releaseChatRuntime();
+      _busy = false;
+    }
+  }
+}
