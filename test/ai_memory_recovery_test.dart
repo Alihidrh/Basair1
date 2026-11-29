@@ -684,11 +684,9 @@ void main() {
             HttpHeaders.contentTypeHeader,
             'application/x-ndjson',
           );
-          final mode = request.headers.value('x-fixture-mode');
-          final data = mode!.startsWith('gzip')
-              ? gzip.encode(frame())
-              : frame();
-          if (mode == 'gzip')
+          final mode = request.headers.value('x-fixture-mode')!;
+          final data = mode.startsWith('gzip') ? gzip.encode(frame()) : frame();
+          if (mode.startsWith('gzip'))
             request.response.headers.set(
               HttpHeaders.contentEncodingHeader,
               'gzip',
@@ -731,7 +729,7 @@ void main() {
               responseUri: httpRequest.uri,
               streaming: true,
             );
-            if (mode == 'gzip') {
+            if (mode.startsWith('gzip')) {
               expect(
                 response.compressionState,
                 mode == 'gzip-raw'
