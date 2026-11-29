@@ -175,6 +175,48 @@ void main() {
       expect(() => f.body.confirmForDispatch(), throwsStateError);
       expect(f.lease.ollamaMayBeResident, isFalse);
     });
+    testWidgets('removed review owner cannot receive a late approval', (
+      tester,
+    ) async {
+      final f = fresh();
+      final visible = ValueNotifier<bool>(true);
+      addTearDown(visible.dispose);
+      Future<OllamaTextPermit?>? task;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: visible,
+              builder: (_, shown, child) => shown
+                  ? Builder(
+                      builder: (context) => TextButton(
+                        key: const Key('open-detachable-review'),
+                        onPressed: () =>
+                            task = reviewOllamaTextSubmission(context, f.body),
+                        child: const Text('review'),
+                      ),
+                    )
+                  : const Text('owner removed'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('open-detachable-review')));
+      await tester.pumpAndSettle();
+      visible.value = false;
+      await tester.pumpAndSettle();
+      final ack = find.byKey(const Key('ollama-text-acknowledge'));
+      await tester.ensureVisible(ack);
+      await tester.tap(ack);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ollama-text-approve')));
+      await tester.pumpAndSettle();
+      expect(await task, isNull);
+      expect(() => f.body.confirmForDispatch(), throwsStateError);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'paged narrow dark preview preserves surrogate boundaries and permits navigation',
       (tester) async {

@@ -11,12 +11,14 @@ import 'local_ai_engine.dart' show OllamaTextSubmission, OllamaTextPermit;
 Future<OllamaTextPermit?> reviewOllamaTextSubmission(
   BuildContext context,
   OllamaTextSubmission submission,
-) => submission.review(
-  (value) => showDialog<bool>(
+) => submission.review((value) async {
+  if (!context.mounted) return false;
+  final yes = await showDialog<bool>(
     context: context,
     builder: (_) => _OllamaTextConsentDialog(submission: value),
-  ),
-);
+  );
+  return context.mounted && yes == true;
+});
 
 class _OllamaTextConsentDialog extends StatefulWidget {
   const _OllamaTextConsentDialog({required this.submission});
