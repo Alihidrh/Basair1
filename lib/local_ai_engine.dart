@@ -187,7 +187,17 @@ class OllamaTextPermit {
   final Duration _validFor;
   final Stopwatch _age = Stopwatch()..start();
   bool _revoked = false, _consumed = false;
-  bool get usable => !_revoked && !_consumed && _age.elapsed < _validFor;
+  bool get usable =>
+      !_revoked &&
+      !_consumed &&
+      !_submission._denied &&
+      !_submission._request._settled &&
+      !_submission._request._dispatched &&
+      identical(
+        _submission._request._lease._ollamaRequest,
+        _submission._request,
+      ) &&
+      _age.elapsed < _validFor;
   void revoke() => _revoked = true;
   void _consume(OllamaInferenceRequest request, String? actualBody) {
     _submission._checkUnsent();

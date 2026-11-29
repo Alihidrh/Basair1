@@ -6,7 +6,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:albaynat_true_rebuild/ai_environment.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart'
-    show AiInferenceCoordinator, AiInferenceEngine;
+    show
+        AiInferenceCoordinator,
+        AiInferenceEngine,
+        AiInferenceLease,
+        OllamaInferenceRequest,
+        OllamaRequestTarget,
+        OllamaTextSubmission,
+        OllamaTextPermit;
 import 'package:albaynat_true_rebuild/ai_environment_page.dart';
 import 'package:albaynat_true_rebuild/original_theme.dart';
 
@@ -57,6 +64,155 @@ void main() {
     r.response.write(jsonEncode(value));
     unawaited(r.response.close());
   }
+
+  group('one-request text permission dialog', () {
+    ({
+      AiInferenceLease lease,
+      OllamaInferenceRequest request,
+      OllamaTextSubmission body,
+    })
+    fresh({String prompt = 'PRIVATE QUESTION'}) {
+      final target = OllamaRequestTarget.capture(
+        AiEnvironment(endpoint: 'http://example.invalid:1234').encode(),
+      );
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      final request = lease.prepareOllamaRequest('ui-model', target: target);
+      return (
+        lease: lease,
+        request: request,
+        body: request.prepareTextSubmission(
+          prompt: prompt,
+          system: 'PRIVATE SYSTEM',
+        ),
+      );
+    }
+
+    Future<void> open(
+      WidgetTester tester,
+      OllamaTextSubmission body,
+      void Function(Future<OllamaTextPermit?>) receive,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: originalTheme(night: true),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                key: const Key('open-review'),
+                onPressed: () =>
+                    receive(reviewOllamaTextSubmission(context, body)),
+                child: const Text('review'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('open-review')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'shows exact destination and disabled approval; declining never dispatches or writes settings',
+      (tester) async {
+        final before = await db.query('local_meta');
+        final f = fresh();
+        Future<OllamaTextPermit?>? task;
+        await open(tester, f.body, (value) => task = value);
+        expect(
+          find.textContaining('http://example.invalid:1234/api/generate'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('PRIVATE QUESTION'), findsOneWidget);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const Key('ollama-text-approve')),
+              )
+              .onPressed,
+          isNull,
+        );
+        await tester.tap(find.byKey(const Key('ollama-text-decline')));
+        await tester.pumpAndSettle();
+        expect(await task, isNull);
+        expect(f.lease.ollamaMayBeResident, isFalse);
+        expect(() => f.body.confirmForDispatch(), throwsStateError);
+        expect(await db.query('local_meta'), before);
+        expect(tester.takeException(), isNull);
+      },
+    );
+    testWidgets(
+      'explicit acknowledgement returns one request-owned permission but sends nothing',
+      (tester) async {
+        final f = fresh();
+        Future<OllamaTextPermit?>? task;
+        await open(tester, f.body, (value) => task = value);
+        final ack = find.byKey(const Key('ollama-text-acknowledge'));
+        await tester.ensureVisible(ack);
+        await tester.tap(ack);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('ollama-text-approve')));
+        await tester.pumpAndSettle();
+        final permit = await task;
+        expect(permit, notNull);
+        expect(permit!.usable, isTrue);
+        expect(f.lease.ollamaMayBeResident, isFalse);
+        expect(f.lease.hasPendingOllamaRequest, isTrue);
+        f.request.abandonBeforeDispatch();
+        expect(permit.usable, isFalse);
+        f.lease.release();
+        expect(tester.takeException(), isNull);
+      },
+    );
+    testWidgets('dismissing the dialog is denial, not durable consent', (
+      tester,
+    ) async {
+      final f = fresh();
+      Future<OllamaTextPermit?>? task;
+      await open(tester, f.body, (value) => task = value);
+      Navigator.of(tester.element(find.byType(AlertDialog))).pop();
+      await tester.pumpAndSettle();
+      expect(await task, isNull);
+      expect(() => f.body.confirmForDispatch(), throwsStateError);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+    });
+    testWidgets(
+      'paged narrow dark preview preserves surrogate boundaries and permits navigation',
+      (tester) async {
+        tester.view.physicalSize = const Size(440, 740);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        const prefix = '{"model":"ui-model","prompt":"';
+        final f = fresh(
+          prompt: 'a' * (2047 - prefix.length) + '𐐀' + 'ب' * 3000,
+        );
+        Future<OllamaTextPermit?>? task;
+        await open(tester, f.body, (value) => task = value);
+        String preview() => tester
+            .widget<SelectableText>(
+              find.byKey(const Key('ollama-text-preview')),
+            )
+            .data!;
+        expect(preview().length, 2047);
+        expect(utf8.decode(utf8.encode(preview())), preview());
+        final next = find.byKey(const Key('ollama-text-next'));
+        await tester.ensureVisible(next);
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+        expect(preview().startsWith('𐐀'), isTrue);
+        expect(utf8.decode(utf8.encode(preview())), preview());
+        final previous = find.byKey(const Key('ollama-text-previous'));
+        await tester.ensureVisible(previous);
+        await tester.tap(previous);
+        await tester.pumpAndSettle();
+        expect(preview().length, 2047);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.byKey(const Key('ollama-text-decline')));
+        await tester.pumpAndSettle();
+        expect(await task, isNull);
+      },
+    );
+  });
 
   group('residency', () {
     Map<String, dynamic> resident([String name = 'synthetic']) => {

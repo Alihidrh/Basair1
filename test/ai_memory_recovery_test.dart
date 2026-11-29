@@ -133,6 +133,361 @@ void main() {
     processes.clear();
     await root.delete(recursive: true);
   });
+  group('frozen Ollama text permission', () {
+    ({
+      AiInferenceLease lease,
+      OllamaInferenceRequest request,
+      OllamaTextSubmission body,
+    })
+    fresh() {
+      final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
+      final request = lease.prepareOllamaRequest(
+        'consent-model',
+        target: target,
+      );
+      return (
+        lease: lease,
+        request: request,
+        body: request.prepareTextSubmission(prompt: 'سؤال المكتبة'),
+      );
+    }
+
+    void send(
+      OllamaInferenceRequest r,
+      OllamaTextPermit? permit,
+      String? body,
+    ) => r.markDispatched(
+      currentEnvironmentRaw: null,
+      requestUri: generateUri,
+      textPermit: permit,
+      bodyJson: body,
+    );
+    void unsent(AiInferenceLease lease) {
+      expect(lease.ollamaMayBeResident, isFalse);
+      expect(lease.hasPendingOllamaRequest, isTrue);
+    }
+
+    test(
+      'freezes complete body and nested options without copying mutable references',
+      () {
+        final lease = AiInferenceCoordinator().acquire(
+          AiInferenceEngine.ollama,
+        );
+        final r = lease.prepareOllamaRequest('consent-model', target: target);
+        final stop = ['PRIVATE_STOP'];
+        final options = <String, dynamic>{'stop': stop};
+        final b = r.prepareTextSubmission(
+          prompt: 'سؤال 𐐀',
+          system: 'نص النظام',
+          template: 'قالب',
+          options: options,
+          streaming: false,
+          think: false,
+        );
+        stop.add('changed');
+        options['seed'] = 9;
+        final j = jsonDecode(b.wireJson) as Map;
+        expect(j, {
+          'model': 'consent-model',
+          'prompt': 'سؤال 𐐀',
+          'system': 'نص النظام',
+          'template': 'قالب',
+          'options': {
+            'stop': ['PRIVATE_STOP'],
+          },
+          'stream': false,
+          'think': false,
+        });
+        expect(utf8.decode(b.wireBytes), b.wireJson);
+        expect(b.byteLength, utf8.encode(b.wireJson).length);
+        expect(() => b.wireBytes[0] = 0, throwsUnsupportedError);
+        unsent(lease);
+      },
+    );
+    test('absent settings do not invent server generation defaults', () {
+      final f = fresh();
+      final j = jsonDecode(f.body.wireJson) as Map;
+      expect(j.keys.toSet(), {'model', 'prompt', 'stream'});
+      expect(j['stream'], true);
+      expect(identical(f.body.target, target), isTrue);
+    });
+    test(
+      'invalid or excessive text and options reject before attaching submission',
+      () {
+        for (final prompt in [
+          '',
+          'a' * (512 * 1024 + 1),
+          String.fromCharCode(0xd800),
+          '\u0000' * 200000,
+        ]) {
+          final lease = AiInferenceCoordinator().acquire(
+            AiInferenceEngine.ollama,
+          );
+          final r = lease.prepareOllamaRequest('m', target: target);
+          expect(
+            () => r.prepareTextSubmission(prompt: prompt),
+            throwsFormatException,
+          );
+          expect(
+            r.prepareTextSubmission(prompt: 'valid').byteLength,
+            greaterThan(0),
+          );
+        }
+        Object deep = 'x';
+        for (var i = 0; i < 8; i++) {
+          deep = [deep];
+        }
+        for (final options in <Map<String, dynamic>>[
+          {'x': double.nan},
+          {'x': Object()},
+          {'x': List.filled(129, 'x')},
+          {'x': deep},
+          {'x': String.fromCharCode(0xdc00)},
+          {for (var i = 0; i < 20; i++) '$i': 'x' * 8000},
+        ]) {
+          final lease = AiInferenceCoordinator().acquire(
+            AiInferenceEngine.ollama,
+          );
+          final r = lease.prepareOllamaRequest('m', target: target);
+          expect(
+            () => r.prepareTextSubmission(prompt: 'valid', options: options),
+            throwsFormatException,
+          );
+          unsent(lease);
+        }
+      },
+    );
+    test('submission cannot be replaced or be added after dispatch', () {
+      final f = fresh();
+      expect(
+        () => f.request.prepareTextSubmission(prompt: 'replacement'),
+        throwsStateError,
+      );
+      send(f.request, f.body.confirmForDispatch(), f.body.wireJson);
+      expect(
+        () => f.request.prepareTextSubmission(prompt: 'late'),
+        throwsStateError,
+      );
+    });
+    test('prepared text requires approval and exact body before residency', () {
+      final f = fresh();
+      expect(() => send(f.request, null, f.body.wireJson), throwsStateError);
+      unsent(f.lease);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+    test(
+      'changed body rejects without consuming the still valid exact-body decision',
+      () {
+        final f = fresh();
+        final permit = f.body.confirmForDispatch();
+        expect(
+          () => send(f.request, permit, '${f.body.wireJson} '),
+          throwsStateError,
+        );
+        expect(permit.usable, isTrue);
+        unsent(f.lease);
+        send(f.request, permit, f.body.wireJson);
+        expect(permit.usable, isFalse);
+        expect(f.lease.ollamaMayBeResident, isTrue);
+      },
+    );
+    test(
+      'permission cannot authorize a different request with identical bytes',
+      () {
+        final a = fresh(), b = fresh();
+        final permit = a.body.confirmForDispatch();
+        expect(a.body.wireJson, b.body.wireJson);
+        expect(
+          () => send(b.request, permit, b.body.wireJson),
+          throwsStateError,
+        );
+        unsent(b.lease);
+        a.request.abandonBeforeDispatch();
+        expect(permit.usable, isFalse);
+        expect(
+          () => send(b.request, permit, b.body.wireJson),
+          throwsStateError,
+        );
+      },
+    );
+    test('environment mismatch rejects before consuming text permission', () {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      expect(
+        () => f.request.markDispatched(
+          currentEnvironmentRaw: 'changed',
+          requestUri: generateUri,
+          textPermit: permit,
+          bodyJson: f.body.wireJson,
+        ),
+        throwsStateError,
+      );
+      expect(permit.usable, isTrue);
+      unsent(f.lease);
+    });
+    test('revocation and denial are sticky and cannot be refreshed', () {
+      for (final deny in [false, true]) {
+        final f = fresh();
+        final permit = f.body.confirmForDispatch();
+        if (deny) {
+          f.body.deny();
+        } else {
+          permit.revoke();
+        }
+        expect(permit.usable, isFalse);
+        expect(
+          () => send(f.request, permit, f.body.wireJson),
+          throwsStateError,
+        );
+        expect(() => f.body.confirmForDispatch(), throwsStateError);
+        unsent(f.lease);
+      }
+    });
+    test('monotonic expiry rejects without an automatic renewal', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch(
+        validFor: const Duration(milliseconds: 2),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(permit.usable, isFalse);
+      expect(() => send(f.request, permit, f.body.wireJson), throwsStateError);
+      expect(() => f.body.confirmForDispatch(), throwsStateError);
+      unsent(f.lease);
+    });
+    test(
+      'one-use approval retains residency and cannot authorize the next generation',
+      () {
+        final f = fresh();
+        final permit = f.body.confirmForDispatch();
+        send(f.request, permit, f.body.wireJson);
+        f.request.observeTerminal({
+          'model': 'consent-model',
+          'done': true,
+          'done_reason': 'stop',
+        });
+        f.request.finishTransport();
+        expect(f.lease.ollamaMayBeResident, isTrue);
+        final next = f.lease.prepareOllamaRequest(
+          'consent-model',
+          target: target,
+        );
+        final body = next.prepareTextSubmission(prompt: 'سؤال المكتبة');
+        expect(() => send(next, permit, body.wireJson), throwsStateError);
+        expect(f.lease.release, throwsStateError);
+      },
+    );
+    test(
+      'body cannot be supplied through bodyless lifecycle without a prepared review',
+      () {
+        final lease = AiInferenceCoordinator().acquire(
+          AiInferenceEngine.ollama,
+        );
+        final r = lease.prepareOllamaRequest('m', target: target);
+        expect(() => send(r, null, '{}'), throwsStateError);
+        unsent(lease);
+        r.abandonBeforeDispatch();
+        lease.release();
+      },
+    );
+    test('unload request cannot carry a text submission', () {
+      final f = fresh();
+      send(f.request, f.body.confirmForDispatch(), f.body.wireJson);
+      f.request.observeTerminal({
+        'model': 'consent-model',
+        'done': true,
+        'done_reason': 'stop',
+      });
+      f.request.finishTransport();
+      final unload = f.lease.prepareOllamaRequest(
+        'consent-model',
+        target: target,
+        unload: true,
+      );
+      expect(
+        () => unload.prepareTextSubmission(prompt: 'text'),
+        throwsStateError,
+      );
+      expect(f.lease.ollamaMayBeResident, isTrue);
+    });
+    test(
+      'decline or dismiss permanently denies review without dispatch',
+      () async {
+        for (final answer in <bool?>[false, null]) {
+          final f = fresh();
+          expect(await f.body.review((_) async => answer), isNull);
+          expect(() => f.body.confirmForDispatch(), throwsStateError);
+          unsent(f.lease);
+        }
+      },
+    );
+    test(
+      'single review owner rejects concurrent callbacks and direct approval',
+      () async {
+        final f = fresh();
+        final decision = Completer<bool?>();
+        var secondCalls = 0;
+        final first = f.body.review((_) => decision.future);
+        await expectLater(
+          f.body.review((_) async {
+            secondCalls++;
+            return true;
+          }),
+          throwsStateError,
+        );
+        expect(() => f.body.confirmForDispatch(), throwsStateError);
+        expect(secondCalls, 0);
+        decision.complete(true);
+        expect((await first)!.usable, isTrue);
+        unsent(f.lease);
+      },
+    );
+    test('late approval cannot revive abandoned or denied requests', () async {
+      for (final abandon in [true, false]) {
+        final f = fresh();
+        final decision = Completer<bool?>();
+        final future = f.body.review((_) => decision.future);
+        final expectation = expectLater(future, throwsStateError);
+        if (abandon) {
+          f.request.abandonBeforeDispatch();
+        } else {
+          f.body.deny();
+        }
+        decision.complete(true);
+        await expectation;
+        expect(() => f.body.confirmForDispatch(), throwsStateError);
+      }
+    });
+    test(
+      'review errors deny the submission and after-dispatch revoke cannot unload server',
+      () async {
+        final a = fresh();
+        await expectLater(
+          a.body.review((_) async => throw StateError('view disposed')),
+          throwsStateError,
+        );
+        expect(() => a.body.confirmForDispatch(), throwsStateError);
+        unsent(a.lease);
+        final b = fresh();
+        final permit = b.body.confirmForDispatch();
+        send(b.request, permit, b.body.wireJson);
+        b.body.deny();
+        expect(b.lease.release, throwsStateError);
+        expect(b.lease.ollamaMayBeResident, isTrue);
+      },
+    );
+    test('invalid approval lifetimes are rejected without minting a grant', () {
+      final f = fresh();
+      for (final duration in [Duration.zero, const Duration(minutes: 3)]) {
+        expect(
+          () => f.body.confirmForDispatch(validFor: duration),
+          throwsStateError,
+        );
+      }
+      expect(f.body.confirmForDispatch().usable, isTrue);
+    });
+  });
+
   group('Ollama endpoint and environment request binding', () {
     const model = 'binding-synthetic:tag';
     String environment(String endpoint, {String marker = 'one'}) =>
