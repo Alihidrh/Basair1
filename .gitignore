@@ -5,7 +5,8 @@
 .packages
 build/
 Releases/
-.test-data/
+.test-data/*
+!.test-data/.gitkeep
 *.log
 *.zip
 *.tar.gz
