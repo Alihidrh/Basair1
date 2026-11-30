@@ -8,6 +8,7 @@ import 'ai_runtime_identity.dart';
 import 'ai_environment.dart'
     show AiEnvironment, OllamaDeclaredProfile, ollamaEndpoint;
 import 'ollama_dispatch_journal.dart';
+import 'ollama_dispatch_recovery_gate.dart';
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -820,6 +821,12 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
 /// read reports [OllamaResponseFailureKind.recovery] and leaves the entry
 /// unconfirmed, never a claimed clean result.
 ///
+/// Recovery gate: [recoveryGate] is the startup scan of pending dispatches. It
+/// must be clear before any new dispatch: an unresolved pending record refuses
+/// the send with a safe [StateError] before any connection, permit use or
+/// journal write, and stays refused until the user resolves it explicitly.
+/// The gate records a decision; it never retries the earlier dispatch.
+///
 /// This is NOT server/weight identity, a P6 execution attestation, a DNS pin,
 /// an unload receipt or a retry facility. A failed send after dispatch is
 /// uncertain: the request is poisoned and the lease is kept.
@@ -837,6 +844,7 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
   required OllamaChatRuntimeBinding reviewedChatRuntime,
   required String Function() readCurrentChatRuntimeIdentity,
   required OllamaDispatchJournal dispatchJournal,
+  required OllamaDispatchRecoveryGate recoveryGate,
   required String? Function() readCurrentEnvironmentRaw,
   HttpClient Function()? openClient,
   Duration connectionTimeout = const Duration(seconds: 30),
@@ -876,6 +884,9 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
   if (!reviewedChatRuntime.matches(currentChatRuntime)) {
     throw StateError('تغيّرت هوية بيئة المحادثة؛ لم يرسل الطلب');
   }
+  // Recovery gate: an unresolved dispatch from an earlier run must be decided
+  // before any new send. This is a local, synchronous check.
+  recoveryGate.ensureClear();
   if (control.cancelled) throw AiCancelled();
   // Re-sample the declared identity BEFORE any generation bytes or permit use:
   // drift/failure is a clean, unsent refusal rather than an uncertain dispatch.

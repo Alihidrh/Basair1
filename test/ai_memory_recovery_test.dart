@@ -8,6 +8,7 @@ import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/ai_environment.dart';
 import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
+import 'package:albaynat_true_rebuild/ollama_dispatch_recovery_gate.dart';
 
 class FakeProcess implements Process {
   FakeProcess(
@@ -4964,26 +4965,33 @@ void main() {
       OllamaChatRuntimeBinding? chatRuntime,
       String Function()? currentChatRuntime,
       OllamaDispatchJournal? dispatchJournal,
-    }) => sendOllamaTextGeneration(
-      request: f.request,
-      submission: f.body,
-      textPermit: permit ?? f.body.confirmForDispatch(),
-      control: control ?? OllamaResponseControl(),
-      reviewedServerIdentity:
-          reviewed ?? identity(at: f.request.target.endpoint.port),
-      resampleServerIdentity:
-          resample ??
-          () async {
-            resamples++;
-            return identity(at: f.request.target.endpoint.port);
-          },
-      reviewedChatRuntime: chatRuntime ?? runtimeBinding(),
-      readCurrentChatRuntimeIdentity:
-          currentChatRuntime ?? () => chatIdentity(),
-      dispatchJournal: dispatchJournal ?? journal,
-      readCurrentEnvironmentRaw: () => currentRaw ?? raw(),
-      openClient: open,
-    );
+      OllamaDispatchRecoveryGate? recoveryGate,
+    }) async {
+      final targetJournal = dispatchJournal ?? journal;
+      return sendOllamaTextGeneration(
+        request: f.request,
+        submission: f.body,
+        textPermit: permit ?? f.body.confirmForDispatch(),
+        control: control ?? OllamaResponseControl(),
+        reviewedServerIdentity:
+            reviewed ?? identity(at: f.request.target.endpoint.port),
+        resampleServerIdentity:
+            resample ??
+            () async {
+              resamples++;
+              return identity(at: f.request.target.endpoint.port);
+            },
+        reviewedChatRuntime: chatRuntime ?? runtimeBinding(),
+        readCurrentChatRuntimeIdentity:
+            currentChatRuntime ?? () => chatIdentity(),
+        dispatchJournal: targetJournal,
+        recoveryGate:
+            recoveryGate ??
+            await OllamaDispatchRecoveryGate.load(targetJournal),
+        readCurrentEnvironmentRaw: () => currentRaw ?? raw(),
+        openClient: open,
+      );
+    }
 
     Future<Object> rejected(
       Future<Object?> task,
@@ -5500,6 +5508,69 @@ void main() {
       expect(await journal.pendingDispatches(), hasLength(1));
     });
 
+    test('an unresolved pending dispatch blocks any new send until an explicit '
+        'decision', () async {
+      answer = (r) => reply(r, 'جواب');
+      final earlier = await journal.begin(
+        sessionId: 3,
+        chatRuntimeIdentity: chatIdentity(),
+        serverIdentityId: profileId(),
+        endpoint: 'http://127.0.0.1:$port',
+        model: model,
+        wireBytes: utf8.encode('{"model":"$model"}'),
+        targetUri: Uri.parse('http://127.0.0.1:$port/api/generate'),
+      );
+      final gate = await OllamaDispatchRecoveryGate.load(journal);
+      expect(gate.requiresDecision, isTrue);
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final error = await rejected(
+        send(f, permit: permit, recoveryGate: gate),
+        StateError,
+      );
+      expect(error.toString(), contains('سجل التعافي'));
+      expect(resamples, 0);
+      expect(connections, 0);
+      expect(f.lease.hasPendingOllamaRequest, isTrue);
+      expect(permit.usable, isTrue);
+      expect(await journal.pendingDispatches(), hasLength(1));
+      final resolved = await gate.decide(
+        earlier,
+        OllamaDispatchRecoveryDecision.treatAsNotSent,
+      );
+      expect(
+        resolved.recoveryDecision,
+        OllamaDispatchRecoveryDecision.treatAsNotSent,
+      );
+      expect(gate.requiresDecision, isFalse);
+      expect((await send(f, permit: permit, recoveryGate: gate)).text, 'جواب');
+      expect(connections, 1);
+      expect(await journal.pendingDispatches(), isEmpty);
+    });
+
+    test('a decision for a record outside the startup snapshot keeps the gate '
+        'closed', () async {
+      Future<OllamaDispatchJournalEntry> record(int session) => journal.begin(
+        sessionId: session,
+        chatRuntimeIdentity: chatIdentity(),
+        serverIdentityId: profileId(),
+        endpoint: 'http://127.0.0.1:$port',
+        model: model,
+        wireBytes: utf8.encode('{"model":"$model"}'),
+        targetUri: Uri.parse('http://127.0.0.1:$port/api/generate'),
+      );
+      await record(3);
+      final gate = await OllamaDispatchRecoveryGate.load(journal);
+      final foreign = await record(9);
+      expect(gate.pending, hasLength(1));
+      await expectLater(
+        gate.decide(foreign, OllamaDispatchRecoveryDecision.treatAsSent),
+        throwsStateError,
+      );
+      expect(gate.requiresDecision, isTrue);
+      expect(await journal.pendingDispatches(), hasLength(2));
+    });
+
     test('chat runtime binding values are validated on capture', () {
       expect(
         () => OllamaChatRuntimeBinding.capture(
@@ -5593,4 +5664,14 @@ class _SettleFailingJournal implements OllamaDispatchJournal {
     if (failNextSettle) throw const FileSystemException('PRIVATE settle path');
     await inner.settle(entry, outcome);
   }
+
+  @override
+  Future<List<OllamaDispatchJournalEntry>> pendingDispatches() =>
+      inner.pendingDispatches();
+
+  @override
+  Future<OllamaDispatchJournalEntry> resolve(
+    OllamaDispatchJournalEntry entry,
+    OllamaDispatchRecoveryDecision decision,
+  ) => inner.resolve(entry, decision);
 }

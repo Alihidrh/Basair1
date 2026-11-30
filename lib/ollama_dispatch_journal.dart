@@ -14,6 +14,26 @@ enum OllamaDispatchOutcome { confirmed, aborted, uncertain }
 /// Latest recorded state of a journal entry.
 enum OllamaDispatchJournalState { dispatching, confirmed, aborted, uncertain }
 
+/// Explicit user judgement about a dispatch that was begun but never proven
+/// complete by the protocol.
+///
+/// It records what the user decided happened; it never retries the send and it
+/// never rewrites the protocol outcome that was already journaled.
+enum OllamaDispatchRecoveryDecision {
+  treatAsSent('sent'),
+  treatAsNotSent('not-sent');
+
+  const OllamaDispatchRecoveryDecision(this.wireName);
+
+  final String wireName;
+
+  static OllamaDispatchRecoveryDecision parse(String value) => switch (value) {
+    'sent' => treatAsSent,
+    'not-sent' => treatAsNotSent,
+    _ => throw const FormatException('قرار سجل التعافي غير معتمد'),
+  };
+}
+
 /// One text-free dispatch record.
 ///
 /// It deliberately carries only identity, routing, sizes and a body digest:
@@ -31,6 +51,7 @@ final class OllamaDispatchJournalEntry {
     required this.targetUri,
     required this.createdAtUtc,
     required this.state,
+    required this.recoveryDecision,
   });
 
   final String id;
@@ -52,10 +73,15 @@ final class OllamaDispatchJournalEntry {
 
   final OllamaDispatchJournalState state;
 
-  /// A record that was begun and never confirmed or proven aborted.
+  /// Explicit user decision recorded after recovery, if any.
+  final OllamaDispatchRecoveryDecision? recoveryDecision;
+
+  /// A record that was begun and never confirmed or proven aborted, and that
+  /// the user has not yet resolved with an explicit decision.
   bool get needsRecovery =>
-      state == OllamaDispatchJournalState.dispatching ||
-      state == OllamaDispatchJournalState.uncertain;
+      (state == OllamaDispatchJournalState.dispatching ||
+          state == OllamaDispatchJournalState.uncertain) &&
+      recoveryDecision == null;
 }
 
 /// Durable, text-free dispatch journal.
@@ -80,6 +106,17 @@ abstract interface class OllamaDispatchJournal {
   Future<void> settle(
     OllamaDispatchJournalEntry entry,
     OllamaDispatchOutcome outcome,
+  );
+
+  /// Independent recovery read of entries that still need an explicit
+  /// decision. It only reports; it never retries or resolves.
+  Future<List<OllamaDispatchJournalEntry>> pendingDispatches();
+
+  /// Records the user's explicit decision for one pending dispatch and
+  /// returns the resolved entry. Rejects entries that are not pending.
+  Future<OllamaDispatchJournalEntry> resolve(
+    OllamaDispatchJournalEntry entry,
+    OllamaDispatchRecoveryDecision decision,
   );
 }
 
@@ -152,6 +189,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
       targetUri: targetUri.toString(),
       createdAtUtc: (clock ?? DateTime.now)().toUtc(),
       state: OllamaDispatchJournalState.dispatching,
+      recoveryDecision: null,
     );
     await file.parent.create(recursive: true);
     await _append({
@@ -193,10 +231,55 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
   /// clean outcome, as observed by a fresh process reading the same file.
   ///
   /// This only reports; it never retries a dispatch and never resolves a
-  /// record. Call [settle] after an explicit decision.
+  /// record. Call [resolve] after an explicit decision.
+  @override
   Future<List<OllamaDispatchJournalEntry>> pendingDispatches() async {
     final entries = await _readAll();
     return List.unmodifiable(entries.values.where((e) => e.needsRecovery));
+  }
+
+  @override
+  Future<OllamaDispatchJournalEntry> resolve(
+    OllamaDispatchJournalEntry entry,
+    OllamaDispatchRecoveryDecision decision,
+  ) async {
+    if (!_idPattern.hasMatch(entry.id)) {
+      throw const FormatException('معرّف سجل التعافي غير صالح');
+    }
+    final entries = await _readAll();
+    final current = entries[entry.id];
+    if (current == null) {
+      throw const FormatException('سجل التعافي المطلوب غير موجود');
+    }
+    if (current.state == OllamaDispatchJournalState.confirmed ||
+        current.state == OllamaDispatchJournalState.aborted) {
+      throw const FormatException('لا يمكن حل إرسال محسوم في سجل التعافي');
+    }
+    if (current.recoveryDecision != null) {
+      throw const FormatException('حل سجل التعافي مكرر');
+    }
+    await file.parent.create(recursive: true);
+    await _append({
+      'v': 1,
+      'event': 'resolution',
+      'id': entry.id,
+      'decision': decision.wireName,
+      'at': DateTime.now().toUtc().toIso8601String(),
+    });
+    return OllamaDispatchJournalEntry._(
+      id: current.id,
+      sessionId: current.sessionId,
+      chatRuntimeIdentity: current.chatRuntimeIdentity,
+      serverIdentityId: current.serverIdentityId,
+      endpoint: current.endpoint,
+      model: current.model,
+      bodySha256: current.bodySha256,
+      bodyBytes: current.bodyBytes,
+      targetUri: current.targetUri,
+      createdAtUtc: current.createdAtUtc,
+      state: current.state,
+      recoveryDecision: decision,
+    );
   }
 
   Future<Map<String, OllamaDispatchJournalEntry>> _readAll() async {
@@ -211,6 +294,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
     if (lastNewline < 0) return const {};
     final entries = <String, OllamaDispatchJournalEntry>{};
     final states = <String, OllamaDispatchJournalState>{};
+    final decisions = <String, OllamaDispatchRecoveryDecision>{};
     for (final line in text.substring(0, lastNewline).split('\n')) {
       if (line.isEmpty) continue;
       if (line.length > _maxLineBytes) {
@@ -249,6 +333,24 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
             'uncertain' => OllamaDispatchJournalState.uncertain,
             _ => throw const FormatException('نتيجة سجل التعافي غير معتمدة'),
           };
+        case 'resolution':
+          if (!entries.containsKey(id)) {
+            throw const FormatException('قرار سجل التعافي بلا بداية');
+          }
+          final state =
+              states[id] ?? OllamaDispatchJournalState.dispatching;
+          if (state == OllamaDispatchJournalState.confirmed ||
+              state == OllamaDispatchJournalState.aborted) {
+            throw const FormatException('قرار سجل التعافي بعد حسمه غير معتمد');
+          }
+          if (decisions.containsKey(id)) {
+            throw const FormatException('قرار سجل التعافي مكرر');
+          }
+          final decision = row['decision'];
+          if (decision is! String) {
+            throw const FormatException('قرار سجل التعافي غير صالح');
+          }
+          decisions[id] = OllamaDispatchRecoveryDecision.parse(decision);
         default:
           throw const FormatException('حدث سجل التعافي غير معتمد');
       }
@@ -267,6 +369,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
           targetUri: entry.targetUri,
           createdAtUtc: entry.createdAtUtc,
           state: states[entry.id] ?? OllamaDispatchJournalState.dispatching,
+          recoveryDecision: decisions[entry.id],
         ),
     };
   }
@@ -329,6 +432,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
       targetUri: targetUri.toString(),
       createdAtUtc: created.toUtc(),
       state: OllamaDispatchJournalState.dispatching,
+      recoveryDecision: null,
     );
   }
 
