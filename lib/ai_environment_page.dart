@@ -5,6 +5,8 @@ import 'ai_environment.dart';
 import 'ai_model_storage.dart';
 import 'ai_model_storage_page.dart';
 import 'local_ai_engine.dart' show OllamaTextSubmission, OllamaTextPermit;
+import 'ollama_dispatch_journal.dart';
+import 'ollama_dispatch_recovery_gate.dart';
 
 /// Future connector UI only; no live generation route calls this yet. A
 /// decision covers this frozen request, never server identity or another send.
@@ -123,6 +125,200 @@ class _OllamaTextConsentDialogState extends State<_OllamaTextConsentDialog> {
             key: const Key('ollama-text-approve'),
             onPressed: acknowledged ? () => Navigator.pop(context, true) : null,
             child: const Text('منح الإذن لهذا الطلب'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Explicit decision surface for frozen dispatches left pending by an earlier
+/// run. Returns true only when the gate has no unresolved record afterwards.
+///
+/// It shows the journal's text-free fields only, records one decision at a
+/// time and never retries the earlier send. A failed or refused write keeps
+/// the dialog open and the gate closed.
+Future<bool> resolveOllamaDispatchRecovery(
+  BuildContext context,
+  OllamaDispatchRecoveryGate gate,
+) async {
+  if (!gate.requiresDecision) return true;
+  if (!context.mounted) return false;
+  final done = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => OllamaDispatchRecoveryDialog(
+      pending: gate.pending,
+      onDecide: (entry, decision) async {
+        await gate.decide(entry, decision);
+      },
+    ),
+  );
+  return done == true && !gate.requiresDecision;
+}
+
+/// One pending dispatch at a time, with an explicit sent/not-sent judgement.
+///
+/// [onDecide] owns persistence: the entry leaves the queue only after it
+/// completes without error, so a failure never opens the gate.
+class OllamaDispatchRecoveryDialog extends StatefulWidget {
+  const OllamaDispatchRecoveryDialog({
+    super.key,
+    required this.pending,
+    required this.onDecide,
+  });
+
+  final List<OllamaDispatchJournalEntry> pending;
+  final Future<void> Function(
+    OllamaDispatchJournalEntry entry,
+    OllamaDispatchRecoveryDecision decision,
+  )
+  onDecide;
+
+  @override
+  State<OllamaDispatchRecoveryDialog> createState() =>
+      _OllamaDispatchRecoveryDialogState();
+}
+
+class _OllamaDispatchRecoveryDialogState
+    extends State<OllamaDispatchRecoveryDialog> {
+  late final List<OllamaDispatchJournalEntry> queue = List.of(
+    widget.pending,
+  );
+  OllamaDispatchRecoveryDecision? decision;
+  bool busy = false;
+  bool failed = false;
+  String? error;
+
+  Future<void> confirm() async {
+    final choice = decision;
+    if (choice == null || busy || failed || queue.isEmpty) return;
+    final entry = queue.first;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.onDecide(entry, choice);
+    } on FormatException {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        failed = true;
+        error = 'تعذّر تثبيت القرار في سجل التعافي؛ بقي الإرسال الجديد محجوبًا. أغلق وأعد فحص السجل.';
+      });
+      return;
+    } on StateError {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        failed = true;
+        error = 'تغيّر سجل التعافي منذ فتح النافذة؛ بقي الإرسال الجديد محجوبًا. أغلق وأعد فحص السجل.';
+      });
+      return;
+    }
+    if (!mounted) return;
+    if (queue.length == 1) {
+      Navigator.pop(context, true);
+      return;
+    }
+    setState(() {
+      busy = false;
+      queue.removeAt(0);
+      decision = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (queue.isEmpty) return const SizedBox.shrink();
+    final entry = queue.first;
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        key: const Key('ollama-recovery-dialog'),
+        title: const Text('إرسالات معلقة من جلسة سابقة'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'المتبقي: ${queue.length}',
+                  key: const Key('ollama-recovery-remaining'),
+                ),
+                const Text(
+                  'بدأ إرسال ولم يُثبت اكتماله في جلسة سابقة. حدد ما حدث فعلًا لهذا الإرسال؛ لا يمكن بدء إرسال جديد قبل حسم كل السجلات. القرار يُسجَّل ولا يعيد الإرسال ولا يغيّر النتيجة البروتوكولية، ولا يثبت هوية الخادم أو الأوزان.',
+                ),
+                const SizedBox(height: 8),
+                SelectableText(
+                  'المعرّف: ${entry.id}\n'
+                  'الجلسة: ${entry.sessionId}\n'
+                  'النموذج: ${entry.model}\n'
+                  'العنوان: ${entry.endpoint}\n'
+                  'المسار: ${entry.targetUri}\n'
+                  'بصمة الجسم (SHA-256): ${entry.bodySha256}\n'
+                  'حجم الجسم: ${entry.bodyBytes} بايت\n'
+                  'الحالة: ${entry.state == OllamaDispatchJournalState.uncertain ? 'غير محسوم' : 'قيد الإرسال'}\n'
+                  'الوقت (UTC): ${entry.createdAtUtc.toIso8601String()}',
+                  key: const Key('ollama-recovery-details'),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      key: const Key('ollama-recovery-sent'),
+                      label: const Text('تم الإرسال فعلًا'),
+                      selected:
+                          decision ==
+                          OllamaDispatchRecoveryDecision.treatAsSent,
+                      onSelected: busy || failed
+                          ? null
+                          : (_) => setState(
+                              () => decision =
+                                  OllamaDispatchRecoveryDecision.treatAsSent,
+                            ),
+                    ),
+                    ChoiceChip(
+                      key: const Key('ollama-recovery-not-sent'),
+                      label: const Text('لم يُرسل'),
+                      selected:
+                          decision ==
+                          OllamaDispatchRecoveryDecision.treatAsNotSent,
+                      onSelected: busy || failed
+                          ? null
+                          : (_) => setState(
+                              () => decision =
+                                  OllamaDispatchRecoveryDecision.treatAsNotSent,
+                            ),
+                    ),
+                  ],
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    error!,
+                    key: const Key('ollama-recovery-error'),
+                    style: const TextStyle(color: Color(0xFFB3261E)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('ollama-recovery-close'),
+            onPressed: busy ? null : () => Navigator.pop(context, false),
+            child: const Text('إغلاق'),
+          ),
+          FilledButton(
+            key: const Key('ollama-recovery-confirm'),
+            onPressed: decision == null || busy || failed ? null : confirm,
+            child: const Text('تثبيت القرار لهذا الإرسال'),
           ),
         ],
       ),

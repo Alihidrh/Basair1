@@ -15,6 +15,8 @@ import 'package:albaynat_true_rebuild/local_ai_engine.dart'
         OllamaTextSubmission,
         OllamaTextPermit;
 import 'package:albaynat_true_rebuild/ai_environment_page.dart';
+import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
+import 'package:albaynat_true_rebuild/ollama_dispatch_recovery_gate.dart';
 import 'package:albaynat_true_rebuild/original_theme.dart';
 
 Map<String, dynamic> model([String name = 'basair-qwen']) => {
@@ -254,6 +256,273 @@ void main() {
         expect(await task, isNull);
       },
     );
+  });
+
+  group('dispatch recovery decision dialog', () {
+    Future<List<OllamaDispatchJournalEntry>> seed(
+      WidgetTester tester,
+      int count,
+    ) async {
+      final entries = await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp(
+          'basair-recovery-ui-',
+        );
+        addTearDown(() => root.delete(recursive: true));
+        final journal = FileOllamaDispatchJournal(
+          File('${root.path}/dispatch.jsonl'),
+        );
+        final out = <OllamaDispatchJournalEntry>[];
+        for (var i = 0; i < count; i++) {
+          out.add(
+            await journal.begin(
+              sessionId: 7 + i,
+              chatRuntimeIdentity: 'basair-chat-runtime-v1:${'c' * 64}',
+              serverIdentityId:
+                  'basair-ollama-declared-profile-v1:${'a' * 64}',
+              endpoint: 'http://127.0.0.1:11434',
+              model: 'fixture-$i',
+              wireBytes: utf8.encode('{"model":"fixture-$i"}'),
+              targetUri: Uri.parse('http://127.0.0.1:11434/api/generate'),
+            ),
+          );
+        }
+        return out;
+      });
+      return entries!;
+    }
+
+    Future<void> open(
+      WidgetTester tester,
+      List<OllamaDispatchJournalEntry> entries,
+      Future<void> Function(
+        OllamaDispatchJournalEntry,
+        OllamaDispatchRecoveryDecision,
+      )
+      onDecide,
+      void Function(Future<bool?>) result,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: originalTheme(night: true),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                key: const Key('open-recovery'),
+                onPressed: () => result(
+                  showDialog<bool>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (_) => OllamaDispatchRecoveryDialog(
+                      pending: entries,
+                      onDecide: onDecide,
+                    ),
+                  ),
+                ),
+                child: const Text('recovery'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('open-recovery')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a clear gate opens no dialog and resolves true', (
+      tester,
+    ) async {
+      final gate = await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('basair-gate-clear-');
+        addTearDown(() => root.delete(recursive: true));
+        return loadOllamaDispatchRecoveryGate(File('${root.path}/none.jsonl'));
+      });
+      bool? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              key: const Key('resolve-clear'),
+              onPressed: () async =>
+                  result = await resolveOllamaDispatchRecovery(context, gate!),
+              child: const Text('resolve'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('resolve-clear')));
+      await tester.pumpAndSettle();
+      expect(result, isTrue);
+      expect(find.byKey(const Key('ollama-recovery-dialog')), findsNothing);
+    });
+
+    testWidgets('pending details are text-free and confirm stays disabled', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1);
+      Future<void>? ignored;
+      await open(
+        tester,
+        entries,
+        (entry, decision) async => ignored = null,
+        (value) => ignored,
+      );
+      final details = tester
+          .widget<SelectableText>(
+            find.byKey(const Key('ollama-recovery-details')),
+          )
+          .data!;
+      expect(details, contains(entries.single.id));
+      expect(details, contains('fixture-0'));
+      expect(details, contains(entries.single.bodySha256));
+      expect(details, contains('${entries.single.bodyBytes} بايت'));
+      expect(details, isNot(contains('PRIVATE')));
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('ollama-recovery-confirm')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(find.byKey(const Key('ollama-recovery-error')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('not-sent decision clears the entry and advances the queue', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 2);
+      final decisions = <OllamaDispatchRecoveryDecision>[];
+      final decided = <String>[];
+      Future<bool?>? task;
+      await open(
+        tester,
+        entries,
+        (entry, decision) async {
+          decided.add(entry.id);
+          decisions.add(decision);
+        },
+        (value) => task = value,
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-not-sent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ollama-recovery-confirm')));
+      await tester.pumpAndSettle();
+      expect(decided, [entries.first.id]);
+      expect(decisions, [OllamaDispatchRecoveryDecision.treatAsNotSent]);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('ollama-recovery-remaining')))
+            .data,
+        'المتبقي: 1',
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('ollama-recovery-confirm')),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-sent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ollama-recovery-confirm')));
+      await tester.pumpAndSettle();
+      expect(decided, [entries.first.id, entries.last.id]);
+      expect(decisions.last, OllamaDispatchRecoveryDecision.treatAsSent);
+      expect(await task, isTrue);
+      expect(find.byKey(const Key('ollama-recovery-dialog')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('closing without a decision records nothing and resolves false', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1);
+      var calls = 0;
+      Future<bool?>? task;
+      await open(
+        tester,
+        entries,
+        (entry, decision) async => calls++,
+        (value) => task = value,
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-sent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ollama-recovery-close')));
+      await tester.pumpAndSettle();
+      expect(await task, isFalse);
+      expect(calls, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a failed decision write shows a safe error and keeps the gate '
+        'closed', (tester) async {
+      final entries = await seed(tester, 1);
+      Future<bool?>? task;
+      await open(
+        tester,
+        entries,
+        (entry, decision) async =>
+            throw const FormatException('PRIVATE write path'),
+        (value) => task = value,
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-sent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ollama-recovery-confirm')));
+      await tester.pumpAndSettle();
+      final error = tester
+          .widget<Text>(find.byKey(const Key('ollama-recovery-error')))
+          .data!;
+      expect(error, contains('سجل التعافي'));
+      expect(error, isNot(contains('PRIVATE')));
+      expect(find.byKey(const Key('ollama-recovery-dialog')), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('ollama-recovery-confirm')),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-close')));
+      await tester.pumpAndSettle();
+      expect(await task, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a stale snapshot refusal keeps the entry and reports safely', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1);
+      Future<bool?>? task;
+      await open(
+        tester,
+        entries,
+        (entry, decision) async =>
+            throw StateError('الإرسال المعلق المطلوب غير موجود'),
+        (value) => task = value,
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-not-sent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ollama-recovery-confirm')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('ollama-recovery-error')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('ollama-recovery-dialog')), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('ollama-recovery-remaining')))
+            .data,
+        'المتبقي: 1',
+      );
+      await tester.tap(find.byKey(const Key('ollama-recovery-close')));
+      await tester.pumpAndSettle();
+      expect(await task, isFalse);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('residency', () {
