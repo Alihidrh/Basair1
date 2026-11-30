@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:collection';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/ai_environment.dart';
+import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
 
 class FakeProcess implements Process {
   FakeProcess(
@@ -4901,6 +4903,8 @@ void main() {
     late Future<void> Function(HttpRequest) answer;
     late HttpClient lastClient;
     late int resamples;
+    late Directory journalRoot;
+    late FileOllamaDispatchJournal journal;
 
     String profileId([String fill = 'a']) =>
         'basair-ollama-declared-profile-v1:${fill * 64}';
@@ -4924,6 +4928,17 @@ void main() {
     String raw({int? at}) =>
         AiEnvironment(endpoint: 'http://127.0.0.1:${at ?? port}').encode();
 
+    String chatIdentity([String fill = 'c']) =>
+        'basair-chat-runtime-v1:${fill * 64}';
+
+    OllamaChatRuntimeBinding runtimeBinding({
+      int session = 3,
+      String? identity,
+    }) => OllamaChatRuntimeBinding.capture(
+      sessionId: session,
+      chatRuntimeIdentity: identity ?? chatIdentity(),
+    );
+
     ({AiInferenceLease lease, OllamaInferenceRequest request,
       OllamaTextSubmission body}) fresh({bool streaming = true, int? at}) {
       final lease = AiInferenceCoordinator().acquire(AiInferenceEngine.ollama);
@@ -4946,6 +4961,9 @@ void main() {
       String? currentRaw,
       OllamaDeclaredProfileIdentity? reviewed,
       Future<OllamaDeclaredProfileIdentity> Function()? resample,
+      OllamaChatRuntimeBinding? chatRuntime,
+      String Function()? currentChatRuntime,
+      OllamaDispatchJournal? dispatchJournal,
     }) => sendOllamaTextGeneration(
       request: f.request,
       submission: f.body,
@@ -4959,6 +4977,10 @@ void main() {
             resamples++;
             return identity(at: f.request.target.endpoint.port);
           },
+      reviewedChatRuntime: chatRuntime ?? runtimeBinding(),
+      readCurrentChatRuntimeIdentity:
+          currentChatRuntime ?? () => chatIdentity(),
+      dispatchJournal: dispatchJournal ?? journal,
       readCurrentEnvironmentRaw: () => currentRaw ?? raw(),
       openClient: open,
     );
@@ -5001,6 +5023,10 @@ void main() {
       connections = 0;
       resamples = 0;
       received = [];
+      journalRoot = await Directory.systemTemp.createTemp('basair-journal-');
+      journal = FileOllamaDispatchJournal(
+        File('${journalRoot.path}/dispatch.jsonl'),
+      );
       answer = (r) async {
         r.response.statusCode = 500;
         await r.response.close();
@@ -5026,6 +5052,7 @@ void main() {
     });
     tearDown(() async {
       await server.close(force: true);
+      await journalRoot.delete(recursive: true);
     });
 
     test('posts the frozen body unchanged and reads the streamed answer', () async {
@@ -5351,6 +5378,148 @@ void main() {
       f.lease.release();
     });
 
+    test('a changed chat runtime identity refuses dispatch before any wire or '
+        'journal write', () async {
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await rejected(
+        send(f, permit: permit, currentChatRuntime: () => chatIdentity('d')),
+        StateError,
+      );
+      expect(resamples, 0);
+      expect(connections, 0);
+      expect(await journal.pendingDispatches(), isEmpty);
+      expect(f.lease.hasPendingOllamaRequest, isTrue);
+      expect(permit.usable, isTrue);
+      expect((await send(f, permit: permit)).text, 'جواب');
+    });
+
+    test('an unreadable chat runtime identity refuses dispatch safely', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final error = await rejected(
+        send(
+          f,
+          permit: permit,
+          currentChatRuntime: () => throw StateError('PRIVATE session store'),
+        ),
+        StateError,
+      );
+      expect(error.toString(), isNot(contains('PRIVATE')));
+      expect(resamples, 0);
+      expect(connections, 0);
+      expect(permit.usable, isTrue);
+    });
+
+    test('the journal records a text-free entry before the connection and '
+        'clears it on success', () async {
+      var pendingAtServer = -1;
+      answer = (r) async {
+        pendingAtServer = (await journal.pendingDispatches()).length;
+        await reply(r, 'جواب');
+      };
+      final f = fresh();
+      final result = await send(f);
+      expect(result.text, 'جواب');
+      expect(pendingAtServer, 1);
+      expect(await journal.pendingDispatches(), isEmpty);
+      final text = await journal.file.readAsString();
+      expect(text, isNot(contains(prompt)));
+      expect(text, isNot(contains('نظام اصطناعي')));
+      expect(text, isNot(contains('temperature')));
+      final begin =
+          jsonDecode(text.trim().split('\n').first) as Map<String, dynamic>;
+      expect(begin['event'], 'begin');
+      expect(begin['session'], 3);
+      expect(begin['chat'], chatIdentity());
+      expect(begin['server'], profileId());
+      expect(begin['model'], model);
+      expect(begin['sha256'], sha256.convert(f.body.wireBytes).toString());
+      expect(begin['bytes'], f.body.wireBytes.length);
+      expect(begin['uri'], 'http://127.0.0.1:$port/api/generate');
+      expect(
+        text.trim().split('\n').last,
+        contains('"outcome":"confirmed"'),
+      );
+    });
+
+    test('a journal write failure refuses dispatch with no connection and a '
+        'usable permit', () async {
+      final blocker = File('${journalRoot.path}/blocker')
+        ..writeAsStringSync('not a directory');
+      final broken = FileOllamaDispatchJournal(
+        File('${blocker.path}/dispatch.jsonl'),
+      );
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await rejected(
+        send(f, permit: permit, dispatchJournal: broken),
+        StateError,
+      );
+      expect(connections, 0);
+      expect(resamples, 1);
+      expect(permit.usable, isTrue);
+      expect((await send(f, permit: permit)).text, 'جواب');
+    });
+
+    test('a protocol failure leaves an uncertain entry for independent '
+        'recovery', () async {
+      final f = fresh();
+      await rejected(send(f), FormatException, sanitized: true);
+      final recovered = FileOllamaDispatchJournal(journal.file);
+      final pending = await recovered.pendingDispatches();
+      expect(pending, hasLength(1));
+      expect(pending.single.state, OllamaDispatchJournalState.uncertain);
+      expect(pending.single.sessionId, 3);
+      expect(
+        pending.single.bodySha256,
+        sha256.convert(f.body.wireBytes).toString(),
+      );
+      final text = await journal.file.readAsString();
+      expect(text, isNot(contains(prompt)));
+      expect(f.lease.release, throwsStateError);
+    });
+
+    test('a failed outcome write after a completed read is a safe recovery '
+        'failure', () async {
+      final wrapper = _SettleFailingJournal(journal)..failNextSettle = true;
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final error = await rejected(
+        send(f, dispatchJournal: wrapper),
+        OllamaResponseFailure,
+        sanitized: true,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.recovery,
+      );
+      expect(received, hasLength(1));
+      expect(await journal.pendingDispatches(), hasLength(1));
+    });
+
+    test('chat runtime binding values are validated on capture', () {
+      expect(
+        () => OllamaChatRuntimeBinding.capture(
+          sessionId: 0,
+          chatRuntimeIdentity: chatIdentity(),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => OllamaChatRuntimeBinding.capture(
+          sessionId: 3,
+          chatRuntimeIdentity: 'renamed',
+        ),
+        throwsFormatException,
+      );
+      final binding = runtimeBinding();
+      expect(binding.matches(chatIdentity()), isTrue);
+      expect(binding.matches(chatIdentity('e')), isFalse);
+    });
+
     test('declared identity values are validated on capture', () {
       expect(
         () => OllamaDeclaredProfileIdentity.capture(
@@ -5386,4 +5555,42 @@ void main() {
       );
     });
   });
+}
+
+/// Test-only wrapper that can fail an outcome write after a completed read.
+class _SettleFailingJournal implements OllamaDispatchJournal {
+  _SettleFailingJournal(this.inner);
+
+  final OllamaDispatchJournal inner;
+  bool failNextSettle = false;
+
+  @override
+  Future<OllamaDispatchJournalEntry> begin({
+    required int sessionId,
+    required String chatRuntimeIdentity,
+    required String serverIdentityId,
+    required String endpoint,
+    required String model,
+    required List<int> wireBytes,
+    required Uri targetUri,
+    DateTime Function()? clock,
+  }) => inner.begin(
+    sessionId: sessionId,
+    chatRuntimeIdentity: chatRuntimeIdentity,
+    serverIdentityId: serverIdentityId,
+    endpoint: endpoint,
+    model: model,
+    wireBytes: wireBytes,
+    targetUri: targetUri,
+    clock: clock,
+  );
+
+  @override
+  Future<void> settle(
+    OllamaDispatchJournalEntry entry,
+    OllamaDispatchOutcome outcome,
+  ) async {
+    if (failNextSettle) throw const FileSystemException('PRIVATE settle path');
+    await inner.settle(entry, outcome);
+  }
 }

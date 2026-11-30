@@ -7,6 +7,7 @@ import 'ai_model_identity.dart';
 import 'ai_runtime_identity.dart';
 import 'ai_environment.dart'
     show AiEnvironment, OllamaDeclaredProfile, ollamaEndpoint;
+import 'ollama_dispatch_journal.dart';
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -513,6 +514,7 @@ enum OllamaResponseFailureKind {
   processing,
   dispatch,
   identity,
+  recovery,
 }
 
 final class OllamaResponseFailure implements Exception {
@@ -531,6 +533,8 @@ final class OllamaResponseFailure implements Exception {
       'تعذر إرسال الطلب إلى Ollama؛ يبقى الحجز محفوظًا',
     OllamaResponseFailureKind.identity =>
       'تغيّرت هوية الخادم/النموذج المعلنة أو تعذرت إعادة سبرها؛ لم يرسل الطلب',
+    OllamaResponseFailureKind.recovery =>
+      'تعذر تثبيت نتيجة الإرسال في سجل التعافي؛ راجع التعافي المستقل قبل إعادة المحاولة',
   };
 }
 
@@ -608,6 +612,39 @@ class OllamaDeclaredProfileIdentity {
 
   bool matches(OllamaDeclaredProfileIdentity other) =>
       id == other.id && endpoint == other.endpoint && model == other.model;
+}
+
+/// Binds one frozen dispatch to the P6 chat session/runtime identity it was
+/// reviewed under.
+///
+/// This is a comparison against the application's own session state, NOT proof
+/// that the engine ran, that weights loaded, or that a caller cannot forge the
+/// value. It refuses a frozen body after the session environment changed or a
+/// different session's identity was supplied.
+class OllamaChatRuntimeBinding {
+  OllamaChatRuntimeBinding._(this.sessionId, this.chatRuntimeIdentity);
+
+  /// Trusted connector boundary: pass the session and its saved P6 identity,
+  /// never values parsed from user input.
+  factory OllamaChatRuntimeBinding.capture({
+    required int sessionId,
+    required String chatRuntimeIdentity,
+  }) {
+    if (sessionId <= 0) {
+      throw const FormatException('معرّف جلسة المحادثة غير صالح');
+    }
+    if (!RegExp(
+      r'^basair-chat-runtime-v1:[0-9a-f]{64}$',
+    ).hasMatch(chatRuntimeIdentity)) {
+      throw const FormatException('هوية بيئة المحادثة غير صالحة');
+    }
+    return OllamaChatRuntimeBinding._(sessionId, chatRuntimeIdentity);
+  }
+
+  final int sessionId;
+  final String chatRuntimeIdentity;
+
+  bool matches(String current) => current == chatRuntimeIdentity;
 }
 
 bool _wellFormedOllamaText(String value) {
@@ -768,9 +805,24 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
 /// re-read, not weight attestation, execution proof or P6 runtime identity, and
 /// a dishonest server or a caller-supplied sampler cannot be attested here.
 ///
-/// This is NOT server/weight identity, a P6 runtime attestation, a DNS pin,
-/// independent recovery, an unload receipt or a retry facility. A failed send
-/// after dispatch is uncertain: the request is poisoned and the lease is kept.
+/// P6 gate: [reviewedChatRuntime] must be the session/runtime identity the body
+/// was reviewed under, and [readCurrentChatRuntimeIdentity] must freshly read
+/// the current saved identity now. A different or unreadable identity refuses
+/// dispatch before any connection or journal write. It compares application
+/// session state only; it does not attest engine execution or weights.
+///
+/// Independent recovery: [dispatchJournal] must durably record a text-free
+/// entry (session, declared identity, routing, body digest/size, never text)
+/// BEFORE any connection or permit use, then record an outcome. A crash after
+/// the entry and before its outcome stays visible to
+/// [FileOllamaDispatchJournal.pendingDispatches] in a new process. A journal
+/// failure refuses dispatch unsent; a failed outcome write after a completed
+/// read reports [OllamaResponseFailureKind.recovery] and leaves the entry
+/// unconfirmed, never a claimed clean result.
+///
+/// This is NOT server/weight identity, a P6 execution attestation, a DNS pin,
+/// an unload receipt or a retry facility. A failed send after dispatch is
+/// uncertain: the request is poisoned and the lease is kept.
 /// Bodyless lifecycle/unload sending is deliberately unsupported here.
 /// `readCurrentEnvironmentRaw` must be a synchronous re-read performed at this
 /// call, not a snapshot taken earlier.
@@ -782,6 +834,9 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
   required OllamaDeclaredProfileIdentity reviewedServerIdentity,
   required Future<OllamaDeclaredProfileIdentity> Function()
   resampleServerIdentity,
+  required OllamaChatRuntimeBinding reviewedChatRuntime,
+  required String Function() readCurrentChatRuntimeIdentity,
+  required OllamaDispatchJournal dispatchJournal,
   required String? Function() readCurrentEnvironmentRaw,
   HttpClient Function()? openClient,
   Duration connectionTimeout = const Duration(seconds: 30),
@@ -810,6 +865,18 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
       !reviewedServerIdentity.matchesEndpoint(submission.target.endpoint)) {
     throw StateError('هوية الخادم المراجعة لا تطابق طلب النصوص أو عنوانه');
   }
+  // P6 gate: the reviewed chat-runtime identity must still be the session's
+  // current one. This is a fresh application-state read, not engine attestation.
+  final String currentChatRuntime;
+  try {
+    currentChatRuntime = readCurrentChatRuntimeIdentity();
+  } catch (_) {
+    throw StateError('تعذر التحقق من هوية بيئة المحادثة؛ لم يرسل الطلب');
+  }
+  if (!reviewedChatRuntime.matches(currentChatRuntime)) {
+    throw StateError('تغيّرت هوية بيئة المحادثة؛ لم يرسل الطلب');
+  }
+  if (control.cancelled) throw AiCancelled();
   // Re-sample the declared identity BEFORE any generation bytes or permit use:
   // drift/failure is a clean, unsent refusal rather than an uncertain dispatch.
   OllamaDeclaredProfileIdentity observedIdentity;
@@ -829,14 +896,49 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
       StackTrace.empty,
     );
   }
-  final client = (openClient ?? HttpClient.new)();
-  client
-    ..connectionTimeout = connectionTimeout
-    ..autoUncompress = false;
+  // Independent recovery: a text-free entry must be durable BEFORE any
+  // connection or permit use, so a crash can never hide a dispatch attempt.
+  OllamaDispatchJournalEntry journalEntry;
+  try {
+    journalEntry = await dispatchJournal.begin(
+      sessionId: reviewedChatRuntime.sessionId,
+      chatRuntimeIdentity: reviewedChatRuntime.chatRuntimeIdentity,
+      serverIdentityId: reviewedServerIdentity.id,
+      endpoint: reviewedServerIdentity.endpoint,
+      model: reviewedServerIdentity.model,
+      wireBytes: submission.wireBytes,
+      targetUri: submission.target.generateUri,
+    );
+  } catch (_) {
+    throw StateError('تعذر تسجيل بدء الإرسال في سجل التعافي؛ لم يرسل الطلب');
+  }
+  var journalSettled = false;
+  Future<void> settleJournal(OllamaDispatchOutcome outcome) async {
+    if (journalSettled) return;
+    journalSettled = true;
+    await dispatchJournal.settle(journalEntry, outcome);
+  }
+
+  Future<void> settleBestEffort(OllamaDispatchOutcome outcome) async {
+    try {
+      await settleJournal(outcome);
+    } catch (_) {
+      // An unwritten outcome leaves the entry unconfirmed; recovery stays
+      // conservative instead of claiming a clean result.
+    }
+  }
+
+  HttpClient? client;
   void Function()? abort;
   var handedToReader = false, finished = false;
   try {
-    final http = await client.postUrl(submission.target.generateUri);
+    if (control.cancelled) throw AiCancelled();
+    final opened = (openClient ?? HttpClient.new)();
+    client = opened;
+    opened
+      ..connectionTimeout = connectionTimeout
+      ..autoUncompress = false;
+    final http = await opened.postUrl(submission.target.generateUri);
     http
       ..followRedirects = false
       ..maxRedirects = 0;
@@ -867,7 +969,7 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
       control: control,
       responseUri: requestUri,
       streaming: submission.streaming,
-      ownedClient: client,
+      ownedClient: opened,
       firstContentTimeout: firstContentTimeout,
       idleTimeout: idleTimeout,
       totalTimeout: totalTimeout,
@@ -879,8 +981,23 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
       onThinkingDelta: onThinkingDelta,
     );
     finished = true;
+    try {
+      await settleJournal(OllamaDispatchOutcome.confirmed);
+    } catch (_) {
+      Error.throwWithStackTrace(
+        const OllamaResponseFailure._(OllamaResponseFailureKind.recovery),
+        StackTrace.empty,
+      );
+    }
     return result;
   } catch (error) {
+    if (!finished) {
+      await settleBestEffort(
+        request._dispatched
+            ? OllamaDispatchOutcome.uncertain
+            : OllamaDispatchOutcome.aborted,
+      );
+    }
     // The reader already sanitised its own failure and closed the client.
     if (handedToReader) rethrow;
     if (control.cancelled) throw AiCancelled();
@@ -896,7 +1013,7 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
     if (!finished) {
       // Closing twice is harmless; this covers failures before the reader ran.
       try {
-        client.close(force: true);
+        client?.close(force: true);
       } catch (_) {
         // Never render external close errors or release an uncertain lease.
       }
