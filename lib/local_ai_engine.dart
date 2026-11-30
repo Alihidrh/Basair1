@@ -5,7 +5,8 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'ai_model_identity.dart';
 import 'ai_runtime_identity.dart';
-import 'ai_environment.dart' show AiEnvironment, ollamaEndpoint;
+import 'ai_environment.dart'
+    show AiEnvironment, OllamaDeclaredProfile, ollamaEndpoint;
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -506,7 +507,13 @@ class OllamaResponseControl {
 }
 
 /// Safe categories only: no external error object, message, cause or stack.
-enum OllamaResponseFailureKind { source, callback, processing, dispatch }
+enum OllamaResponseFailureKind {
+  source,
+  callback,
+  processing,
+  dispatch,
+  identity,
+}
 
 final class OllamaResponseFailure implements Exception {
   const OllamaResponseFailure._(this.kind);
@@ -522,6 +529,8 @@ final class OllamaResponseFailure implements Exception {
       'تعذرت معالجة استجابة Ollama؛ يبقى الحجز محفوظًا',
     OllamaResponseFailureKind.dispatch =>
       'تعذر إرسال الطلب إلى Ollama؛ يبقى الحجز محفوظًا',
+    OllamaResponseFailureKind.identity =>
+      'تغيّرت هوية الخادم/النموذج المعلنة أو تعذرت إعادة سبرها؛ لم يرسل الطلب',
   };
 }
 
@@ -541,6 +550,64 @@ class OllamaGenerationResult {
   /// Routing provenance from the request, not independently attested identity.
   final OllamaRequestTarget target;
   final Map<String, int> declaredTimings;
+}
+
+/// One opaque id for the *declared* Ollama server/model configuration captured
+/// by [OllamaDeclaredProfile]: endpoint, declared server version, registration
+/// digest and declared configuration hash.
+///
+/// Pinning it refuses a frozen body when the declaration reviewed by the user
+/// is no longer the one the server declares. It is NOT proof of GGUF/weights,
+/// actual execution, P6 runtime identity, a DNS pin, or protection from a
+/// dishonest server: the declaration is read from the server itself, the
+/// sampler is trusted same-isolate code, and a caller can reuse any value.
+class OllamaDeclaredProfileIdentity {
+  OllamaDeclaredProfileIdentity._(this.id, this.endpoint, this.model);
+
+  /// Trusted connector boundary: pass the id/endpoint/model of the SAME
+  /// profile snapshot shown to the user, never values parsed from user input.
+  factory OllamaDeclaredProfileIdentity.capture({
+    required String id,
+    required String endpoint,
+    required String model,
+  }) {
+    if (!RegExp(
+      r'^basair-ollama-declared-profile-v1:[0-9a-f]{64}$',
+    ).hasMatch(id)) {
+      throw const FormatException('معرّف إعلان الخادم غير صالح');
+    }
+    if (!_validOllamaLifecycleText(model)) {
+      throw const FormatException('نموذج إعلان الخادم غير صالح');
+    }
+    final Uri normalized;
+    try {
+      normalized = ollamaEndpoint(endpoint);
+    } catch (_) {
+      throw const FormatException('عنوان إعلان الخادم غير صالح');
+    }
+    return OllamaDeclaredProfileIdentity._(
+      id,
+      normalized.toString(),
+      model,
+    );
+  }
+
+  /// Copies only the reviewed declaration identity, not a capability or permit.
+  factory OllamaDeclaredProfileIdentity.fromDeclaredProfile(
+    OllamaDeclaredProfile profile,
+  ) => OllamaDeclaredProfileIdentity.capture(
+    id: profile.id,
+    endpoint: profile.endpoint,
+    model: profile.model,
+  );
+
+  final String id, endpoint, model;
+
+  /// Exact normalized endpoint equality; identity.model is checked separately.
+  bool matchesEndpoint(Uri other) => Uri.parse(endpoint) == other;
+
+  bool matches(OllamaDeclaredProfileIdentity other) =>
+      id == other.id && endpoint == other.endpoint && model == other.model;
 }
 
 bool _wellFormedOllamaText(String value) {
@@ -692,6 +759,15 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
 /// for another request/body, a denied submission, an already-dispatched request
 /// or a control already in use never reaches the wire.
 ///
+/// Identity gate: [reviewedServerIdentity] must be the declaration the user
+/// reviewed for this frozen body/model/endpoint, and [resampleServerIdentity]
+/// must perform FRESH bounded reads now (e.g. [captureOllamaDeclaredProfile])
+/// and return its identity. Any drift or sampler failure refuses dispatch as a
+/// safe [OllamaResponseFailureKind.identity] before any byte or permit use: the
+/// request stays unsent and the permit stays usable. This is still a declaration
+/// re-read, not weight attestation, execution proof or P6 runtime identity, and
+/// a dishonest server or a caller-supplied sampler cannot be attested here.
+///
 /// This is NOT server/weight identity, a P6 runtime attestation, a DNS pin,
 /// independent recovery, an unload receipt or a retry facility. A failed send
 /// after dispatch is uncertain: the request is poisoned and the lease is kept.
@@ -703,6 +779,9 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
   required OllamaTextSubmission submission,
   required OllamaTextPermit textPermit,
   required OllamaResponseControl control,
+  required OllamaDeclaredProfileIdentity reviewedServerIdentity,
+  required Future<OllamaDeclaredProfileIdentity> Function()
+  resampleServerIdentity,
   required String? Function() readCurrentEnvironmentRaw,
   HttpClient Function()? openClient,
   Duration connectionTimeout = const Duration(seconds: 30),
@@ -727,6 +806,29 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
     throw StateError('إذن النصوص غير صالح لهذا الطلب أو الجسم');
   }
   if (control.cancelled) throw AiCancelled();
+  if (reviewedServerIdentity.model != submission.model ||
+      !reviewedServerIdentity.matchesEndpoint(submission.target.endpoint)) {
+    throw StateError('هوية الخادم المراجعة لا تطابق طلب النصوص أو عنوانه');
+  }
+  // Re-sample the declared identity BEFORE any generation bytes or permit use:
+  // drift/failure is a clean, unsent refusal rather than an uncertain dispatch.
+  OllamaDeclaredProfileIdentity observedIdentity;
+  try {
+    observedIdentity = await resampleServerIdentity();
+  } catch (_) {
+    if (control.cancelled) throw AiCancelled();
+    Error.throwWithStackTrace(
+      const OllamaResponseFailure._(OllamaResponseFailureKind.identity),
+      StackTrace.empty,
+    );
+  }
+  if (control.cancelled) throw AiCancelled();
+  if (!reviewedServerIdentity.matches(observedIdentity)) {
+    Error.throwWithStackTrace(
+      const OllamaResponseFailure._(OllamaResponseFailureKind.identity),
+      StackTrace.empty,
+    );
+  }
   final client = (openClient ?? HttpClient.new)();
   client
     ..connectionTimeout = connectionTimeout

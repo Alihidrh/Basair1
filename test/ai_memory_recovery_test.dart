@@ -4900,6 +4900,20 @@ void main() {
     received;
     late Future<void> Function(HttpRequest) answer;
     late HttpClient lastClient;
+    late int resamples;
+
+    String profileId([String fill = 'a']) =>
+        'basair-ollama-declared-profile-v1:${fill * 64}';
+
+    OllamaDeclaredProfileIdentity identity({
+      int? at,
+      String? id,
+      String? name,
+    }) => OllamaDeclaredProfileIdentity.capture(
+      id: id ?? profileId(),
+      endpoint: 'http://127.0.0.1:${at ?? port}',
+      model: name ?? model,
+    );
 
     HttpClient open() {
       final client = HttpClient()..findProxy = (_) => 'DIRECT';
@@ -4930,11 +4944,21 @@ void main() {
       OllamaTextPermit? permit,
       OllamaResponseControl? control,
       String? currentRaw,
+      OllamaDeclaredProfileIdentity? reviewed,
+      Future<OllamaDeclaredProfileIdentity> Function()? resample,
     }) => sendOllamaTextGeneration(
       request: f.request,
       submission: f.body,
       textPermit: permit ?? f.body.confirmForDispatch(),
       control: control ?? OllamaResponseControl(),
+      reviewedServerIdentity:
+          reviewed ?? identity(at: f.request.target.endpoint.port),
+      resampleServerIdentity:
+          resample ??
+          () async {
+            resamples++;
+            return identity(at: f.request.target.endpoint.port);
+          },
       readCurrentEnvironmentRaw: () => currentRaw ?? raw(),
       openClient: open,
     );
@@ -4975,6 +4999,7 @@ void main() {
 
     setUp(() async {
       connections = 0;
+      resamples = 0;
       received = [];
       answer = (r) async {
         r.response.statusCode = 500;
@@ -5198,6 +5223,167 @@ void main() {
       );
       expect(() => f.body.confirmForDispatch(), throwsStateError);
       expect(received, hasLength(1));
+    });
+
+    test('a matching declared identity is sampled once before the POST', () async {
+      var posted = false;
+      answer = (r) async {
+        posted = true;
+        await reply(r, 'جواب');
+      };
+      final f = fresh();
+      final result = await send(
+        f,
+        resample: () async {
+          resamples++;
+          expect(posted, isFalse);
+          return identity();
+        },
+      );
+      expect(result.text, 'جواب');
+      expect(resamples, 1);
+      expect(received, hasLength(1));
+      expect(received.single.path, '/api/generate');
+    });
+
+    test('declared identity drift refuses dispatch without bytes and keeps '
+        'the permit usable', () async {
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final drift = identity(id: profileId('b'));
+      final error = await rejected(
+        send(f, permit: permit, resample: () async => drift),
+        OllamaResponseFailure,
+        sanitized: true,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.identity,
+      );
+      expect(received, isEmpty);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      expect(f.lease.hasPendingOllamaRequest, isTrue);
+      expect(permit.usable, isTrue);
+      expect((await send(f, permit: permit)).text, 'جواب');
+      expect(received, hasLength(1));
+    });
+
+    test('a failed identity resample is a safe unsent refusal', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final error = await rejected(
+        send(
+          f,
+          permit: permit,
+          resample: () async => throw StateError('PRIVATE sampler detail'),
+        ),
+        OllamaResponseFailure,
+        sanitized: true,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.identity,
+      );
+      expect(received, isEmpty);
+      expect(f.lease.ollamaMayBeResident, isFalse);
+      expect(permit.usable, isTrue);
+    });
+
+    test('an identity resampled for another endpoint refuses dispatch', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final foreign = identity(at: port + 1);
+      final error = await rejected(
+        send(f, permit: permit, resample: () async => foreign),
+        OllamaResponseFailure,
+        sanitized: true,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.identity,
+      );
+      expect(received, isEmpty);
+      expect(permit.usable, isTrue);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a reviewed identity for another model or endpoint is rejected '
+        'before any sampler call', () async {
+      final foreignModel = fresh();
+      await rejected(
+        Future.sync(
+          () => send(foreignModel, reviewed: identity(name: 'other-model')),
+        ),
+        StateError,
+      );
+      final foreignEndpoint = fresh();
+      await rejected(
+        Future.sync(
+          () => send(foreignEndpoint, reviewed: identity(at: port + 1)),
+        ),
+        StateError,
+      );
+      expect(resamples, 0);
+      expect(connections, 0);
+      foreignModel.request.abandonBeforeDispatch();
+      foreignModel.lease.release();
+      foreignEndpoint.request.abandonBeforeDispatch();
+      foreignEndpoint.lease.release();
+    });
+
+    test('cancellation while resampling identity opens no connection', () async {
+      final f = fresh();
+      final control = OllamaResponseControl();
+      final task = send(
+        f,
+        control: control,
+        resample: () async {
+          control.cancel();
+          return identity();
+        },
+      );
+      await rejected(task, AiCancelled);
+      expect(connections, 0);
+      expect(f.lease.hasPendingOllamaRequest, isTrue);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('declared identity values are validated on capture', () {
+      expect(
+        () => OllamaDeclaredProfileIdentity.capture(
+          id: 'basair-ollama-declared-profile-v1:short',
+          endpoint: 'http://127.0.0.1:11434',
+          model: model,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => OllamaDeclaredProfileIdentity.capture(
+          id: profileId(),
+          endpoint: 'http://127.0.0.1:11434/secret',
+          model: model,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => OllamaDeclaredProfileIdentity.capture(
+          id: profileId(),
+          endpoint: 'ftp://127.0.0.1:11434',
+          model: model,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => OllamaDeclaredProfileIdentity.capture(
+          id: profileId(),
+          endpoint: 'http://127.0.0.1:11434',
+          model: '',
+        ),
+        throwsFormatException,
+      );
     });
   });
 }
