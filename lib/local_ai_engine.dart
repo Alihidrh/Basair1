@@ -957,6 +957,7 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
       sessionId: reviewedChatRuntime.sessionId,
       chatRuntimeIdentity: reviewedChatRuntime.chatRuntimeIdentity,
       serverIdentityId: reviewedServerIdentity.id,
+      weightsBindingId: reviewedWeights.id,
       endpoint: reviewedServerIdentity.endpoint,
       model: reviewedServerIdentity.model,
       wireBytes: submission.wireBytes,

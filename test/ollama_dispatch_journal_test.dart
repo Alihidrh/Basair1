@@ -15,6 +15,7 @@ void main() {
     OllamaDispatchJournal? target,
     List<int>? bytes,
     int session = 7,
+    String? weights,
   }) => (target ?? journal).begin(
     sessionId: session,
     chatRuntimeIdentity: chat,
@@ -23,6 +24,7 @@ void main() {
     model: 'fixture',
     wireBytes: bytes ?? body,
     targetUri: Uri.parse('http://127.0.0.1:11434/api/generate'),
+    weightsBindingId: weights,
     clock: () => DateTime.utc(2026, 11, 30, 12),
   );
 
@@ -190,5 +192,79 @@ void main() {
       ),
       throwsFormatException,
     );
+  });
+
+  group('weights binding id', () {
+    final weightsId = 'basair-ollama-weights-v1:${'e' * 64}';
+    Map<String, Object?> beginRow(String idFill, [Map<String, Object?>? extra]) => {
+      'v': 1,
+      'event': 'begin',
+      'id': idFill * 32,
+      'session': 7,
+      'chat': chat,
+      'server': server,
+      ...?extra,
+      'endpoint': 'http://127.0.0.1:11434',
+      'model': 'fixture',
+      'sha256': sha256.convert(body).toString(),
+      'bytes': body.length,
+      'uri': 'http://127.0.0.1:11434/api/generate',
+      'at': '2026-11-29T00:00:00.000Z',
+    };
+
+    test('is written, recovered by a fresh instance and kept by resolve', () async {
+      final entry = await record(weights: weightsId);
+      expect(entry.weightsBindingId, weightsId);
+      final row =
+          jsonDecode((await journal.file.readAsString()).trim())
+              as Map<String, dynamic>;
+      expect(row['weights'], weightsId);
+      final reopened = FileOllamaDispatchJournal(journal.file);
+      final pending = await reopened.pendingDispatches();
+      expect(pending.single.weightsBindingId, weightsId);
+      final resolved = await reopened.resolve(
+        pending.single,
+        OllamaDispatchRecoveryDecision.treatAsNotSent,
+      );
+      expect(resolved.weightsBindingId, weightsId);
+    });
+
+    test('an entry without it omits the key and reads back as null', () async {
+      final entry = await record();
+      expect(entry.weightsBindingId, isNull);
+      final row =
+          jsonDecode((await journal.file.readAsString()).trim())
+              as Map<String, dynamic>;
+      expect(row.containsKey('weights'), isFalse);
+      expect((await journal.pendingDispatches()).single.weightsBindingId, isNull);
+    });
+
+    test('a legacy line written before the field existed is still read', () async {
+      final legacy = File('${root.path}/legacy.jsonl')
+        ..writeAsStringSync('${jsonEncode(beginRow('a'))}\n');
+      final pending = await FileOllamaDispatchJournal(legacy).pendingDispatches();
+      expect(pending.single.weightsBindingId, isNull);
+      expect(pending.single.needsRecovery, isTrue);
+    });
+
+    test('malformed ids are refused on write and on read', () async {
+      for (final bad in [
+        'basair-ollama-weights-v1:${'E' * 64}',
+        'basair-ollama-weights-v1:${'e' * 63}',
+        'sha256:${'e' * 64}',
+        '',
+      ]) {
+        await expectLater(record(weights: bad), throwsFormatException);
+      }
+      expect(await journal.file.exists(), isFalse);
+      for (final bad in <Object?>[null, 7, '', 'x', 'basair-ollama-weights-v1:zz']) {
+        final file = File('${root.path}/bad-weights.jsonl')
+          ..writeAsStringSync('${jsonEncode(beginRow('b', {'weights': bad}))}\n');
+        await expectLater(
+          FileOllamaDispatchJournal(file).pendingDispatches(),
+          throwsFormatException,
+        );
+      }
+    });
   });
 }

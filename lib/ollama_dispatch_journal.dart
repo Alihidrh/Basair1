@@ -44,6 +44,7 @@ final class OllamaDispatchJournalEntry {
     required this.sessionId,
     required this.chatRuntimeIdentity,
     required this.serverIdentityId,
+    required this.weightsBindingId,
     required this.endpoint,
     required this.model,
     required this.bodySha256,
@@ -62,6 +63,12 @@ final class OllamaDispatchJournalEntry {
 
   /// Declared Ollama server/model identity reviewed with this body.
   final String serverIdentityId;
+
+  /// Identity (`basair-ollama-weights-v1:<sha256>`) of the proven local weights
+  /// binding the sender required before this dispatch. It names the proof
+  /// only: no paths, no text. `null` marks a record written before the field
+  /// existed (or by a caller that supplied none); it never means "verified".
+  final String? weightsBindingId;
   final String endpoint;
   final String model;
 
@@ -99,6 +106,7 @@ abstract interface class OllamaDispatchJournal {
     required String model,
     required List<int> wireBytes,
     required Uri targetUri,
+    String? weightsBindingId,
     DateTime Function()? clock,
   });
 
@@ -139,6 +147,9 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
   static final _serverIdentityPattern = RegExp(
     r'^basair-ollama-declared-profile-v1:[0-9a-f]{64}$',
   );
+  static final _weightsBindingPattern = RegExp(
+    r'^basair-ollama-weights-v1:[0-9a-f]{64}$',
+  );
   static final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
   static final _idPattern = RegExp(r'^[0-9a-f]{32}$');
   static const _maxBodyBytes = 8 * 1024 * 1024;
@@ -153,6 +164,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
     required String model,
     required List<int> wireBytes,
     required Uri targetUri,
+    String? weightsBindingId,
     DateTime Function()? clock,
   }) async {
     if (sessionId <= 0) {
@@ -163,6 +175,10 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
     }
     if (!_serverIdentityPattern.hasMatch(serverIdentityId)) {
       throw const FormatException('هوية إعلان الخادم في سجل التعافي غير صالحة');
+    }
+    if (weightsBindingId != null &&
+        !_weightsBindingPattern.hasMatch(weightsBindingId)) {
+      throw const FormatException('هوية ربط الأوزان في سجل التعافي غير صالحة');
     }
     final endpointUri = Uri.tryParse(endpoint);
     if (endpointUri == null || !_plainHttpUri(endpointUri)) {
@@ -182,6 +198,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
       sessionId: sessionId,
       chatRuntimeIdentity: chatRuntimeIdentity,
       serverIdentityId: serverIdentityId,
+      weightsBindingId: weightsBindingId,
       endpoint: endpointUri.toString(),
       model: model,
       bodySha256: sha256.convert(wireBytes).toString(),
@@ -199,6 +216,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
       'session': entry.sessionId,
       'chat': entry.chatRuntimeIdentity,
       'server': entry.serverIdentityId,
+      if (entry.weightsBindingId != null) 'weights': entry.weightsBindingId!,
       'endpoint': entry.endpoint,
       'model': entry.model,
       'sha256': entry.bodySha256,
@@ -271,6 +289,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
       sessionId: current.sessionId,
       chatRuntimeIdentity: current.chatRuntimeIdentity,
       serverIdentityId: current.serverIdentityId,
+      weightsBindingId: current.weightsBindingId,
       endpoint: current.endpoint,
       model: current.model,
       bodySha256: current.bodySha256,
@@ -362,6 +381,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
           sessionId: entry.sessionId,
           chatRuntimeIdentity: entry.chatRuntimeIdentity,
           serverIdentityId: entry.serverIdentityId,
+          weightsBindingId: entry.weightsBindingId,
           endpoint: entry.endpoint,
           model: entry.model,
           bodySha256: entry.bodySha256,
@@ -378,6 +398,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
     final session = row['session'];
     final chat = row['chat'];
     final server = row['server'];
+    final weights = row['weights'];
     final endpoint = row['endpoint'];
     final model = row['model'];
     final bodySha = row['sha256'];
@@ -392,6 +413,10 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
     }
     if (server is! String || !_serverIdentityPattern.hasMatch(server)) {
       throw const FormatException('إعلان سجل التعافي غير صالح');
+    }
+    if (row.containsKey('weights') &&
+        (weights is! String || !_weightsBindingPattern.hasMatch(weights))) {
+      throw const FormatException('ربط أوزان سجل التعافي غير صالح');
     }
     if (endpoint is! String ||
         model is! String ||
@@ -425,6 +450,7 @@ class FileOllamaDispatchJournal implements OllamaDispatchJournal {
       sessionId: session,
       chatRuntimeIdentity: chat,
       serverIdentityId: server,
+      weightsBindingId: weights as String?,
       endpoint: endpointUri.toString(),
       model: model,
       bodySha256: bodySha,

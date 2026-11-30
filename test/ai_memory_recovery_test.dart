@@ -5565,6 +5565,9 @@ void main() {
       expect(begin['session'], 3);
       expect(begin['chat'], chatIdentity());
       expect(begin['server'], profileId());
+      expect(begin['weights'], weights().id);
+      expect(begin['weights'], matches(RegExp(r'^basair-ollama-weights-v1:[0-9a-f]{64}$')));
+      expect(text, isNot(contains('manifest')));
       expect(begin['model'], model);
       expect(begin['sha256'], sha256.convert(f.body.wireBytes).toString());
       expect(begin['bytes'], f.body.wireBytes.length);
@@ -5604,6 +5607,7 @@ void main() {
       expect(pending, hasLength(1));
       expect(pending.single.state, OllamaDispatchJournalState.uncertain);
       expect(pending.single.sessionId, 3);
+      expect(pending.single.weightsBindingId, weights().id);
       expect(
         pending.single.bodySha256,
         sha256.convert(f.body.wireBytes).toString(),
@@ -5767,6 +5771,7 @@ class _SettleFailingJournal implements OllamaDispatchJournal {
     required String model,
     required List<int> wireBytes,
     required Uri targetUri,
+    String? weightsBindingId,
     DateTime Function()? clock,
   }) => inner.begin(
     sessionId: sessionId,
@@ -5776,6 +5781,7 @@ class _SettleFailingJournal implements OllamaDispatchJournal {
     model: model,
     wireBytes: wireBytes,
     targetUri: targetUri,
+    weightsBindingId: weightsBindingId,
     clock: clock,
   );
 
