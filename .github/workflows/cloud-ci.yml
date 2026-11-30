@@ -1,7 +1,8 @@
 name: Cloud CI
 
-# Cloud-side development loop: every push is validated on GitHub runners,
-# and a Windows release package is produced only for version tags.
+# Every push is analyzed and tested.
+# A Windows release package is built only for version tags or explicitly
+# selected task/milestone commits marked with [build-exe].
 # Read-only by default; no publishing, deployment, or model download.
 on:
   push:
@@ -53,16 +54,18 @@ jobs:
         run: flutter test --reporter expanded
 
   windows-release:
-    name: Windows release package
+    name: Windows release package (version tag or selected milestone)
     needs: analyze-and-test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && contains(toJSON(github.event.head_commit.message), '[build-exe]'))
     runs-on: windows-2022
     timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
     steps:
-      - name: Check out the tagged source without persisted credentials
+      - name: Check out the tagged or selected task source without persisted credentials
         uses: actions/checkout@v4
         with:
           persist-credentials: false
