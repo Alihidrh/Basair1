@@ -1,0 +1,124 @@
+name: Cloud CI
+
+# Cloud-side development loop: every push is validated on GitHub runners,
+# and a Windows release package is produced only for version tags.
+# Read-only by default; no publishing, deployment, or model download.
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same ref supersedes an in-flight validation run.
+concurrency:
+  group: cloud-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    name: Analyze and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the pushed source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install the development SDK version
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Provide the SQLite runtime used by the local database tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlite3-0 libsqlite3-dev
+
+      - name: Resolve dependencies strictly from the committed lockfile
+        run: flutter pub get --enforce-lockfile
+
+      - name: Reject analysis findings
+        run: flutter analyze
+
+      - name: Run the Dart test suite
+        run: flutter test --reporter expanded
+
+  windows-release:
+    name: Windows release package
+    needs: analyze-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the tagged source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install the development SDK version
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Build using the existing Windows script
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
+          New-Item -ItemType Directory -Force -Path Releases | Out-Null
+          & ./tools/build_windows.ps1 2>&1 | Tee-Object -FilePath Releases/windows-verification.log
+
+      - name: Package and verify the release artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build/windows/x64/runner/Release'
+          & ./tools/verify_windows_release.ps1 -ReleaseDirectory $release -ArchivePath Releases/Basair_Windows_x64.zip
+          if (-not (Test-Path -LiteralPath 'Releases/Basair_Windows_x64.zip')) { throw 'Release archive was not produced' }
+          $sdk = ((& flutter --version --machine) -join "`n") | ConvertFrom-Json
+          $info = [ordered]@{
+            source_commit = $env:GITHUB_SHA
+            source_ref = $env:GITHUB_REF
+            workflow_run_id = $env:GITHUB_RUN_ID
+            sdk_version = $sdk.frameworkVersion
+            sdk_revision = $sdk.frameworkRevision
+            build_and_tests_completed = $true
+            application_smoke_test_completed = $false
+            ollama_inference_or_unload_certified = $false
+            native_gpu_or_model_quality_certified = $false
+            requires_independent_application_smoke_test_before_acceptance = $true
+          }
+          $info | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 Releases/windows-build-info.json
+
+      - name: Preserve the release package for owner review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: Basair-Windows-${{ github.ref_name }}
+          path: |
+            Releases/Basair_Windows_x64.zip
+            Releases/Basair_Windows_x64.zip.sha256
+            Releases/windows-build-info.json
+            Releases/windows-verification.log
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Preserve diagnostics without claiming a successful release
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-failure-${{ github.run_id }}
+          path: Releases/windows-verification.log
+          if-no-files-found: ignore
+          retention-days: 7
