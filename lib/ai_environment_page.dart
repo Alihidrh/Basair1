@@ -259,6 +259,7 @@ class _OllamaDispatchRecoveryDialogState
                   'النموذج: ${entry.model}\n'
                   'العنوان: ${entry.endpoint}\n'
                   'المسار: ${entry.targetUri}\n'
+                  'ربط الأوزان: ${entry.weightsBindingId ?? 'غير مسجل (سجل قديم)'}\n'
                   'بصمة الجسم (SHA-256): ${entry.bodySha256}\n'
                   'حجم الجسم: ${entry.bodyBytes} بايت\n'
                   'الحالة: ${entry.state == OllamaDispatchJournalState.uncertain ? 'غير محسوم' : 'قيد الإرسال'}\n'

@@ -259,10 +259,12 @@ void main() {
   });
 
   group('dispatch recovery decision dialog', () {
+    final weightsId = 'basair-ollama-weights-v1:${'e' * 64}';
     Future<List<OllamaDispatchJournalEntry>> seed(
       WidgetTester tester,
-      int count,
-    ) async {
+      int count, {
+      bool withWeights = false,
+    }) async {
       final entries = await tester.runAsync(() async {
         final root = await Directory.systemTemp.createTemp(
           'basair-recovery-ui-',
@@ -283,6 +285,7 @@ void main() {
               model: 'fixture-$i',
               wireBytes: utf8.encode('{"model":"fixture-$i"}'),
               targetUri: Uri.parse('http://127.0.0.1:11434/api/generate'),
+              weightsBindingId: withWeights ? weightsId : null,
             ),
           );
         }
@@ -385,6 +388,38 @@ void main() {
         isNull,
       );
       expect(find.byKey(const Key('ollama-recovery-error')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('details show the recorded weights binding id, never paths', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1, withWeights: true);
+      await open(tester, entries, (entry, decision) async {}, (value) {});
+      final details = tester
+          .widget<SelectableText>(
+            find.byKey(const Key('ollama-recovery-details')),
+          )
+          .data!;
+      expect(details, contains('ربط الأوزان: $weightsId'));
+      expect(details, isNot(contains('غير مسجل')));
+      expect(details, isNot(contains('blobs')));
+      expect(details, isNot(contains('manifest')));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a legacy entry without it says so explicitly', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1);
+      await open(tester, entries, (entry, decision) async {}, (value) {});
+      final details = tester
+          .widget<SelectableText>(
+            find.byKey(const Key('ollama-recovery-details')),
+          )
+          .data!;
+      expect(details, contains('ربط الأوزان: غير مسجل (سجل قديم)'));
+      expect(details, isNot(contains('basair-ollama-weights-v1')));
       expect(tester.takeException(), isNull);
     });
 
