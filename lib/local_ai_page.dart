@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'local_ai_options.dart';
+import 'ai_generic_activation.dart';
 import 'ai_model_catalog.dart';
 import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
@@ -53,6 +54,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   bool ready=false,busy=false;
   AiOptions options=const AiOptions();
   AiScope scope=const AiScope();
+  AiGenericChatBinding? genericChatBinding;
   List<String>? sourceIds;
   String partialText='';
   DateTime lastPaint=DateTime.fromMillisecondsSinceEpoch(0);
@@ -83,12 +85,15 @@ class _LocalAiPageState extends State<LocalAiPage> {
         try {localPaths=AiLocalPaths.fromJson(jsonDecode(savedPaths.single['value'] as String) as Map<String,dynamic>);}
         catch(_) {throw const FormatException('إعداد المسارات المحفوظ غير صالح؛ لم يُحذف. استعد نسخة إعدادات سليمة.');}
       }
+      // A stored generic binding is authoritative or refused; never guessed.
+      try {genericChatBinding=await AiGenericChatActivationStore(widget.library.db).load();}
+      catch(_) {throw const FormatException('ربط النموذج العام المحفوظ غير صالح؛ لم يُحذف. أعد تفعيل النموذج من سجل النماذج.');}
       configure();await refresh();
       if(mounted)setState((){ready=true;status='محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
   void configure() {
-    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
+    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,genericChatBinding:genericChatBinding,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options);
     chat=LocalAiChat(store,service,onStatus:updateStatus);
   }
@@ -170,7 +175,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         items:choices.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:(v){if(v!=null)setDialog(()=>draft[field]=v);});
       final preview=AiOptions.fromJson(draft);
       return AlertDialog(title:const Text('السرعة والذاكرة والمهل'),content:SizedBox(width:580,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Text('نموذج التحليل الحالي: ${preview.usesJais?'Jais 3 7B':'Qwen3 4B — توافق الإصدارات السابقة'}'),
+        Text('نموذج التحليل الحالي: ${preview.usesGeneric?'نموذج عام مُتحقق منه':preview.usesJais?'Jais 3 7B':'Qwen3 4B — توافق الإصدارات السابقة'}'),
         SwitchListTile(key:const Key('ai-opt-reranking'),value:preview.reranking,title:const Text('إعادة ترتيب الأدلة بنموذج Qwen3-Reranker محلي'),subtitle:const Text('يتطلب ملحق المحرك الحديث والنموذج. الفشل يظهر صراحة دون ادعاء إعادة ترتيب ناجحة.'),onChanged:(v)=>setDialog(()=>draft['reranking']=v)),
         select<int>('rerankCandidates','عدد مرشحي إعادة الترتيب',{for(final n in {16,24,32,40,64,preview.rerankCandidates})n:'$n'}),
         const SizedBox(height:10),select<int>('analysisTokens','ميزانية التحليل والمقارنة — مستقلة عن الدردشة',{for(final n in {256,512,768,1024,1536,2048,preview.analysisTokens})n:'$n رمز'}),
@@ -265,8 +270,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   Future<void> activateCatalogModel(CatalogModel model,ModelCatalog next) async {
     final identity=model.identity;
-    final role=identity==null?null:knownWeightRole(identity);
-    if(role==null)throw const FormatException('الأوزان ليست ضمن الحزمة المعروفة؛ لا تفعيل بالاسم أو الترويسة');
+    if(identity==null)throw const FormatException('لم تُفحص الأوزان كاملة؛ لا تفعيل بلا بصمة');
+    final role=knownWeightRole(identity);
+    if(role==null){await activateGenericChatModel(model,next,identity);return;}
     if(role=='legacy'&&!model.paths.first.endsWith('chat-00001-of-00002.gguf'))throw const FormatException('المحادثة القديمة تتطلب الاسمين القياسيين؛ لا نعيد تسمية الأوزان أو نسخها');
     ModelCatalog.decode(next.encode());
     final pathDraft=localPaths.toJson();
@@ -283,11 +289,36 @@ class _LocalAiPageState extends State<LocalAiPage> {
       await widget.library.db.transaction((txn) async {
         final rows=await txn.query('local_meta',where:'key=?',whereArgs:['ai_weight_bindings_v1']);
         final bindings=rows.isEmpty?<String,dynamic>{}:Map<String,dynamic>.from(jsonDecode(rows.single['value'] as String) as Map);
-        bindings[role]={'paths':model.paths,'identity':identity!.toJson(),'registryId':model.id,'engineFamily':'llama.cpp; bundled role configuration'};
+        bindings[role]={'paths':model.paths,'identity':identity.toJson(),'registryId':model.id,'engineFamily':'llama.cpp; bundled role configuration'};
         final values={catalogMetaKey:next.encode(),'ai_weight_bindings_v1':jsonEncode(bindings),'ai_local_paths_v1':jsonEncode(nextPaths.toJson()),'ai_jais_model':nextJais,'ai_acceleration':nextAcceleration,'ai_performance':jsonEncode(nextOptions.toJson())};
         for(final entry in values.entries){await txn.insert('local_meta',{'key':entry.key,'value':entry.value},conflictAlgorithm:ConflictAlgorithm.replace);}
+        // A pinned bundle role is authoritative; a stale generic binding must
+        // not shadow it. Only the binding record is removed, never a model file.
+        await txn.delete('local_meta',where:'key=?',whereArgs:[genericChatMetaKey]);
       });
-      localPaths=nextPaths;options=nextOptions;jaisModelFile=nextJais;acceleration=nextAcceleration;
+      localPaths=nextPaths;options=nextOptions;jaisModelFile=nextJais;acceleration=nextAcceleration;genericChatBinding=null;
+    } finally {if(mounted){configure();setState((){});}}
+  }
+  /// Activate any registered, fully hashed GGUF as the chat model.
+  ///
+  /// The identity comes from the full SHA256 check the user just ran in the
+  /// catalog; the engine re-hashes every shard again before llama.cpp starts.
+  /// Nothing is copied, renamed or downloaded, and the embedding index identity
+  /// is untouched: generic activation covers the chat role only.
+  Future<void> activateGenericChatModel(CatalogModel model,ModelCatalog next,WeightIdentity identity) async {
+    if(!model.complete)throw const FormatException('أجزاء النموذج غير مكتملة أو متعارضة؛ لا تفعيل');
+    ModelCatalog.decode(next.encode());
+    final binding=AiGenericChatBinding.create(paths:model.paths,identity:identity,registryId:model.id);
+    final performance=options.toJson();
+    performance.addAll({'chatModel':'generic','reranking':false,'singleModel':true,'memorySafety':true});
+    final nextOptions=AiOptions.fromJson(performance);
+    await engine.stop();
+    try {
+      await widget.library.db.transaction((txn) async {
+        final values={catalogMetaKey:next.encode(),genericChatMetaKey:jsonEncode(binding.toJson()),'ai_performance':jsonEncode(nextOptions.toJson())};
+        for(final entry in values.entries){await txn.insert('local_meta',{'key':entry.key,'value':entry.value},conflictAlgorithm:ConflictAlgorithm.replace);}
+      });
+      genericChatBinding=binding;options=nextOptions;
     } finally {if(mounted){configure();setState((){});}}
   }
   Future<void> settings() async {
@@ -450,7 +481,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Widget workspace()=>Column(children:[
     Padding(padding:const EdgeInsets.fromLTRB(10,4,10,0),child:Wrap(spacing:10,runSpacing:6,crossAxisAlignment:WrapCrossAlignment.center,children:[
       TextButton.icon(key:const Key('ai-scope'),onPressed:busy||!ready?null:selectSources,icon:const Icon(Icons.filter_alt_outlined,color:originalGold,size:18),label:Text(mode=='free'?'دردشة عامة: لا تستخدم المصادر':scope.restricted?'المصادر: ${sourceIds?.length??0} مواد':'المصادر: كل المكتبة',style:const TextStyle(color:originalGold,fontSize:12))),
-      Text('${options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
+      Text('${options.usesGeneric?'نموذج عام مُتحقق منه':options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
       TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
       IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
       if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),

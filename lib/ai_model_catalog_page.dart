@@ -148,6 +148,7 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
     CatalogModel model, {
     bool relink = false,
     bool activate = false,
+    bool generic = false,
   }) async {
     String? path;
     if (relink) {
@@ -213,10 +214,14 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(
-            activate ? 'تفعيل نموذج الحزمة المطابق' : 'فحص SHA256 كامل',
+            generic
+                ? 'تفعيل نموذج محادثة عام'
+                : activate
+                ? 'تفعيل نموذج الحزمة المطابق'
+                : 'فحص SHA256 كامل',
           ),
           content: Text(
-            'ستُقرأ ${(model.bytes / 1048576).toStringAsFixed(1)} MiB كاملة في عامل مستقل، بلا نسخة إضافية. يمكنك الإلغاء. ${activate ? 'سيعاد فحص الملفات قبل ربط نموذج الحزمة المطابق بدوره المعروف فقط. قد تتوقف النماذج المحملة، ولا يبدأ تحميل الأوزان إلا عند طلبك. لا ضمان لجودة النموذج أو GPU.' : 'البصمة تثبت محتوى الملفات وقت الفحص، لا سلامة المصدر أو قدرات النموذج. تحديث الاكتشاف يمسح اعتماد البصمة السابقة بدل إبقائها صامتًا.'}',
+            'ستُقرأ ${(model.bytes / 1048576).toStringAsFixed(1)} MiB كاملة في عامل مستقل، بلا نسخة إضافية. يمكنك الإلغاء. ${generic ? 'هذا النموذج ليس ضمن حزمة الأدوار المثبتة؛ سيُربط كنموذج محادثة عام ببصمة أوزان تُعاد قراءتها قبل كل تحميل. التفعيل لا يعني توافقًا أو جودة مثبتة: القالب والنمط والقدرات تحتاج اختبارًا فعليًا على أسئلتك. لا تضمين ولا فهرسة تضمين تتغير، وقد تتوقف النماذج المحملة، ولا يبدأ التحميل إلا عند طلبك.' : activate ? 'سيعاد فحص الملفات قبل ربط نموذج الحزمة المطابق بدوره المعروف فقط. قد تتوقف النماذج المحملة، ولا يبدأ تحميل الأوزان إلا عند طلبك. لا ضمان لجودة النموذج أو GPU.' : 'البصمة تثبت محتوى الملفات وقت الفحص، لا سلامة المصدر أو قدرات النموذج. تحديث الاكتشاف يمسح اعتماد البصمة السابقة بدل إبقائها صامتًا.'}',
           ),
           actions: [
             TextButton(
@@ -267,9 +272,9 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
       final next = catalog.replace(
         checked,
       ); // Reject a duplicate destination before any activation.
-      if (activate) {
-        if (knownWeightRole(checked.identity!) == null ||
-            widget.onActivate == null) {
+      if (activate || generic) {
+        final known = knownWeightRole(checked.identity!);
+        if (widget.onActivate == null || (known == null && !generic)) {
           throw const FormatException(
             'الأوزان غير معروفة للحزمة؛ حُظر التفعيل دون توافق مثبت',
           );
@@ -281,8 +286,9 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
         if (!mounted) return;
         setState(() {
           catalog = next;
-          status =
-              'تم حفظ السجل والربط التشغيلي معًا. لا تحميل حتى الطلب؛ الفهرس لم يتغير.';
+          status = generic
+              ? 'تم ربط النموذج العام كنموذج محادثة بأوزان مفحوصة. يُعاد فحص البصمة قبل كل تحميل؛ لا تحميل الآن، والفهرس لم يتغير.'
+              : 'تم حفظ السجل والربط التشغيلي معًا. لا تحميل حتى الطلب؛ الفهرس لم يتغير.';
         });
         return;
       }
@@ -546,6 +552,18 @@ class _AiModelCatalogPageState extends State<AiModelCatalogPage> {
                                 : () => weights(model, activate: true),
                             child: Text(
                               'فحص وتفعيل دور الحزمة: ${knownWeightRole(model.identity!)}',
+                            ),
+                          ),
+                        if (model.identity != null &&
+                            knownWeightRole(model.identity!) == null &&
+                            widget.onActivate != null)
+                          FilledButton.tonal(
+                            key: ValueKey('weight-activate-generic-${model.id}'),
+                            onPressed: blocked || !model.complete
+                                ? null
+                                : () => weights(model, generic: true),
+                            child: const Text(
+                              'فحص وتفعيل كنموذج محادثة عام — ليس ضمن حزمة الأدوار',
                             ),
                           ),
                       ],

@@ -28,6 +28,10 @@ class AiOptions {
   final bool reranking;
   final int rerankCandidates, analysisTokens;
   bool get usesJais => chatModel == 'jais3';
+
+  /// A registered GGUF activated explicitly by the user; the engine requires a
+  /// verified binding and refuses to guess a model from a name.
+  bool get usesGeneric => chatModel == 'generic';
   final double temperature, minSimilarity;
   final bool diversify, strictCitations;
   final int threads,
@@ -83,7 +87,11 @@ class AiOptions {
         ((json[key] as num?)?.toInt() ?? fallback).clamp(low, high);
     final profile = json['profile'];
     return AiOptions(
-      chatModel: json['chatModel'] == 'jais3' ? 'jais3' : 'legacy',
+      chatModel: json['chatModel'] == 'jais3'
+          ? 'jais3'
+          : json['chatModel'] == 'generic'
+          ? 'generic'
+          : 'legacy',
       reranking: json['reranking'] == true,
       rerankCandidates: number('rerankCandidates', 32, 8, 64),
       analysisTokens: number('analysisTokens', 1024, 256, 2048),

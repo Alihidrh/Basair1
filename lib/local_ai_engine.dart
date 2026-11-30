@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'ai_generic_activation.dart';
 import 'ai_model_identity.dart';
 import 'ai_runtime_identity.dart';
 import 'ai_environment.dart'
@@ -1878,6 +1879,7 @@ class LocalAiEngine
     Directory? directory,
     this.acceleration = 'auto',
     this.jaisModelFile,
+    this.genericChatBinding,
     this.paths = const AiLocalPaths(),
     String? applicationRoot,
     this.onStatus,
@@ -2132,6 +2134,10 @@ class LocalAiEngine
 
   final String acceleration;
   final String? jaisModelFile;
+
+  /// Verified binding for [AiOptions.usesGeneric]; null means no generic model
+  /// was activated, so a generic chat request is refused instead of loaded.
+  final AiGenericChatBinding? genericChatBinding;
   final AiOptions options;
   final AiProcessLauncher launchProcess;
   final void Function()? onMemoryPressure;
@@ -2170,20 +2176,26 @@ class LocalAiEngine
   String get embeddingPath => paths.embedding.isEmpty
       ? p.join(modelsDirectory, 'embedding.gguf')
       : resolveAiPath(paths.embedding, applicationRoot);
-  String get chatPath => options.usesJais
-      ? (jaisModelFile == null || jaisModelFile!.isEmpty
-            ? p.join(modelsDirectory, 'Jais-3-7B-Q4_K_M.gguf')
-            : resolveAiPath(jaisModelFile!, applicationRoot))
-      : (paths.legacyChat.isEmpty
-            ? p.join(modelsDirectory, 'chat-00001-of-00002.gguf')
-            : resolveAiPath(paths.legacyChat, applicationRoot));
+  String get chatPath {
+    final generic = genericChatBinding;
+    if (options.usesGeneric && generic != null) return generic.firstPath;
+    if (options.usesGeneric) return p.join(modelsDirectory, 'generic-chat.gguf');
+    return options.usesJais
+        ? (jaisModelFile == null || jaisModelFile!.isEmpty
+              ? p.join(modelsDirectory, 'Jais-3-7B-Q4_K_M.gguf')
+              : resolveAiPath(jaisModelFile!, applicationRoot))
+        : (paths.legacyChat.isEmpty
+              ? p.join(modelsDirectory, 'chat-00001-of-00002.gguf')
+              : resolveAiPath(paths.legacyChat, applicationRoot));
+  }
   String get legacySecondPath =>
       p.join(p.dirname(chatPath), 'chat-00002-of-00002.gguf');
   String get rerankerPath => paths.reranker.isEmpty
       ? p.join(modelsDirectory, 'reranker.gguf')
       : resolveAiPath(paths.reranker, applicationRoot);
   bool modernRole(String role) =>
-      role == 'reranker' || (role == 'chat' && options.usesJais);
+      role == 'reranker' ||
+      (role == 'chat' && (options.usesJais || options.usesGeneric));
   String enginePath(String role, String mode) {
     final selected = paths.executable(modernRole(role), mode);
     return selected.isNotEmpty
@@ -2199,8 +2211,8 @@ class LocalAiEngine
   Future<void> checkFiles() async {
     for (final name in [
       embeddingPath,
-      chatPath,
-      if (!options.usesJais) legacySecondPath,
+      if (options.usesGeneric) ...(genericChatBinding?.paths ?? [chatPath]) else chatPath,
+      if (!options.usesJais && !options.usesGeneric) legacySecondPath,
       if (options.reranking) rerankerPath,
     ]) {
       final file = File(name);
@@ -2282,8 +2294,10 @@ class LocalAiEngine
     if (plan.safe) '--no-repack',
     if (role == 'embedding') ...['--embeddings', '--pooling', 'last'],
     if (role == 'reranker') ...['--reranking', '--pooling', 'rank'],
+    if (role == 'chat' && (options.usesJais || options.usesGeneric)) '--jinja',
+    // Reasoning-budget flags are Jais-specific; a generic GGUF keeps its own
+    // template and is never told to emit/withhold reasoning we did not review.
     if (role == 'chat' && options.usesJais) ...[
-      '--jinja',
       '--reasoning-budget',
       '256',
       '--reasoning-format',
@@ -2384,7 +2398,38 @@ class LocalAiEngine
         : options.usesJais
         ? (jaisModelFile ?? '')
         : paths.legacyChat;
-    if ((paths.models.isNotEmpty || explicitModel.isNotEmpty) &&
+    if (role == 'chat' && options.usesGeneric) {
+      // A generic GGUF has no pinned hash, so the ONLY authority is the
+      // user's verified binding. Refuse a missing binding or a different file
+      // set, then re-hash every shard before llama.cpp is started.
+      final binding = genericChatBinding;
+      if (binding == null) {
+        throw const AiEngineLoadFailure(
+          'لم يُربط أي نموذج محادثة عام موثّق. افتح سجل النماذج وفعّل نموذجًا بأوزان مفحوصة؛ لا تخمين من اسم الملف.',
+        );
+      }
+      if (!binding.matchesFirstPath(model)) {
+        throw const AiEngineLoadFailure(
+          'مسار النموذج النشط لا يطابق ربط الأوزان العام المحفوظ؛ أعد التفعيل من سجل النماذج.',
+        );
+      }
+      if (!_verifiedRelocatedRoles.contains(role)) {
+        stage(
+          'فحص SHA256 لأوزان النموذج العام (${binding.paths.length} ملف، ${binding.totalBytes ~/ 1048576} MiB)؛ لا تُنسخ الأوزان…',
+        );
+        final token = WeightHashControl();
+        _weightCheck = token;
+        try {
+          await verifyGenericChatBinding(binding, control: token);
+        } on WeightCancelled {
+          throw AiCancelled();
+        } finally {
+          if (identical(_weightCheck, token)) _weightCheck = null;
+        }
+        if (_closed || epoch != _epoch) throw AiCancelled();
+        _verifiedRelocatedRoles.add(role);
+      }
+    } else if ((paths.models.isNotEmpty || explicitModel.isNotEmpty) &&
         !_verifiedRelocatedRoles.contains(role)) {
       stage('فحص SHA256 لهوية $role المعاد ربطه؛ لا تُنسخ الأوزان…');
       if (role == 'embedding') {
