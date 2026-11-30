@@ -9,6 +9,7 @@ import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/ai_environment.dart';
 import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
 import 'package:albaynat_true_rebuild/ollama_dispatch_recovery_gate.dart';
+import 'package:albaynat_true_rebuild/ollama_weights_binding.dart';
 
 class FakeProcess implements Process {
   FakeProcess(
@@ -4910,15 +4911,32 @@ void main() {
     String profileId([String fill = 'a']) =>
         'basair-ollama-declared-profile-v1:${fill * 64}';
 
+    String registration([String fill = 'd']) => 'sha256:${fill * 64}';
+
     OllamaDeclaredProfileIdentity identity({
       int? at,
       String? id,
       String? name,
+      String? digest,
+      bool withDigest = true,
     }) => OllamaDeclaredProfileIdentity.capture(
       id: id ?? profileId(),
       endpoint: 'http://127.0.0.1:${at ?? port}',
       model: name ?? model,
+      registrationDigest: withDigest ? (digest ?? registration()) : null,
     );
+
+    OllamaWeightsBinding weights({String? name, String? digest}) =>
+        OllamaWeightsBinding(
+          model: name ?? model,
+          registrationDigest: digest ?? registration(),
+          manifestPath: '/synthetic/manifest',
+          manifestDigest: digest ?? registration(),
+          modelLayerPath: '/synthetic/blob',
+          modelLayerDigest: registration('e'),
+          modelLayerBytes: 10,
+          boundAtUtc: DateTime.utc(2026, 11, 30),
+        );
 
     HttpClient open() {
       final client = HttpClient()..findProxy = (_) => 'DIRECT';
@@ -4962,6 +4980,7 @@ void main() {
       String? currentRaw,
       OllamaDeclaredProfileIdentity? reviewed,
       Future<OllamaDeclaredProfileIdentity> Function()? resample,
+      OllamaWeightsBinding? reviewedWeights,
       OllamaChatRuntimeBinding? chatRuntime,
       String Function()? currentChatRuntime,
       OllamaDispatchJournal? dispatchJournal,
@@ -4981,6 +5000,7 @@ void main() {
               resamples++;
               return identity(at: f.request.target.endpoint.port);
             },
+        reviewedWeights: reviewedWeights ?? weights(),
         reviewedChatRuntime: chatRuntime ?? runtimeBinding(),
         readCurrentChatRuntimeIdentity:
             currentChatRuntime ?? () => chatIdentity(),
@@ -5279,6 +5299,109 @@ void main() {
       expect(resamples, 1);
       expect(received, hasLength(1));
       expect(received.single.path, '/api/generate');
+    });
+
+    test('weights bound to another registration digest refuse dispatch before '
+        'any resample, connection or journal write', () async {
+      answer = (r) => reply(r, 'جواب');
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await rejected(
+        send(f, permit: permit, reviewedWeights: weights(digest: registration('f'))),
+        StateError,
+      );
+      expect(resamples, 0);
+      expect(connections, 0);
+      expect(await journal.file.exists(), isFalse);
+      expect(permit.usable, isTrue);
+      expect((await send(f, permit: permit)).text, 'جواب');
+      expect(received, hasLength(1));
+    });
+
+    test('weights proven for another model name refuse dispatch', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await rejected(
+        send(f, permit: permit, reviewedWeights: weights(name: 'other:latest')),
+        StateError,
+      );
+      expect(resamples, 0);
+      expect(connections, 0);
+      expect(permit.usable, isTrue);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a reviewed declaration without a registration digest cannot satisfy '
+        'the weights gate', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      await rejected(
+        send(
+          f,
+          permit: permit,
+          reviewed: identity(at: f.request.target.endpoint.port, withDigest: false),
+        ),
+        StateError,
+      );
+      expect(resamples, 0);
+      expect(connections, 0);
+      expect(permit.usable, isTrue);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a re-read registration digest that drifted from the proven weights '
+        'is a safe unsent identity refusal', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final drift = identity(digest: registration('f'));
+      final error = await rejected(
+        send(f, permit: permit, resample: () async => drift),
+        OllamaResponseFailure,
+        sanitized: true,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.identity,
+      );
+      expect(connections, 0);
+      expect(await journal.file.exists(), isFalse);
+      expect(permit.usable, isTrue);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a re-read identity with the same id but no digest is refused', () async {
+      final f = fresh();
+      final permit = f.body.confirmForDispatch();
+      final error = await rejected(
+        send(f, permit: permit, resample: () async => identity(withDigest: false)),
+        OllamaResponseFailure,
+        sanitized: true,
+      );
+      expect(
+        (error as OllamaResponseFailure).kind,
+        OllamaResponseFailureKind.identity,
+      );
+      expect(connections, 0);
+      f.request.abandonBeforeDispatch();
+      f.lease.release();
+    });
+
+    test('a malformed registration digest cannot build a declared identity', () {
+      for (final bad in ['', 'sha256:abc', 'md5:${'a' * 64}', 'SHA256:${'A' * 64}', 'a' * 64]) {
+        expect(
+          () => OllamaDeclaredProfileIdentity.capture(
+            id: profileId(),
+            endpoint: 'http://127.0.0.1:$port',
+            model: model,
+            registrationDigest: bad,
+          ),
+          throwsFormatException,
+          reason: bad,
+        );
+      }
     });
 
     test('declared identity drift refuses dispatch without bytes and keeps '

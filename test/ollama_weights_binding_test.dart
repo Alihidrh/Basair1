@@ -328,4 +328,39 @@ void main() {
       throwsFormatException,
     );
   });
+
+  group('parseDeclaredRegistration', () {
+    String canonical(Object? registration) =>
+        jsonEncode({'registration': registration});
+
+    test('returns the name and a sha256-prefixed digest', () {
+      final r = parseDeclaredRegistration(
+        canonical({'name': 'qwen2:latest', 'digest': 'A' * 64}),
+      );
+      expect(r.name, 'qwen2:latest');
+      expect(r.digest, 'sha256:${'a' * 64}');
+      final prefixed = parseDeclaredRegistration(
+        canonical({'name': 'm', 'digest': 'sha256:${'b' * 64}'}),
+      );
+      expect(prefixed.digest, 'sha256:${'b' * 64}');
+    });
+
+    test('refuses malformed declarations safely', () {
+      for (final bad in [
+        'not json',
+        '[]',
+        jsonEncode({'x': 1}),
+        canonical('str'),
+        canonical({'name': '', 'digest': 'a' * 64}),
+        canonical({'name': 'm'}),
+        canonical({'name': 'm', 'digest': 'zz'}),
+      ]) {
+        expect(
+          () => parseDeclaredRegistration(bad),
+          throwsFormatException,
+          reason: bad,
+        );
+      }
+    });
+  });
 }

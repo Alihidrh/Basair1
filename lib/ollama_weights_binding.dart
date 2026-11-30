@@ -105,6 +105,21 @@ void requireWeightsBindingMatchesDeclaration(
   OllamaWeightsBinding binding,
   String declaredCanonical,
 ) {
+  final declared = parseDeclaredRegistration(declaredCanonical);
+  if (declared.name != binding.model) {
+    throw const FormatException('ربط الأوزان لا يخص نموذج الإعلان');
+  }
+  if (declared.digest != binding.registrationDigest) {
+    throw const FormatException('بصمة الأوزان المُثبتة لا تطابق تسجيل الإعلان');
+  }
+}
+
+/// Extract the registered model name and `sha256:<hex>` digest from a reviewed
+/// `OllamaDeclaredProfile.canonical` text. Missing or malformed fields are
+/// refused with a safe message; nothing here contacts a server.
+({String name, String digest}) parseDeclaredRegistration(
+  String declaredCanonical,
+) {
   final dynamic decoded;
   try {
     decoded = jsonDecode(declaredCanonical);
@@ -125,13 +140,7 @@ void requireWeightsBindingMatchesDeclaration(
   if (digest is! String) {
     throw const FormatException('بصمة تسجيل النموذج في الإعلان غير صالحة');
   }
-  final expected = _hex64(digest);
-  if (name != binding.model) {
-    throw const FormatException('ربط الأوزان لا يخص نموذج الإعلان');
-  }
-  if ('sha256:$expected' != binding.registrationDigest) {
-    throw const FormatException('بصمة الأوزان المُثبتة لا تطابق تسجيل الإعلان');
-  }
+  return (name: name, digest: 'sha256:${_hex64(digest)}');
 }
 
 String _hex64(String value) {

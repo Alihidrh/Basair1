@@ -10,6 +10,7 @@ import 'ai_environment.dart'
     show AiEnvironment, OllamaDeclaredProfile, ollamaEndpoint;
 import 'ollama_dispatch_journal.dart';
 import 'ollama_dispatch_recovery_gate.dart';
+import 'ollama_weights_binding.dart';
 import 'package:path/path.dart' as p;
 import 'local_ai_options.dart';
 
@@ -568,7 +569,12 @@ class OllamaGenerationResult {
 /// dishonest server: the declaration is read from the server itself, the
 /// sampler is trusted same-isolate code, and a caller can reuse any value.
 class OllamaDeclaredProfileIdentity {
-  OllamaDeclaredProfileIdentity._(this.id, this.endpoint, this.model);
+  OllamaDeclaredProfileIdentity._(
+    this.id,
+    this.endpoint,
+    this.model,
+    this.registrationDigest,
+  );
 
   /// Trusted connector boundary: pass the id/endpoint/model of the SAME
   /// profile snapshot shown to the user, never values parsed from user input.
@@ -576,7 +582,12 @@ class OllamaDeclaredProfileIdentity {
     required String id,
     required String endpoint,
     required String model,
+    String? registrationDigest,
   }) {
+    if (registrationDigest != null &&
+        !RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(registrationDigest)) {
+      throw const FormatException('بصمة تسجيل إعلان الخادم غير صالحة');
+    }
     if (!RegExp(
       r'^basair-ollama-declared-profile-v1:[0-9a-f]{64}$',
     ).hasMatch(id)) {
@@ -595,6 +606,7 @@ class OllamaDeclaredProfileIdentity {
       id,
       normalized.toString(),
       model,
+      registrationDigest,
     );
   }
 
@@ -605,15 +617,23 @@ class OllamaDeclaredProfileIdentity {
     id: profile.id,
     endpoint: profile.endpoint,
     model: profile.model,
+    registrationDigest: parseDeclaredRegistration(profile.canonical).digest,
   );
 
   final String id, endpoint, model;
+
+  /// `sha256:<hex>` registration digest the server declared in the snapshot
+  /// this identity names, or null when the connector did not supply it.
+  final String? registrationDigest;
 
   /// Exact normalized endpoint equality; identity.model is checked separately.
   bool matchesEndpoint(Uri other) => Uri.parse(endpoint) == other;
 
   bool matches(OllamaDeclaredProfileIdentity other) =>
-      id == other.id && endpoint == other.endpoint && model == other.model;
+      id == other.id &&
+      endpoint == other.endpoint &&
+      model == other.model &&
+      registrationDigest == other.registrationDigest;
 }
 
 /// Binds one frozen dispatch to the P6 chat session/runtime identity it was
@@ -807,6 +827,14 @@ Future<OllamaGenerationResult> readOllamaHttpGenerationResponse(
 /// re-read, not weight attestation, execution proof or P6 runtime identity, and
 /// a dishonest server or a caller-supplied sampler cannot be attested here.
 ///
+/// Weights gate: [reviewedWeights] (from [bindOllamaWeightsToRegistration]) must
+/// name the same model and the same registration digest the reviewed
+/// declaration carries, and the fresh re-read must still declare that digest.
+/// A mismatch (or a declaration without a digest) is a [StateError] before any
+/// connection, permit use or journal write. The local hashing is point-in-time:
+/// it does not prove the server executes those bytes, and a later swap of the
+/// files (TOCTOU) is not detected.
+///
 /// P6 gate: [reviewedChatRuntime] must be the session/runtime identity the body
 /// was reviewed under, and [readCurrentChatRuntimeIdentity] must freshly read
 /// the current saved identity now. A different or unreadable identity refuses
@@ -842,6 +870,7 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
   required OllamaDeclaredProfileIdentity reviewedServerIdentity,
   required Future<OllamaDeclaredProfileIdentity> Function()
   resampleServerIdentity,
+  required OllamaWeightsBinding reviewedWeights,
   required OllamaChatRuntimeBinding reviewedChatRuntime,
   required String Function() readCurrentChatRuntimeIdentity,
   required OllamaDispatchJournal dispatchJournal,
@@ -874,6 +903,16 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
       !reviewedServerIdentity.matchesEndpoint(submission.target.endpoint)) {
     throw StateError('هوية الخادم المراجعة لا تطابق طلب النصوص أو عنوانه');
   }
+  // Weights gate: the locally hashed weights must be the very registration the
+  // reviewed server declaration names. Pure comparison, before any connection.
+  if (reviewedWeights.model != submission.model ||
+      reviewedServerIdentity.registrationDigest == null ||
+      reviewedServerIdentity.registrationDigest !=
+          reviewedWeights.registrationDigest) {
+    throw StateError(
+      'أوزان Ollama المثبتة لا تطابق تسجيل الخادم المراجع؛ لم يرسل الطلب',
+    );
+  }
   // P6 gate: the reviewed chat-runtime identity must still be the session's
   // current one. This is a fresh application-state read, not engine attestation.
   final String currentChatRuntime;
@@ -902,7 +941,9 @@ Future<OllamaGenerationResult> sendOllamaTextGeneration({
     );
   }
   if (control.cancelled) throw AiCancelled();
-  if (!reviewedServerIdentity.matches(observedIdentity)) {
+  if (!reviewedServerIdentity.matches(observedIdentity) ||
+      observedIdentity.registrationDigest !=
+          reviewedWeights.registrationDigest) {
     Error.throwWithStackTrace(
       const OllamaResponseFailure._(OllamaResponseFailureKind.identity),
       StackTrace.empty,
@@ -2134,7 +2175,6 @@ class LocalAiEngine
 
   final String acceleration;
   final String? jaisModelFile;
-
   /// Verified binding for [AiOptions.usesGeneric]; null means no generic model
   /// was activated, so a generic chat request is refused instead of loaded.
   final AiGenericChatBinding? genericChatBinding;
@@ -2188,6 +2228,7 @@ class LocalAiEngine
               ? p.join(modelsDirectory, 'chat-00001-of-00002.gguf')
               : resolveAiPath(paths.legacyChat, applicationRoot));
   }
+
   String get legacySecondPath =>
       p.join(p.dirname(chatPath), 'chat-00002-of-00002.gguf');
   String get rerankerPath => paths.reranker.isEmpty
