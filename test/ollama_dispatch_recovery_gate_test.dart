@@ -189,4 +189,35 @@ void main() {
     );
     expect(gate.requiresDecision, isTrue);
   });
+
+  group('library journal location', () {
+    test('names one fixed file inside the data folder without creating it',
+        () async {
+      final folder = Directory('${root.path}/library-data');
+      final located = ollamaDispatchJournalFile(folder);
+      expect(located.path, '${folder.path}/ollama_dispatch_journal.jsonl');
+      expect(ollamaDispatchJournalFileName, 'ollama_dispatch_journal.jsonl');
+      expect(await folder.exists(), isFalse);
+      expect(await located.exists(), isFalse);
+    });
+
+    test('a missing file under a missing folder is a clear gate', () async {
+      final gate = await loadOllamaDispatchRecoveryGate(
+        ollamaDispatchJournalFile(Directory('${root.path}/never-created')),
+      );
+      expect(gate.requiresDecision, isFalse);
+      expect(gate.pending, isEmpty);
+      expect(await Directory('${root.path}/never-created').exists(), isFalse);
+    });
+
+    test('a record written there is found by the same location', () async {
+      final folder = Directory('${root.path}/library-data');
+      final target = FileOllamaDispatchJournal(ollamaDispatchJournalFile(folder));
+      final entry = await record(target: target);
+      final gate = await loadOllamaDispatchRecoveryGate(
+        ollamaDispatchJournalFile(folder),
+      );
+      expect(gate.pending.single.id, entry.id);
+    });
+  });
 }

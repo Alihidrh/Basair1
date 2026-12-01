@@ -13,6 +13,8 @@ import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 import 'package:albaynat_true_rebuild/local_ai_store.dart';
 import 'package:albaynat_true_rebuild/local_ai_service.dart';
 import 'package:albaynat_true_rebuild/local_ai_page.dart';
+import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
+import 'package:albaynat_true_rebuild/ollama_dispatch_recovery_gate.dart';
 
 class FakeAi implements AiBackend {
   int embeds=0,completions=0,cancellations=0;
@@ -263,6 +265,57 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
     // Restore only this suite's disposable test database, never user data.
     await tester.runAsync(()=>library.db.transaction((txn) async {await txn.delete('local_meta');for(final row in before){await txn.insert('local_meta',row);}}));
+    expect(tester.takeException(),isNull);
+  });
+  testWidgets('real assistant page feeds the environment center a read-only recovery journal',(tester) async {
+    tester.view.physicalSize=const Size(1200,1400);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pumpAndSettle();}
+    // The page stays busy (indeterminate progress bar) while the card is open, so settle would never finish.
+    Future<void> pumpOnly() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pump();}
+    final journalFile=ollamaDispatchJournalFile(library.folder);
+    expect(await tester.runAsync(()=>journalFile.exists()),isFalse,reason:'suite starts with no journal');
+    final before=(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')))!;
+    Future<void> openCenter() async {
+      await tester.pumpWidget(MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:FakeAi(),onOpenSource:(_)async{}))));await tick();
+      await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-environment-center')));await tick();
+    }
+    try {
+      // No journal yet: the action exists, reading is read-only, nothing is created.
+      await openCenter();
+      final action=find.byKey(const Key('environment-recovery'));
+      expect(action,findsOneWidget);
+      await tester.ensureVisible(action);await tester.pump();
+      await tester.runAsync(()=>tester.tap(action));await tick();
+      expect(find.byKey(const Key('ollama-recovery-dialog')),findsNothing);
+      expect(tester.widget<SelectableText>(find.byKey(const Key('environment-status'))).data,contains('لا توجد إرسالات معلقة'));
+      expect(await tester.runAsync(()=>journalFile.exists()),isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+      // A legacy pending record (no weights id) opens the card; no re-check, no resend.
+      final entry=(await tester.runAsync(()=>FileOllamaDispatchJournal(journalFile).begin(
+        sessionId:5,chatRuntimeIdentity:'basair-chat-runtime-v1:${'c'*64}',
+        serverIdentityId:'basair-ollama-declared-profile-v1:${'a'*64}',
+        endpoint:'http://127.0.0.1:11434',model:'legacy-model',
+        wireBytes:utf8.encode('{"model":"legacy-model"}'),
+        targetUri:Uri.parse('http://127.0.0.1:11434/api/generate'))))!;
+      await openCenter();
+      await tester.ensureVisible(find.byKey(const Key('environment-recovery')));await tester.pump();
+      await tester.runAsync(()=>tester.tap(find.byKey(const Key('environment-recovery'))));await pumpOnly();
+      expect(find.byKey(const Key('ollama-recovery-dialog')),findsOneWidget);
+      final details=tester.widget<SelectableText>(find.byKey(const Key('ollama-recovery-details'))).data!;
+      expect(details,contains(entry.id));
+      expect(details,contains('غير مسجل (سجل قديم)'));
+      for(final name in ['match','changed','check-failed','unchecked']){expect(find.byKey(Key('ollama-recovery-weights-$name')),findsNothing);}
+      // Closing without a decision leaves the record pending and changes nothing.
+      await tester.tap(find.byKey(const Key('ollama-recovery-close')));await pumpOnly();await tick();
+      final still=await tester.runAsync(()=>FileOllamaDispatchJournal(journalFile).pendingDispatches());
+      expect(still!.single.id,entry.id);
+      expect(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')),before);
+      await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+    } finally {
+      await tester.runAsync(() async {if(await journalFile.exists())await journalFile.delete();});
+    }
     expect(tester.takeException(),isNull);
   });
   testWidgets('Arabic offline assistant renders and creates a chat without dropdown or lifecycle errors',(tester) async {

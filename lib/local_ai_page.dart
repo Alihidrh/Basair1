@@ -8,6 +8,7 @@ import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
 import 'ai_environment.dart';
 import 'ai_environment_page.dart';
+import 'ollama_dispatch_recovery_gate.dart';
 import 'ai_engine_probe.dart';
 import 'ai_engine_probe_page.dart';
 import 'ai_scope.dart';
@@ -344,7 +345,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEnvironmentPage(
         store:AiEnvironmentStore(widget.library.db),
         openGguf:() async {await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));},
-        openPaths:pathSettings)));
+        openPaths:pathSettings,
+        loadRecoveryGate:()=>loadOllamaDispatchRecoveryGate(ollamaDispatchJournalFile(widget.library.folder)))));
       return;
     }
     if(choice=='catalog') {

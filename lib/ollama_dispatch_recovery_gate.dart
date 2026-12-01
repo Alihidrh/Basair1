@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'ollama_dispatch_journal.dart';
 
 /// Startup gate for frozen Ollama text dispatch.
@@ -60,3 +61,13 @@ class OllamaDispatchRecoveryGate {
 Future<OllamaDispatchRecoveryGate> loadOllamaDispatchRecoveryGate(
   File journalFile,
 ) => OllamaDispatchRecoveryGate.load(FileOllamaDispatchJournal(journalFile));
+
+/// File name of the dispatch recovery journal inside the library data folder.
+const ollamaDispatchJournalFileName = 'ollama_dispatch_journal.jsonl';
+
+/// The one place that names the journal file for a library data [folder].
+///
+/// Path only: this neither creates the file nor its folder. A missing file
+/// means no pending dispatch (the journal reader treats it as empty).
+File ollamaDispatchJournalFile(Directory folder) =>
+    File(p.join(folder.path, ollamaDispatchJournalFileName));
