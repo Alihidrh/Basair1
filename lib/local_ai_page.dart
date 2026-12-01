@@ -53,6 +53,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
   String jaisModelFile='';
   AiLocalPaths localPaths=const AiLocalPaths();
   bool ready=false,busy=false;
+  /// Read-only view of the dispatch recovery journal: pending count, or why it could not be read.
+  int? recoveryPending;String? recoveryError;
   AiOptions options=const AiOptions();
   AiScope scope=const AiScope();
   AiGenericChatBinding? genericChatBinding;
@@ -74,6 +76,14 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   @override void initState(){super.initState();unawaited(initialize());}
   void updateStatus(String text){if(mounted)setState(()=>status=text);}
+  /// Counts unresolved dispatch records without resolving, resending or creating anything.
+  /// A missing journal is no pending record; an unreadable one is shown, never treated as clear.
+  Future<void> checkRecovery() async {
+    int? pending;String? error;
+    try {pending=(await loadOllamaDispatchRecoveryGate(ollamaDispatchJournalFile(widget.library.folder))).pending.length;}
+    catch(e) {error='$e';}
+    if(mounted)setState((){recoveryPending=pending;recoveryError=error;});
+  }
   Future<void> initialize() async {
     try {
       await store.initialize();
@@ -89,7 +99,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       // A stored generic binding is authoritative or refused; never guessed.
       try {genericChatBinding=await AiGenericChatActivationStore(widget.library.db).load();}
       catch(_) {throw const FormatException('ربط النموذج العام المحفوظ غير صالح؛ لم يُحذف. أعد تفعيل النموذج من سجل النماذج.');}
-      configure();await refresh();
+      configure();await refresh();await checkRecovery();
       if(mounted)setState((){ready=true;status='محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
@@ -347,6 +357,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         openGguf:() async {await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));},
         openPaths:pathSettings,
         loadRecoveryGate:()=>loadOllamaDispatchRecoveryGate(ollamaDispatchJournalFile(widget.library.folder)))));
+      if(mounted)await checkRecovery();
       return;
     }
     if(choice=='catalog') {
@@ -496,6 +507,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
     )),
     if(busy)const LinearProgressIndicator(color:originalGold,minHeight:2),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Align(alignment:AlignmentDirectional.centerStart,child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:32),child:SingleChildScrollView(child:SelectableText('$status${busy?' • ${operationTime.elapsed.inSeconds} ث':''}',key:const Key('ai-status'),style:const TextStyle(color:basairMuted,fontSize:12)))))),
+    if(recoveryError!=null)Padding(padding:const EdgeInsets.only(top:4,left:12,right:12),child:Text('تعذّرت قراءة سجل التعافي: $recoveryError — لا يُعدّ هذا «لا معلّق».',key:const Key('ai-recovery-error'),style:const TextStyle(color:originalGold,fontSize:12)))
+    else if((recoveryPending??0)>0)Padding(padding:const EdgeInsets.only(top:4,left:12,right:12),child:Text('يوجد ${recoveryPending!} إرسال(ات) معلّقة في سجل التعافي تنتظر قرارك الصريح — افتح إعداد المحرك ← مركز النماذج ← مراجعة سجل التعافي. لا يُعاد إرسال شيء تلقائيًا.',key:const Key('ai-recovery-pending'),style:const TextStyle(color:originalGold,fontSize:12))),
     if(mode!='free'&&indexed<total)const Padding(padding:EdgeInsets.only(top:4),child:Text('الفهرس جزئي؛ استكمل الفهرسة أو استخدم المراجعة الشاملة في مختبر البحوث.',style:TextStyle(color:originalGold,fontSize:12))),
     Expanded(child:conversation()),composer(),
     const Padding(padding:EdgeInsets.only(bottom:4),child:Text('قد يخطئ بصائر. راجع المصادر قبل اعتماد الإجابة.',style:TextStyle(color:basairMuted,fontSize:11))),

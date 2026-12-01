@@ -318,6 +318,63 @@ void main() {
     }
     expect(tester.takeException(),isNull);
   });
+  testWidgets('real assistant page shows a read-only pending-recovery notice from the journal',(tester) async {
+    tester.view.physicalSize=const Size(1200,1400);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pumpAndSettle();}
+    final journalFile=ollamaDispatchJournalFile(library.folder);
+    expect(await tester.runAsync(()=>journalFile.exists()),isFalse,reason:'suite starts with no journal');
+    final before=(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')))!;
+    Future<void> openPage() async {
+      await tester.pumpWidget(MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:FakeAi(),onOpenSource:(_)async{}))));await tick();
+    }
+    Future<void> closePage() async {await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();}
+    Future<OllamaDispatchJournalEntry> begin(String model) async => (await tester.runAsync(()=>FileOllamaDispatchJournal(journalFile).begin(
+      sessionId:5,chatRuntimeIdentity:'basair-chat-runtime-v1:${'c'*64}',
+      serverIdentityId:'basair-ollama-declared-profile-v1:${'a'*64}',
+      endpoint:'http://127.0.0.1:11434',model:model,
+      wireBytes:utf8.encode('{"model":"$model"}'),
+      targetUri:Uri.parse('http://127.0.0.1:11434/api/generate'))))!;
+    try {
+      // Missing journal: no notice, no error, and nothing is created.
+      await openPage();
+      expect(find.byKey(const Key('ai-recovery-pending')),findsNothing);
+      expect(find.byKey(const Key('ai-recovery-error')),findsNothing);
+      expect(await tester.runAsync(()=>journalFile.exists()),isFalse);
+      await closePage();
+      // One pending record: the notice states the count and nothing is resolved or rewritten.
+      final entry=await begin('legacy-model');
+      final bytesBefore=(await tester.runAsync(()=>journalFile.readAsBytes()))!;
+      await openPage();
+      final notice=find.byKey(const Key('ai-recovery-pending'));
+      expect(notice,findsOneWidget);
+      expect(tester.widget<Text>(notice).data,contains('1'));
+      expect(tester.widget<Text>(notice).data,contains('لا يُعاد إرسال شيء تلقائيًا'));
+      expect(find.byKey(const Key('ai-recovery-error')),findsNothing);
+      expect(await tester.runAsync(()=>journalFile.readAsBytes()),bytesBefore);
+      expect((await tester.runAsync(()=>FileOllamaDispatchJournal(journalFile).pendingDispatches()))!.single.id,entry.id);
+      // A second record appears while the page is open; it is counted after the environment center closes.
+      await begin('second-model');
+      expect(tester.widget<Text>(find.byKey(const Key('ai-recovery-pending'))).data,isNot(contains('2 ')));
+      await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-environment-center')));await tick();
+      expect(find.byKey(const Key('environment-recovery')),findsOneWidget);
+      await tester.binding.handlePopRoute();await tick();
+      expect(tester.widget<Text>(find.byKey(const Key('ai-recovery-pending'))).data,contains('2 '));
+      await closePage();
+      // A complete malformed line is shown as an error and is never read as "nothing pending".
+      await tester.runAsync(()=>journalFile.writeAsString('{not json}\n'));
+      await openPage();
+      expect(find.byKey(const Key('ai-recovery-error')),findsOneWidget);
+      expect(find.byKey(const Key('ai-recovery-pending')),findsNothing);
+      expect(await tester.runAsync(()=>journalFile.readAsString()),'{not json}\n');
+      expect(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')),before);
+      await closePage();
+    } finally {
+      await tester.runAsync(() async {if(await journalFile.exists())await journalFile.delete();});
+    }
+    expect(tester.takeException(),isNull);
+  });
   testWidgets('Arabic offline assistant renders and creates a chat without dropdown or lifecycle errors',(tester) async {
     tester.view.physicalSize=const Size(1024,900);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
