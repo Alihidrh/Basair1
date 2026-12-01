@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'ai_environment.dart';
+import 'ai_model_identity.dart' show WeightCancelled, WeightHashControl;
 import 'ai_model_storage.dart';
 import 'ai_model_storage_page.dart';
 import 'local_ai_engine.dart' show OllamaTextSubmission, OllamaTextPermit;
 import 'ollama_dispatch_journal.dart';
 import 'ollama_dispatch_recovery_gate.dart';
+import 'ollama_weights_binding.dart';
 
 /// Future connector UI only; no live generation route calls this yet. A
 /// decision covers this frozen request, never server identity or another send.
@@ -132,6 +135,31 @@ class _OllamaTextConsentDialogState extends State<_OllamaTextConsentDialog> {
   }
 }
 
+/// Outcome of one local weights re-check for a pending dispatch record.
+///
+/// Exactly one of [currentId] or [failure] is set. A failure (mismatch, missing
+/// file, timeout, cancel, unexpected error) is never a match and never a
+/// "changed" verdict: it only says nothing could be compared.
+class OllamaRecoveryWeightsCheck {
+  const OllamaRecoveryWeightsCheck.current(String this.currentId)
+    : failure = null;
+  const OllamaRecoveryWeightsCheck.failed(String this.failure)
+    : currentId = null;
+  final String? currentId;
+  final String? failure;
+}
+
+/// Same shape as [bindOllamaWeightsToRegistration]; injectable for tests.
+typedef OllamaWeightsBinder =
+    Future<OllamaWeightsBinding> Function({
+      required String storeRoot,
+      required String model,
+      required String registrationDigest,
+      required WeightHashControl control,
+      Duration timeout,
+      void Function(int done, int total)? onProgress,
+    });
+
 /// Explicit decision surface for frozen dispatches left pending by an earlier
 /// run. Returns true only when the gate has no unresolved record afterwards.
 ///
@@ -146,6 +174,7 @@ Future<bool> resolveOllamaDispatchRecovery(
   BuildContext context,
   OllamaDispatchRecoveryGate gate, {
   String? currentWeightsBindingId,
+  Map<String, OllamaRecoveryWeightsCheck>? weightsChecks,
 }) async {
   if (!gate.requiresDecision) return true;
   if (!context.mounted) return false;
@@ -155,6 +184,7 @@ Future<bool> resolveOllamaDispatchRecovery(
     builder: (_) => OllamaDispatchRecoveryDialog(
       pending: gate.pending,
       currentWeightsBindingId: currentWeightsBindingId,
+      weightsChecks: weightsChecks,
       onDecide: (entry, decision) async {
         await gate.decide(entry, decision);
       },
@@ -173,12 +203,17 @@ class OllamaDispatchRecoveryDialog extends StatefulWidget {
     required this.pending,
     required this.onDecide,
     this.currentWeightsBindingId,
+    this.weightsChecks,
   });
 
   final List<OllamaDispatchJournalEntry> pending;
 
   /// Weights binding id re-derived now, or null when it was not re-checked.
   final String? currentWeightsBindingId;
+
+  /// Per-record re-check outcomes keyed by entry id; takes precedence over
+  /// [currentWeightsBindingId]. A record without an entry here was not checked.
+  final Map<String, OllamaRecoveryWeightsCheck>? weightsChecks;
   final Future<void> Function(
     OllamaDispatchJournalEntry entry,
     OllamaDispatchRecoveryDecision decision,
@@ -242,9 +277,18 @@ class _OllamaDispatchRecoveryDialogState
   /// Informational comparison only; never gates or changes the decision.
   Widget _weightsNotice(OllamaDispatchJournalEntry entry) {
     final recorded = entry.weightsBindingId;
-    final current = widget.currentWeightsBindingId;
-    if (recorded == null) {
-      return const SizedBox.shrink();
+    if (recorded == null) return const SizedBox.shrink();
+    final check = widget.weightsChecks?[entry.id];
+    final failure = check?.failure;
+    final current = check?.currentId ?? widget.currentWeightsBindingId;
+    if (failure != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          'تعذّر التحقق من الأوزان الحالية لهذا الإرسال: $failure. لا تُعد هذه مطابقة ولا تغيّرًا؛ لم تتم مقارنة. قرار التعافي لا يعتمد على هذا الفحص.',
+          key: const Key('ollama-recovery-weights-check-failed'),
+        ),
+      );
     }
     if (current == null) {
       return const Padding(
@@ -384,9 +428,20 @@ class AiEnvironmentPage extends StatefulWidget {
     required this.store,
     required this.openGguf,
     required this.openPaths,
+    this.loadRecoveryGate,
+    this.bindWeights = bindOllamaWeightsToRegistration,
+    this.weightsTimeout = const Duration(minutes: 30),
   });
   final AiEnvironmentStore store;
   final Future<void> Function() openGguf, openPaths;
+
+  /// Supplies the recovery gate for the dispatch journal. When null the page
+  /// has no journal and shows no recovery action (current app behaviour).
+  final Future<OllamaDispatchRecoveryGate> Function()? loadRecoveryGate;
+
+  /// Local-only weights binder and its time limit for the recovery re-check.
+  final OllamaWeightsBinder bindWeights;
+  final Duration weightsTimeout;
   @override
   State<AiEnvironmentPage> createState() => _AiEnvironmentPageState();
 }
@@ -406,6 +461,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
   EnvironmentRecord? record;
   OllamaInventory? inventory;
   OllamaProbeControl? control;
+  WeightHashControl? weightsControl;
   bool busy = false;
   String status = 'قراءة إعدادات البيئة الاختيارية…';
   @override
@@ -653,9 +709,131 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     }
   }
 
+  static bool _sameEndpoint(String a, String b) {
+    try {
+      final x = Uri.parse(a), y = Uri.parse(b);
+      int port(Uri u) => u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80);
+      return x.scheme == y.scheme &&
+          x.host.toLowerCase() == y.host.toLowerCase() &&
+          port(x) == port(y);
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// Re-derive the current weights binding for one pending record from local
+  /// files only. Any problem is a [OllamaRecoveryWeightsCheck.failed] outcome:
+  /// never a match, never a "changed" verdict, and never an exception.
+  Future<OllamaRecoveryWeightsCheck> recheckWeights(
+    OllamaDispatchJournalEntry entry,
+    String storeRoot,
+    WeightHashControl token,
+  ) async {
+    if (token.cancelled) {
+      return const OllamaRecoveryWeightsCheck.failed('أُلغي الفحص');
+    }
+    if (storeRoot.isEmpty) {
+      return const OllamaRecoveryWeightsCheck.failed(
+        'مخزن Ollama المحلي غير محدد في الإعدادات',
+      );
+    }
+    final seen = inventory;
+    if (seen == null || !_sameEndpoint(seen.endpoint, entry.endpoint)) {
+      return const OllamaRecoveryWeightsCheck.failed(
+        'لا سجل اكتشاف محفوظ لعنوان هذا الإرسال',
+      );
+    }
+    final known = seen.models.where((m) => m.name == entry.model).toList();
+    if (known.length != 1) {
+      return const OllamaRecoveryWeightsCheck.failed(
+        'النموذج غير مسجل بدقة في آخر اكتشاف محفوظ',
+      );
+    }
+    try {
+      final binding = await widget.bindWeights(
+        storeRoot: storeRoot,
+        model: entry.model,
+        registrationDigest: known.single.digest,
+        control: token,
+        timeout: widget.weightsTimeout,
+      );
+      if (token.cancelled) {
+        return const OllamaRecoveryWeightsCheck.failed('أُلغي الفحص');
+      }
+      return OllamaRecoveryWeightsCheck.current(binding.id);
+    } on TimeoutException {
+      return const OllamaRecoveryWeightsCheck.failed('انتهت مهلة الفحص');
+    } on WeightCancelled {
+      return const OllamaRecoveryWeightsCheck.failed('أُلغي الفحص');
+    } on FormatException catch (e) {
+      return OllamaRecoveryWeightsCheck.failed(e.message);
+    } catch (_) {
+      return const OllamaRecoveryWeightsCheck.failed('خطأ غير متوقع أثناء الفحص');
+    }
+  }
+
+  /// Open the pending-dispatch decision card. The optional local weights
+  /// re-check only feeds an advisory note; it never changes a decision, the
+  /// gate or sending, and the card opens even when every check fails.
+  Future<void> reviewRecovery() async {
+    final load = widget.loadRecoveryGate;
+    final current = record;
+    if (load == null || current == null || busy) return;
+    final token = WeightHashControl();
+    weightsControl = token;
+    setState(() {
+      busy = true;
+      status = 'قراءة سجل التعافي وفحص الأوزان محليًا؛ لا اتصال بالخادم…';
+    });
+    try {
+      final gate = await load();
+      if (!mounted) return;
+      if (!gate.requiresDecision) {
+        setState(() => status = 'لا توجد إرسالات معلقة في سجل التعافي.');
+        return;
+      }
+      final root = current.settings.ollamaStorage.trim();
+      final checks = <String, OllamaRecoveryWeightsCheck>{};
+      for (final entry in gate.pending) {
+        if (entry.weightsBindingId == null) continue;
+        checks[entry.id] = await recheckWeights(entry, root, token);
+        if (!mounted) return;
+      }
+      final latest = await widget.store.load();
+      if (!mounted) return;
+      if (latest.raw != current.raw) {
+        for (final id in checks.keys.toList()) {
+          checks[id] = const OllamaRecoveryWeightsCheck.failed(
+            'تغيرت إعدادات البيئة أثناء الفحص',
+          );
+        }
+      }
+      setState(() => status = 'سجلات تعافٍ معلقة تنتظر قرارك الصريح.');
+      final done = await resolveOllamaDispatchRecovery(
+        context,
+        gate,
+        weightsChecks: checks,
+      );
+      if (!mounted) return;
+      setState(
+        () => status = done
+            ? 'حُسمت كل سجلات التعافي المعلقة؛ لم يُعد إرسال شيء.'
+            : 'بقيت سجلات تعافٍ معلقة؛ الإرسال الجديد يبقى محجوبًا.',
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => status = 'تعذرت قراءة سجل التعافي؛ بقي الإرسال محجوبًا: $e');
+      }
+    } finally {
+      weightsControl = null;
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   @override
   void dispose() {
     control?.cancel();
+    weightsControl?.cancel();
     for (final c in fields.values) {
       c.dispose();
     }
@@ -784,10 +962,21 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                       : null,
                   child: const Text('فحص النماذج المقيمة — دون تفريغ أو توليد'),
                 ),
+                if (widget.loadRecoveryGate != null)
+                  OutlinedButton(
+                    key: const Key('environment-recovery'),
+                    onPressed: enabled ? reviewRecovery : null,
+                    child: const Text(
+                      'مراجعة إرسالات التعافي المعلقة — فحص أوزان محلي',
+                    ),
+                  ),
                 if (busy)
                   TextButton(
                     key: const Key('environment-cancel'),
-                    onPressed: control?.cancel,
+                    onPressed: () {
+                      control?.cancel();
+                      weightsControl?.cancel();
+                    },
                     child: const Text('إلغاء الاتصال'),
                   ),
                 if (record == null)

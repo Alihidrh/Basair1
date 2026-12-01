@@ -17,6 +17,9 @@ import 'package:albaynat_true_rebuild/local_ai_engine.dart'
 import 'package:albaynat_true_rebuild/ai_environment_page.dart';
 import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
 import 'package:albaynat_true_rebuild/ollama_dispatch_recovery_gate.dart';
+import 'package:albaynat_true_rebuild/ollama_weights_binding.dart';
+import 'package:albaynat_true_rebuild/ai_model_identity.dart'
+    show WeightCancelled, WeightHashControl;
 import 'package:albaynat_true_rebuild/original_theme.dart';
 
 Map<String, dynamic> model([String name = 'basair-qwen']) => {
@@ -2265,4 +2268,378 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  group('page wires the local weights re-check into the recovery card', () {
+    OllamaWeightsBinding bindingFor(String model, String layer) =>
+        OllamaWeightsBinding(
+          model: model,
+          registrationDigest: 'sha256:${'a' * 64}',
+          manifestPath: '/unused/manifest',
+          manifestDigest: 'sha256:${'b' * 64}',
+          modelLayerPath: '/unused/blob',
+          modelLayerDigest: 'sha256:${layer * 64}',
+          modelLayerBytes: 10,
+          boundAtUtc: DateTime.now().toUtc(),
+        );
+
+    Future<void> tick(WidgetTester tester, [int n = 20]) async {
+      await tester.runAsync(() async {
+        for (var i = 0; i < n; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+      });
+      await tester.pump();
+    }
+
+    // Seeds settings + inventory + (optionally) a pending journal record and
+    // opens the page. Returns what the assertions need.
+    Future<({File journal, EnvironmentRecord rec, List<Map<String, Object?>> calls})>
+    openPage(
+      WidgetTester tester, {
+      required Future<OllamaWeightsBinding> Function({
+        required String storeRoot,
+        required String model,
+        required String registrationDigest,
+        required WeightHashControl control,
+        Duration? timeout,
+        void Function(int, int)? onProgress,
+      })
+      binder,
+      String? recordedWeights,
+      bool storage = true,
+      bool inventoryForEndpoint = true,
+      bool pending = true,
+      Duration weightsTimeout = const Duration(minutes: 30),
+      bool withGate = true,
+    }) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final seeded = await tester.runAsync(() async {
+        final dir = await Directory.systemTemp.createTemp('basair-p25-');
+        addTearDown(() => dir.delete(recursive: true));
+        final rec = await store.save(
+          AiEnvironment(
+            endpoint: 'http://127.0.0.1:11434',
+            ollamaStorage: storage ? dir.path : '',
+          ),
+          null,
+        );
+        if (inventoryForEndpoint) {
+          await store.saveInventory(
+            OllamaInventory(
+              rec.settings.endpoint,
+              '1',
+              DateTime.now().toUtc().toIso8601String(),
+              [OllamaModelInfo.fromJson(model('m1'))],
+            ),
+            rec.raw,
+          );
+        }
+        final file = File('${dir.path}/dispatch.jsonl');
+        if (pending) {
+          await FileOllamaDispatchJournal(file).begin(
+            sessionId: 3,
+            chatRuntimeIdentity: 'basair-chat-runtime-v1:${'c' * 64}',
+            serverIdentityId: 'basair-ollama-declared-profile-v1:${'a' * 64}',
+            endpoint: rec.settings.endpoint,
+            model: 'm1',
+            wireBytes: utf8.encode('{"model":"m1"}'),
+            targetUri: Uri.parse('http://127.0.0.1:11434/api/generate'),
+            weightsBindingId: recordedWeights,
+          );
+        }
+        return (file: file, rec: rec);
+      });
+      final calls = <Map<String, Object?>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: originalTheme(),
+          home: AiEnvironmentPage(
+            store: store,
+            openGguf: () async {},
+            openPaths: () async {},
+            loadRecoveryGate: withGate
+                ? () => loadOllamaDispatchRecoveryGate(seeded!.file)
+                : null,
+            weightsTimeout: weightsTimeout,
+            bindWeights:
+                ({
+                  required storeRoot,
+                  required model,
+                  required registrationDigest,
+                  required control,
+                  timeout = const Duration(minutes: 30),
+                  onProgress,
+                }) {
+                  calls.add({
+                    'root': storeRoot,
+                    'model': model,
+                    'digest': registrationDigest,
+                    'timeout': timeout,
+                  });
+                  return binder(
+                    storeRoot: storeRoot,
+                    model: model,
+                    registrationDigest: registrationDigest,
+                    control: control,
+                    timeout: timeout,
+                    onProgress: onProgress,
+                  );
+                },
+          ),
+        ),
+      );
+      await tick(tester);
+      return (journal: seeded!.file, rec: seeded.rec, calls: calls);
+    }
+
+    Future<void> startReview(WidgetTester tester) async {
+      final button = find.byKey(const Key('environment-recovery'));
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(button));
+      await tick(tester);
+    }
+
+    bool dialogOpen() =>
+        find.byKey(const Key('ollama-recovery-dialog')).evaluate().isNotEmpty;
+    Finder note(String name) => find.byKey(Key('ollama-recovery-weights-$name'));
+
+    testWidgets('no gate loader means no recovery action', (tester) async {
+      final opened = await openPage(
+        tester,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+            throw StateError('must not run'),
+        withGate: false,
+      );
+      expect(find.byKey(const Key('environment-recovery')), findsNothing);
+      expect(opened.calls, isEmpty);
+    });
+
+    testWidgets('a matching local re-check shows the match note only', (
+      tester,
+    ) async {
+      final id = bindingFor('m1', '1').id;
+      final opened = await openPage(
+        tester,
+        recordedWeights: id,
+        weightsTimeout: const Duration(seconds: 7),
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+            bindingFor(model, '1'),
+      );
+      await startReview(tester);
+      expect(dialogOpen(), isTrue);
+      expect(note('match'), findsOneWidget);
+      expect(note('changed'), findsNothing);
+      expect(note('check-failed'), findsNothing);
+      expect(opened.calls, hasLength(1));
+      expect(opened.calls.single['model'], 'm1');
+      expect(opened.calls.single['digest'], 'a' * 64);
+      expect(opened.calls.single['timeout'], const Duration(seconds: 7));
+      expect(opened.calls.single['root'], isNot(isEmpty));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'changed weights warn, decision still records, nothing is resent',
+      (tester) async {
+        final opened = await openPage(
+          tester,
+          recordedWeights: bindingFor('m1', '1').id,
+          binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+              bindingFor(model, '2'),
+        );
+        await startReview(tester);
+        expect(note('changed'), findsOneWidget);
+        expect(note('match'), findsNothing);
+        await tester.ensureVisible(
+          find.byKey(const Key('ollama-recovery-not-sent')),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('ollama-recovery-not-sent')));
+        await tester.pump();
+        await tester.runAsync(
+          () => tester.tap(find.byKey(const Key('ollama-recovery-confirm'))),
+        );
+        await tick(tester);
+        expect(dialogOpen(), isFalse);
+        final left = await tester.runAsync(
+          () => FileOllamaDispatchJournal(opened.journal).pendingDispatches(),
+        );
+        expect(left, isEmpty);
+        expect(opened.calls, hasLength(1)); // checked once, never retried
+        final after = await tester.runAsync(() => store.load());
+        expect(after!.raw, opened.rec.raw); // settings untouched
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    for (final failure in <String, Object>{
+      'mismatch': const FormatException('بصمة manifest لا تطابق تسجيل النموذج'),
+      'timeout': TimeoutException('x'),
+      'cancelled': WeightCancelled(),
+      'unexpected': StateError('boom'),
+    }.entries) {
+      testWidgets('a ${failure.key} failure is never shown as a match', (
+        tester,
+      ) async {
+        final opened = await openPage(
+          tester,
+          recordedWeights: bindingFor('m1', '1').id,
+          binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+              throw failure.value,
+        );
+        await startReview(tester);
+        expect(dialogOpen(), isTrue); // card still opens, gate still closed
+        expect(note('check-failed'), findsOneWidget);
+        expect(note('match'), findsNothing);
+        expect(note('changed'), findsNothing);
+        expect(opened.calls, hasLength(1));
+        final text = tester
+            .widget<Text>(note('check-failed'))
+            .data!;
+        expect(text, contains('لا تُعد هذه مطابقة'));
+        if (failure.key == 'timeout') expect(text, contains('انتهت مهلة'));
+        if (failure.key == 'cancelled') expect(text, contains('أُلغي'));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('user cancel during the re-check aborts it, no match shown', (
+      tester,
+    ) async {
+      final started = Completer<void>();
+      final opened = await openPage(
+        tester,
+        recordedWeights: bindingFor('m1', '1').id,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async {
+          started.complete();
+          while (!control.cancelled) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          throw WeightCancelled();
+        },
+      );
+      final button = find.byKey(const Key('environment-recovery'));
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(button));
+      await tick(tester, 4);
+      expect(started.isCompleted, isTrue);
+      expect(find.byKey(const Key('environment-cancel')), findsOneWidget);
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const Key('environment-cancel'))),
+      );
+      await tick(tester);
+      expect(opened.calls, hasLength(1));
+      expect(note('match'), findsNothing);
+      expect(note('changed'), findsNothing);
+      expect(note('check-failed'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('legacy record without a weights id is never re-checked', (
+      tester,
+    ) async {
+      final opened = await openPage(
+        tester,
+        recordedWeights: null,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+            throw StateError('must not run'),
+      );
+      await startReview(tester);
+      expect(dialogOpen(), isTrue);
+      expect(opened.calls, isEmpty);
+      for (final n in ['match', 'changed', 'check-failed', 'unchecked']) {
+        expect(note(n), findsNothing);
+      }
+      expect(
+        tester
+            .widget<SelectableText>(
+              find.byKey(const Key('ollama-recovery-details')),
+            )
+            .data,
+        contains('غير مسجل (سجل قديم)'),
+      );
+    });
+
+    testWidgets('missing storage setting is reported, binder not called', (
+      tester,
+    ) async {
+      final opened = await openPage(
+        tester,
+        recordedWeights: bindingFor('m1', '1').id,
+        storage: false,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+            throw StateError('must not run'),
+      );
+      await startReview(tester);
+      expect(dialogOpen(), isTrue);
+      expect(opened.calls, isEmpty);
+      expect(note('check-failed'), findsOneWidget);
+      expect(note('match'), findsNothing);
+    });
+
+    testWidgets('no saved discovery for the endpoint is reported', (
+      tester,
+    ) async {
+      final opened = await openPage(
+        tester,
+        recordedWeights: bindingFor('m1', '1').id,
+        inventoryForEndpoint: false,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+            throw StateError('must not run'),
+      );
+      await startReview(tester);
+      expect(dialogOpen(), isTrue);
+      expect(opened.calls, isEmpty);
+      expect(note('check-failed'), findsOneWidget);
+      expect(note('match'), findsNothing);
+    });
+
+    testWidgets('an empty journal opens no card and calls nothing', (
+      tester,
+    ) async {
+      final opened = await openPage(
+        tester,
+        pending: false,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async =>
+            throw StateError('must not run'),
+      );
+      await startReview(tester);
+      expect(dialogOpen(), isFalse);
+      expect(opened.calls, isEmpty);
+      expect(
+        tester
+            .widget<SelectableText>(find.byKey(const Key('environment-status')))
+            .data,
+        contains('لا توجد إرسالات معلقة'),
+      );
+    });
+
+    testWidgets('settings changed during the re-check demote it to failed', (
+      tester,
+    ) async {
+      final id = bindingFor('m1', '1').id;
+      final opened = await openPage(
+        tester,
+        recordedWeights: id,
+        binder: ({required storeRoot, required model, required registrationDigest, required control, timeout, onProgress}) async {
+          await db.update(
+            'local_meta',
+            {'value': AiEnvironment(endpoint: 'http://localhost:12345').encode()},
+            where: 'key=?',
+            whereArgs: [aiEnvironmentKey],
+          );
+          return bindingFor(model, '1');
+        },
+      );
+      await startReview(tester);
+      expect(dialogOpen(), isTrue);
+      expect(note('check-failed'), findsOneWidget);
+      expect(note('match'), findsNothing);
+      expect(opened.calls, hasLength(1));
+    });
+  });
 }
