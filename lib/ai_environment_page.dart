@@ -9,6 +9,7 @@ import 'ai_model_storage_page.dart';
 import 'local_ai_engine.dart' show OllamaTextSubmission, OllamaTextPermit;
 import 'ollama_dispatch_journal.dart';
 import 'ollama_dispatch_recovery_gate.dart';
+import 'ollama_send_readiness.dart';
 import 'ollama_weights_binding.dart';
 
 /// Future connector UI only; no live generation route calls this yet. A
@@ -462,6 +463,9 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
   OllamaInventory? inventory;
   OllamaProbeControl? control;
   WeightHashControl? weightsControl;
+  // Read-only journal view for the readiness lines (null = not consulted).
+  int? recoveryPending;
+  String? recoveryError;
   bool busy = false;
   String status = 'قراءة إعدادات البيئة الاختيارية…';
   @override
@@ -474,6 +478,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     try {
       final saved = await widget.store.load();
       final history = await widget.store.inventory();
+      await refreshRecovery();
       if (!mounted) return;
       final j = jsonDecode(saved.settings.encode()) as Map<String, dynamic>;
       setState(() {
@@ -492,6 +497,45 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
         setState(() => status = 'تعذرت قراءة الإعدادات/السجل؛ لم يُستبدلا: $e');
       }
     }
+  }
+
+  /// Counts unresolved journal records for the readiness lines. Read-only: no
+  /// resolution, no connection; an unreadable journal is kept as an error.
+  Future<void> refreshRecovery() async {
+    final load = widget.loadRecoveryGate;
+    if (load == null) return;
+    int? pending;
+    String? error;
+    try {
+      pending = (await load()).pending.length;
+    } catch (e) {
+      error = '$e';
+    }
+    if (mounted) {
+      setState(() {
+        recoveryPending = pending;
+        recoveryError = error;
+      });
+    }
+  }
+
+  /// Read-only readiness text for one discovered model. Gaps only: it never
+  /// enables, authorises or starts anything, and an empty list is not a claim.
+  String _readinessText(String model) {
+    final result = assessOllamaSendReadiness(
+      environment: record!.settings,
+      inventory: inventory,
+      model: model,
+      pendingRecovery: recoveryPending,
+      recoveryError: recoveryError,
+    );
+    if (!result.hasKnownGaps) {
+      return 'جاهزية الإرسال (قراءة فقط): لا نواقص معروفة في الحالة المحفوظة؛ '
+          'هذا لا يعني جاهزية — المرسل مجمّد وغير موصول، ولم تُجزّأ الأوزان '
+          'ولم يُتصل بالخادم.';
+    }
+    return 'جاهزية الإرسال (قراءة فقط) — ينقص:\n'
+        '${result.messages.map((m) => '• $m').join('\n')}';
   }
 
   AiEnvironment draft() => AiEnvironment.decode(
@@ -827,6 +871,7 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
     } finally {
       weightsControl = null;
       if (mounted) setState(() => busy = false);
+      await refreshRecovery();
     }
   }
 
@@ -1009,6 +1054,11 @@ class _AiEnvironmentPageState extends State<AiEnvironmentPage> {
                           '${model.bytes} بايت على القرص — ليست RAM\n${model.details}\n${model.digest}',
                           textDirection: TextDirection.ltr,
                         ),
+                        if (record != null)
+                          SelectableText(
+                            _readinessText(model.name),
+                            key: Key('environment-readiness-${model.name}'),
+                          ),
                         const Text(
                           'مصدر Ollama؛ غير مختبر للتوليد/التفكير/التضمين/الترتيب/الصور/الأدوات. لا يُفعّل بالاسم.',
                         ),

@@ -2642,4 +2642,164 @@ void main() {
       expect(opened.calls, hasLength(1));
     });
   });
+  group('page shows read-only send readiness gaps per discovered model', () {
+    Future<void> tick(WidgetTester tester) async {
+      await tester.runAsync(() async {
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+      });
+      await tester.pump();
+    }
+
+    Future<File> openReadiness(
+      WidgetTester tester, {
+      bool storage = true,
+      bool withGate = true,
+      int pending = 0,
+      String? journalText,
+      bool inventory = true,
+    }) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 1800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final file = (await tester.runAsync(() async {
+        final dir = await Directory.systemTemp.createTemp('basair-p29-');
+        addTearDown(() => dir.delete(recursive: true));
+        final rec = await store.save(
+          AiEnvironment(
+            endpoint: 'http://127.0.0.1:11434',
+            ollamaStorage: storage ? dir.path : '',
+          ),
+          null,
+        );
+        if (inventory) {
+          await store.saveInventory(
+            OllamaInventory(
+              rec.settings.endpoint,
+              '1',
+              DateTime.now().toUtc().toIso8601String(),
+              [OllamaModelInfo.fromJson(model('m1'))],
+            ),
+            rec.raw,
+          );
+        }
+        final f = File('${dir.path}/dispatch.jsonl');
+        for (var i = 0; i < pending; i++) {
+          await FileOllamaDispatchJournal(f).begin(
+            sessionId: 3 + i,
+            chatRuntimeIdentity: 'basair-chat-runtime-v1:${'c' * 64}',
+            serverIdentityId: 'basair-ollama-declared-profile-v1:${'a' * 64}',
+            endpoint: rec.settings.endpoint,
+            model: 'm1',
+            wireBytes: utf8.encode('{"model":"m1"}'),
+            targetUri: Uri.parse('http://127.0.0.1:11434/api/generate'),
+          );
+        }
+        if (journalText != null) await f.writeAsString(journalText);
+        return f;
+      }))!;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: originalTheme(),
+          home: AiEnvironmentPage(
+            store: store,
+            openGguf: () async {},
+            openPaths: () async {},
+            loadRecoveryGate: withGate
+                ? () => loadOllamaDispatchRecoveryGate(file)
+                : null,
+          ),
+        ),
+      );
+      await tick(tester);
+      return file;
+    }
+
+    String readiness(WidgetTester tester) => tester
+        .widget<SelectableText>(
+          find.byKey(const Key('environment-readiness-m1')),
+        )
+        .data!;
+
+    testWidgets('no known gap is stated as no gap, never as readiness', (
+      tester,
+    ) async {
+      final file = await openReadiness(tester);
+      final text = readiness(tester);
+      expect(text, contains('لا نواقص معروفة'));
+      expect(text, contains('لا يعني جاهزية'));
+      expect(text, contains('المرسل مجمّد وغير موصول'));
+      expect(await tester.runAsync(file.exists), isFalse);
+    });
+
+    testWidgets('missing store, missing journal wiring and pending records are listed', (
+      tester,
+    ) async {
+      await openReadiness(tester, storage: false, withGate: false);
+      final text = readiness(tester);
+      expect(text, contains('ينقص'));
+      expect(text, contains('مخزن Ollama المحلي غير محدد'));
+      expect(text, contains('سجل التعافي لم يُفحص في هذه الصفحة'));
+    });
+
+    testWidgets('pending journal records are counted without being touched', (
+      tester,
+    ) async {
+      final file = await openReadiness(tester, pending: 2);
+      final before = (await tester.runAsync(file.readAsBytes))!;
+      expect(readiness(tester), contains('توجد إرسالات معلقة'));
+      expect(await tester.runAsync(file.readAsBytes), before);
+      expect(
+        (await tester.runAsync(
+          () => FileOllamaDispatchJournal(file).pendingDispatches(),
+        ))!.length,
+        2,
+      );
+    });
+
+    testWidgets('an unreadable journal is shown as unreadable, not as clear', (
+      tester,
+    ) async {
+      final file = await openReadiness(tester, journalText: '{not json}\n');
+      final text = readiness(tester);
+      expect(text, contains('تعذرت قراءة سجل التعافي'));
+      expect(text, isNot(contains('لا نواقص معروفة')));
+      expect(await tester.runAsync(file.readAsString), '{not json}\n');
+    });
+
+    testWidgets('the lines refresh after the review card closes', (tester) async {
+      final file = await openReadiness(tester, pending: 1);
+      expect(readiness(tester), contains('توجد إرسالات معلقة'));
+      await tester.runAsync(() async {
+        final j = FileOllamaDispatchJournal(file);
+        final entry = (await j.pendingDispatches()).single;
+        await j.resolve(entry, OllamaDispatchRecoveryDecision.treatAsNotSent);
+      });
+      final button = find.byKey(const Key('environment-recovery'));
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(button));
+      await tick(tester);
+      expect(readiness(tester), contains('لا نواقص معروفة'));
+    });
+
+    testWidgets('without a saved discovery there is no per-model line', (
+      tester,
+    ) async {
+      await openReadiness(tester, inventory: false);
+      expect(find.byKey(const Key('environment-readiness-m1')), findsNothing);
+    });
+
+    testWidgets('showing readiness opens no connection and changes no setting', (
+      tester,
+    ) async {
+      final before = await tester.runAsync(() => db.query('local_meta'));
+      await openReadiness(tester, pending: 1);
+      expect(readiness(tester), isNotEmpty);
+      final after = await tester.runAsync(() => db.query('local_meta'));
+      expect(after!.where((r) => r['key'] != 'ai_environment_v1' && r['key'] != 'ai_ollama_inventory_v1'),
+          before!.where((r) => r['key'] != 'ai_environment_v1' && r['key'] != 'ai_ollama_inventory_v1'));
+    });
+  });
 }
