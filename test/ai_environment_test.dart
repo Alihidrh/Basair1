@@ -302,8 +302,9 @@ void main() {
         OllamaDispatchRecoveryDecision,
       )
       onDecide,
-      void Function(Future<bool?>) result,
-    ) async {
+      void Function(Future<bool?>) result, {
+      String? currentWeights,
+    }) async {
       await tester.pumpWidget(
         MaterialApp(
           theme: originalTheme(night: true),
@@ -317,6 +318,7 @@ void main() {
                     barrierDismissible: false,
                     builder: (_) => OllamaDispatchRecoveryDialog(
                       pending: entries,
+                      currentWeightsBindingId: currentWeights,
                       onDecide: onDecide,
                     ),
                   ),
@@ -406,6 +408,99 @@ void main() {
       expect(details, isNot(contains('blobs')));
       expect(details, isNot(contains('manifest')));
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('same current weights id shows a match note only', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1, withWeights: true);
+      await open(
+        tester,
+        entries,
+        (entry, decision) async {},
+        (value) {},
+        currentWeights: weightsId,
+      );
+      expect(
+        find.byKey(const Key('ollama-recovery-weights-match')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('ollama-recovery-weights-changed')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a different current weights id warns without blocking', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1, withWeights: true);
+      final other = 'basair-ollama-weights-v1:${'f' * 64}';
+      final decided = <OllamaDispatchRecoveryDecision>[];
+      Future<bool?>? task;
+      await open(
+        tester,
+        entries,
+        (entry, decision) async => decided.add(decision),
+        (value) => task = value,
+        currentWeights: other,
+      );
+      final warning = tester.widget<Text>(
+        find.byKey(const Key('ollama-recovery-weights-changed')),
+      );
+      expect(warning.data, contains('تغيّر الأوزان'));
+      expect(warning.data, contains(other));
+      expect(
+        find.byKey(const Key('ollama-recovery-weights-match')),
+        findsNothing,
+      );
+      // The warning is advisory: the decision flow still works unchanged.
+      await tester.ensureVisible(
+        find.byKey(const Key('ollama-recovery-not-sent')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ollama-recovery-not-sent')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('ollama-recovery-confirm')));
+      await tester.pumpAndSettle();
+      expect(decided, [OllamaDispatchRecoveryDecision.treatAsNotSent]);
+      expect(await task, isTrue);
+    });
+
+    testWidgets('without a re-check the card says nothing was compared', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1, withWeights: true);
+      await open(tester, entries, (entry, decision) async {}, (value) {});
+      expect(
+        find.byKey(const Key('ollama-recovery-weights-unchecked')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('ollama-recovery-weights-changed')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a legacy entry shows no comparison note even with a current id', (
+      tester,
+    ) async {
+      final entries = await seed(tester, 1);
+      await open(
+        tester,
+        entries,
+        (entry, decision) async {},
+        (value) {},
+        currentWeights: weightsId,
+      );
+      for (final k in const [
+        'ollama-recovery-weights-match',
+        'ollama-recovery-weights-changed',
+        'ollama-recovery-weights-unchecked',
+      ]) {
+        expect(find.byKey(Key(k)), findsNothing);
+      }
     });
 
     testWidgets('a legacy entry without it says so explicitly', (

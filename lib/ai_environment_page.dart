@@ -138,10 +138,15 @@ class _OllamaTextConsentDialogState extends State<_OllamaTextConsentDialog> {
 /// It shows the journal's text-free fields only, records one decision at a
 /// time and never retries the earlier send. A failed or refused write keeps
 /// the dialog open and the gate closed.
+///
+/// [currentWeightsBindingId], when the caller has re-bound the local weights,
+/// lets the card compare each record's registered id with it. The comparison
+/// is informational only: it never changes the decision, the gate or sending.
 Future<bool> resolveOllamaDispatchRecovery(
   BuildContext context,
-  OllamaDispatchRecoveryGate gate,
-) async {
+  OllamaDispatchRecoveryGate gate, {
+  String? currentWeightsBindingId,
+}) async {
   if (!gate.requiresDecision) return true;
   if (!context.mounted) return false;
   final done = await showDialog<bool>(
@@ -149,6 +154,7 @@ Future<bool> resolveOllamaDispatchRecovery(
     barrierDismissible: false,
     builder: (_) => OllamaDispatchRecoveryDialog(
       pending: gate.pending,
+      currentWeightsBindingId: currentWeightsBindingId,
       onDecide: (entry, decision) async {
         await gate.decide(entry, decision);
       },
@@ -166,9 +172,13 @@ class OllamaDispatchRecoveryDialog extends StatefulWidget {
     super.key,
     required this.pending,
     required this.onDecide,
+    this.currentWeightsBindingId,
   });
 
   final List<OllamaDispatchJournalEntry> pending;
+
+  /// Weights binding id re-derived now, or null when it was not re-checked.
+  final String? currentWeightsBindingId;
   final Future<void> Function(
     OllamaDispatchJournalEntry entry,
     OllamaDispatchRecoveryDecision decision,
@@ -229,6 +239,44 @@ class _OllamaDispatchRecoveryDialogState
     });
   }
 
+  /// Informational comparison only; never gates or changes the decision.
+  Widget _weightsNotice(OllamaDispatchJournalEntry entry) {
+    final recorded = entry.weightsBindingId;
+    final current = widget.currentWeightsBindingId;
+    if (recorded == null) {
+      return const SizedBox.shrink();
+    }
+    if (current == null) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: Text(
+          'لم تُعد هذه النافذة التحقق من الأوزان الحالية؛ لا مقارنة مع المسجل.',
+          key: Key('ollama-recovery-weights-unchecked'),
+        ),
+      );
+    }
+    if (recorded == current) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: Text(
+          'معرف الأوزان الحالي يطابق المسجل؛ هذا لا يثبت أن الخادم نفّذ هذه الأوزان.',
+          key: Key('ollama-recovery-weights-match'),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Text(
+        'تغيّر الأوزان: المعرف المسجل لهذا الإرسال يختلف عن معرف الأوزان الحالي ($current). راجع قرارك بحذر؛ لا يتغير القرار ولا الإرسال تلقائيًا.',
+        key: const Key('ollama-recovery-weights-changed'),
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.error,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (queue.isEmpty) return const SizedBox.shrink();
@@ -266,6 +314,7 @@ class _OllamaDispatchRecoveryDialogState
                   'الوقت (UTC): ${entry.createdAtUtc.toIso8601String()}',
                   key: const Key('ollama-recovery-details'),
                 ),
+                _weightsNotice(entry),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
