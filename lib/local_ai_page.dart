@@ -6,6 +6,7 @@ import 'ai_generic_activation.dart';
 import 'ai_model_catalog.dart';
 import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
+import 'ai_operation_page.dart';
 import 'ai_environment.dart';
 import 'ai_environment_page.dart';
 import 'ollama_dispatch_recovery_gate.dart';
@@ -337,6 +338,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       SimpleDialogOption(key:const Key('ai-environment-center'),onPressed:()=>Navigator.pop(ctx,'environment'),child:const Text('مركز النماذج والمحركات — البيئة وOllama الاختياري')),
       SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
       SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
+      SimpleDialogOption(key:const Key('ai-operation-modes'),onPressed:()=>Navigator.pop(ctx,'operation'),child:const Text('أوضاع التشغيل وإسناد النماذج — دون تحميل أو تغيير الفهرس')),
       SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('هوية المحركات وإصداراتها الفعلية — فحص اختياري')),
       SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
@@ -358,6 +360,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
         openPaths:pathSettings,
         loadRecoveryGate:()=>loadOllamaDispatchRecoveryGate(ollamaDispatchJournalFile(widget.library.folder)))));
       if(mounted)await checkRecovery();
+      return;
+    }
+    if(choice=='operation') {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiOperationPage(db:widget.library.db,activeIndexId:semanticModelId,backend:engine)));
       return;
     }
     if(choice=='catalog') {

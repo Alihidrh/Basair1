@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/ai_model_catalog.dart';
 import 'package:albaynat_true_rebuild/ai_model_catalog_page.dart';
+import 'package:albaynat_true_rebuild/ai_operation_page.dart';
+import 'package:albaynat_true_rebuild/ai_model_registry.dart';
 import 'package:albaynat_true_rebuild/ai_model_identity.dart';
 import 'package:albaynat_true_rebuild/local_ai_search.dart';
 import 'package:flutter/material.dart';
@@ -266,6 +268,33 @@ void main() {
     // Restore only this suite's disposable test database, never user data.
     await tester.runAsync(()=>library.db.transaction((txn) async {await txn.delete('local_meta');for(final row in before){await txn.insert('local_meta',row);}}));
     expect(tester.takeException(),isNull);
+  });
+  testWidgets('real assistant page opens operation modes on the live library DB with the live index identity',(tester) async {
+    tester.view.physicalSize=const Size(1200,1400);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    Future<void> tick() async {await tester.runAsync(() async {for(var i=0;i<20;i++){await Future<void>.delayed(const Duration(milliseconds:30));await tester.pump();}});await tester.pumpAndSettle();}
+    final before=(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')))!;
+    final fake=FakeAi();
+    await tester.pumpWidget(MaterialApp(home:LocalAiPage(library:library,backend:fake,onOpenSource:(_)async{})));await tick();
+    await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('ai-operation-modes')));await tick();
+    final page=tester.widget<AiOperationPage>(find.byType(AiOperationPage));
+    expect(page.db,same(library.db));
+    expect(page.activeIndexId,semanticModelId);
+    expect(identical(page.backend,fake),isTrue);
+    expect(find.byKey(const Key('op-mode')),findsOneWidget);
+    // Opening and viewing writes nothing and calls no model.
+    expect(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')),before);
+    expect(fake.completions+fake.embeds,0);
+    // A real write through the page lands in the library DB under its own key only.
+    final reg=await tester.runAsync(()=>ModelRegistryStore(library.db).load());
+    expect(reg!.entries,isEmpty);
+    await tester.tap(find.byKey(const Key('op-sync')));await tick();
+    final afterSync=(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')))!;
+    final changed=[for(final r in afterSync)if(!before.any((b)=>b['key']==r['key']&&b['value']==r['value']))r['key']];
+    expect(changed,[registryMetaKey]);
+    expect(fake.completions+fake.embeds,0);
+    await tester.runAsync(()=>library.db.delete('local_meta',where:'key=?',whereArgs:[registryMetaKey]));
   });
   testWidgets('real assistant page feeds the environment center a read-only recovery journal',(tester) async {
     tester.view.physicalSize=const Size(1200,1400);tester.view.devicePixelRatio=1;
