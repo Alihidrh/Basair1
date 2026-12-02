@@ -1,0 +1,1684 @@
+{
+ "schema": "basair-eval-questions/1",
+ "about": "مسودة أولية لملف الأسئلة المرجعية (IA-01). بنيت آلياً من بنية المكتبة المضمّنة (عناوين الأقسام وفقراتها) دون أي نموذج لغوي. كل الأسئلة «تحتاج مراجعة المالك»؛ لا سؤال معتمد. الأدلة المتوقعة بنيوية (كل فقرات القسم) وقد تكون أوسع أو أضيق من الحكم الصحيح؛ يعدّلها المالك. أرقام هذا الملف مسودة تشغيلية وليست حكم جودة.",
+ "generator": "tools/build_eval_draft.py",
+ "library": "assets/initial_data/bootstrap.sqlite.gz (721 وثيقة)",
+ "questions": [
+  {
+   "id": "q01",
+   "question": "ما الذي ورد في القرآن من تهديد لمن يظلم غيره؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «مما ورد في القرآن من الوعيد الشديد على الظلم» في «{وَمَا اللَّهُ يُرِيدُ ظُلْمًا لِلْعَالَمِينَ} (1)..نافذة وم»؛ الفقرات 012–018. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.17 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:026",
+     "sequence": "012"
+    },
+    {
+     "documentId": "arabic:026",
+     "sequence": "013"
+    },
+    {
+     "documentId": "arabic:026",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:026",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:026",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:026",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:026",
+     "sequence": "018"
+    }
+   ]
+  },
+  {
+   "id": "q02",
+   "question": "هذا الوعيد ممن. ولمن. ولماذا؟!",
+   "tags": [],
+   "origin": "auto_from_heading",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «هذا الوعيد ممن. ولمن. ولماذا؟!» في «يوم الفرقان (3).. التعزيزات والمدد الإلهي.. كيف. ولمن؟!»؛ الفقرات 048–054. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:033",
+     "sequence": "048"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "049"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "050"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "051"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "052"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "053"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "054"
+    }
+   ]
+  },
+  {
+   "id": "q03",
+   "question": "كيف يكون اللجوء إلى الله وطلب العون منه حالة إيمانية؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «حالة إيمانية.. الاستغاثة واللجوء إلى الله» في «يوم الفرقان (3).. التعزيزات والمدد الإلهي.. كيف. ولمن؟!»؛ الفقرات 005–007. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.56 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:033",
+     "sequence": "005"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:033",
+     "sequence": "007"
+    }
+   ]
+  },
+  {
+   "id": "q04",
+   "question": "كيف أثّر فقد الإمام علي بالاستشهاد على مسار الأمة؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «استشهاد الإمام علي وأثره في واقع الأمة» في «ليلة القدر وأهميتها.. ذكرى استشهاد الإمام علي (عليه السلام)»؛ الفقرات 027–029. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.43 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:034",
+     "sequence": "027"
+    },
+    {
+     "documentId": "arabic:034",
+     "sequence": "028"
+    },
+    {
+     "documentId": "arabic:034",
+     "sequence": "029"
+    }
+   ]
+  },
+  {
+   "id": "q05",
+   "question": "ما سبب تشويه مفاهيم الدين الصحيحة في أذهان الناس؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «لماذا غابت الصورة الحقيقية لمفهوم (هدي الله)؟» في «يوم الفرقان (9).. الصادون عن سبيل الله.. الأهداف والوسائل وا»؛ الفقرات 031–036. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.57 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:041",
+     "sequence": "031"
+    },
+    {
+     "documentId": "arabic:041",
+     "sequence": "032"
+    },
+    {
+     "documentId": "arabic:041",
+     "sequence": "033"
+    },
+    {
+     "documentId": "arabic:041",
+     "sequence": "034"
+    },
+    {
+     "documentId": "arabic:041",
+     "sequence": "035"
+    },
+    {
+     "documentId": "arabic:041",
+     "sequence": "036"
+    }
+   ]
+  },
+  {
+   "id": "q06",
+   "question": "ما طبيعة المواجهة مع أهل الشر وإلى أين يتجه مسارها؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الصراع مع قوى الشر.. طبيعته ومساره» في «يوم الفرقان (10).. حتمية الصراع مع قوى الشر والضلال»؛ الفقرات 015–020. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.25 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:042",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:042",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:042",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:042",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:042",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:042",
+     "sequence": "020"
+    }
+   ]
+  },
+  {
+   "id": "q07",
+   "question": "ما الذي يوجبه القرآن في وحدة المسلمين وتجنب الفرقة؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «ضرورة الاعتصام بحبل الله وترك التفرق» في «كلمة السيد القائد بمناسبة يوم القدس العالمي»؛ الفقرات 066–069. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.00 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:043",
+     "sequence": "066"
+    },
+    {
+     "documentId": "arabic:043",
+     "sequence": "067"
+    },
+    {
+     "documentId": "arabic:043",
+     "sequence": "068"
+    },
+    {
+     "documentId": "arabic:043",
+     "sequence": "069"
+    }
+   ]
+  },
+  {
+   "id": "q08",
+   "question": "ما الذي تقوله المكتبة عن: «تركيز الإسلام على هذا المعلم وحاجتنا له اليوم»؟",
+   "tags": [],
+   "origin": "auto_from_heading",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «تركيز الإسلام على هذا المعلم وحاجتنا له اليوم» في «سلسلة محاضرات الإسلام في معالمه الأساسية بين الهجرة النبوية »؛ الفقرات 038–041. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:048",
+     "sequence": "038"
+    },
+    {
+     "documentId": "arabic:048",
+     "sequence": "039"
+    },
+    {
+     "documentId": "arabic:048",
+     "sequence": "040"
+    },
+    {
+     "documentId": "arabic:048",
+     "sequence": "041"
+    }
+   ]
+  },
+  {
+   "id": "q09",
+   "question": "ما مخاطر إهمال التصور القرآني للحياة والآخرة؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «خطورة الابتعاد عن المفهوم القرآني للحياة في الدنيا والآخرة» في «سلسلة محاضرات الإسلام في معالمه الأساسية بين الهجرة النبوية »؛ الفقرات 024–030. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.17 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:050",
+     "sequence": "024"
+    },
+    {
+     "documentId": "arabic:050",
+     "sequence": "025"
+    },
+    {
+     "documentId": "arabic:050",
+     "sequence": "026"
+    },
+    {
+     "documentId": "arabic:050",
+     "sequence": "027"
+    },
+    {
+     "documentId": "arabic:050",
+     "sequence": "028"
+    },
+    {
+     "documentId": "arabic:050",
+     "sequence": "029"
+    },
+    {
+     "documentId": "arabic:050",
+     "sequence": "030"
+    }
+   ]
+  },
+  {
+   "id": "q10",
+   "question": "كيف نتصرف بحكمة إذا خالفت أفكار الناس هدي القرآن؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الحكمة في إتِّباع القرآن مهما تكن الرؤى المخالفة» في «الحكمة.. مصدرها.. أهميتها.. وموقعها في حركة الرسول الأكرم»؛ الفقرات 019–024. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.38 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:062",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:062",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:062",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:062",
+     "sequence": "022"
+    },
+    {
+     "documentId": "arabic:062",
+     "sequence": "023"
+    },
+    {
+     "documentId": "arabic:062",
+     "sequence": "024"
+    }
+   ]
+  },
+  {
+   "id": "q11",
+   "question": "ما موقف المتحدث من اجتماع وارسو والتطبيع مع إسرائيل؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «حفلة وارسو.. إحدى محطات التآمر على الأمة» في «كلمة السيد القائد في اللقاء الموسع لقبائل وحكماء اليمن»؛ الفقرات 006–008. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.33 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:066",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:066",
+     "sequence": "007"
+    },
+    {
+     "documentId": "arabic:066",
+     "sequence": "008"
+    }
+   ]
+  },
+  {
+   "id": "q12",
+   "question": "هل لدى التحالف الذي هاجم اليمن أي مبرر مشروع لعدوانه؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «لا شرعية للعدوان بكل الاعتبارات» في «كلمة السيد القائد بمناسبة مرور أربعة أعوام على العدوان»؛ الفقرات 029–031. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.12 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:068",
+     "sequence": "029"
+    },
+    {
+     "documentId": "arabic:068",
+     "sequence": "030"
+    },
+    {
+     "documentId": "arabic:068",
+     "sequence": "031"
+    }
+   ]
+  },
+  {
+   "id": "q13",
+   "question": "ما أصل مشكلة الفقر وكيف يمكن تنشيط الاقتصاد؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «أين تكمن المشكلة؟» في «مشكلة الفقر.. والرؤية القرآنية لمعالجتها»؛ الفقرات 016–019. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.29 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:082",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:082",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:082",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:082",
+     "sequence": "019"
+    }
+   ]
+  },
+  {
+   "id": "q14",
+   "question": "ما واجب المجتمع نحو تعليم الأبناء ونشر المعرفة؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «مسؤوليتنا تجاه أبنائنا للاستنارة بالعلم والمعرفة» في «كلمة السيد القائد بمناسبة افتتاح الدورات الصيفية»؛ الفقرات 006–010. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.29 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:101",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:101",
+     "sequence": "007"
+    },
+    {
+     "documentId": "arabic:101",
+     "sequence": "008"
+    },
+    {
+     "documentId": "arabic:101",
+     "sequence": "009"
+    },
+    {
+     "documentId": "arabic:101",
+     "sequence": "010"
+    }
+   ]
+  },
+  {
+   "id": "q15",
+   "question": "كيف يفقد الإنسان كرامته حين يطمع في المال أو المنصب؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الطمع.. عبودية وإفلاس» في «كلمة السيد القائد بمناسبة ذكرى استشهاد الإمام زيد بن علي علي»؛ الفقرات 052–054. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.29 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:107",
+     "sequence": "052"
+    },
+    {
+     "documentId": "arabic:107",
+     "sequence": "053"
+    },
+    {
+     "documentId": "arabic:107",
+     "sequence": "054"
+    }
+   ]
+  },
+  {
+   "id": "q16",
+   "question": "كيف تعاون المعتدون مع الميليشيات المسلحة عسكريا وإعلاميا؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «التنسيق بين قوى العدوان وميليشيات الإجرام» في «كلمة السيد القائد بعد وأد فتنة ميليشيات عفاش»؛ الفقرات 016–019. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.17 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:116",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:116",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:116",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:116",
+     "sequence": "019"
+    }
+   ]
+  },
+  {
+   "id": "q17",
+   "question": "ما مسار تصعيد العدوان وما المطلوب من الجبهات؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «العدوان.. مسارات التصعيد وقدراتنا إلى المزيد» في «كلمة السيد القائد بمناسبة الذكرى السنوية للشهيد القائد»؛ الفقرات 055–057. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.67 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:121",
+     "sequence": "055"
+    },
+    {
+     "documentId": "arabic:121",
+     "sequence": "056"
+    },
+    {
+     "documentId": "arabic:121",
+     "sequence": "057"
+    }
+   ]
+  },
+  {
+   "id": "q18",
+   "question": "كيف ينعكس الإيمان على اتزان الإنسان النفسي وسلوكه؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «التوازن والاستقرار النفسي من أهم ثمار الإيمان» في «مع عباد الرحمن في سورة الفرقان.. الاتزان في الحركة والاستغلا»؛ الفقرات 005–008. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.71 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:147",
+     "sequence": "005"
+    },
+    {
+     "documentId": "arabic:147",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:147",
+     "sequence": "007"
+    },
+    {
+     "documentId": "arabic:147",
+     "sequence": "008"
+    }
+   ]
+  },
+  {
+   "id": "q19",
+   "question": "كيف يساعد الشعور بأن الله يراقبنا على الاستقامة؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «استشعار الرقابة الإلهية ودورها في الاستقامة» في «الرقابة الإلهية»؛ الفقرات 009–011. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.43 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:173",
+     "sequence": "009"
+    },
+    {
+     "documentId": "arabic:173",
+     "sequence": "010"
+    },
+    {
+     "documentId": "arabic:173",
+     "sequence": "011"
+    }
+   ]
+  },
+  {
+   "id": "q20",
+   "question": "ما الذي ميّز نشأة الإمام علي قبل البعثة وسبقه إلى التصديق؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «السبق إلى الإيمان.. والنشأة الطاهرة» في «الإمام علي عليه السلام محطات من سيرته وحياته (2)»؛ الفقرات 014–020. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.50 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:177",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "020"
+    }
+   ]
+  },
+  {
+   "id": "q21",
+   "question": "لماذا يجب أن ندرك أن الأمة مستهدفة من أعدائها وما أثر ذلك على الولاء؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «نحن أمة مستهدفة» في «النفاق وخطره على الفرد والأمة (1)»؛ الفقرات 029–031. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.50 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:178",
+     "sequence": "029"
+    },
+    {
+     "documentId": "arabic:178",
+     "sequence": "030"
+    },
+    {
+     "documentId": "arabic:178",
+     "sequence": "031"
+    }
+   ]
+  },
+  {
+   "id": "q22",
+   "question": "ما المطلوب منا إدراكه عن حقيقة المواجهة وعاقبة التهاون فيها؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «نحن نعي حقيقة المعركة وخطورة التفريط» في «خطاب السيد القائد بمناسبة ذكرى استشهاد الإمام زيد بن علي \"عل»؛ الفقرات 032–037. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.25 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:187",
+     "sequence": "032"
+    },
+    {
+     "documentId": "arabic:187",
+     "sequence": "033"
+    },
+    {
+     "documentId": "arabic:187",
+     "sequence": "034"
+    },
+    {
+     "documentId": "arabic:187",
+     "sequence": "035"
+    },
+    {
+     "documentId": "arabic:187",
+     "sequence": "036"
+    },
+    {
+     "documentId": "arabic:187",
+     "sequence": "037"
+    }
+   ]
+  },
+  {
+   "id": "q23",
+   "question": "كيف نحمي أنفسنا من التضليل عن طريق العلم النافع؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «ضرورة التحصن بالعلم النافع حتى لا نكون ضحية للتضليل» في «كلمة السيد القائد بمناسبة افتتاح الأنشطة والدورات الصيفية»؛ الفقرات 018–022. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.17 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:227",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:227",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:227",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:227",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:227",
+     "sequence": "022"
+    }
+   ]
+  },
+  {
+   "id": "q24",
+   "question": "ما دور الجماعات التكفيرية في خدمة مشروع الهيمنة الأجنبية؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «التكفيريون.. الأداة الرئيسية لتنفيذ مشروع الاستعمار» في «كلمة السيد القائد بمناسبة الذكرى السنوية للشهيد القائد السيد»؛ الفقرات 012–015. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.14 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:265",
+     "sequence": "012"
+    },
+    {
+     "documentId": "arabic:265",
+     "sequence": "013"
+    },
+    {
+     "documentId": "arabic:265",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:265",
+     "sequence": "015"
+    }
+   ]
+  },
+  {
+   "id": "q25",
+   "question": "ما الأضرار الكبرى المترتبة على عبادة غير الله؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الشرك بالله.. مخاطره وآثاره الكارثية» في «مع الوصايا العشر من سورة الأنعام (1).. {أَلَّا تُشْرِكُوا بِ»؛ الفقرات 005–008. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.57 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:278",
+     "sequence": "005"
+    },
+    {
+     "documentId": "arabic:278",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:278",
+     "sequence": "007"
+    },
+    {
+     "documentId": "arabic:278",
+     "sequence": "008"
+    }
+   ]
+  },
+  {
+   "id": "q26",
+   "question": "ما العاقبة على من يتجاهل القرآن الكريم؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «خطورة الإعراض عن القرآن الكريم» في «كيف نستوعب عظمة القرآن الكريم؟ وكيف تكون علاقتنا به؟»؛ الفقرات 041–045. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.60 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:336",
+     "sequence": "041"
+    },
+    {
+     "documentId": "arabic:336",
+     "sequence": "042"
+    },
+    {
+     "documentId": "arabic:336",
+     "sequence": "043"
+    },
+    {
+     "documentId": "arabic:336",
+     "sequence": "044"
+    },
+    {
+     "documentId": "arabic:336",
+     "sequence": "045"
+    }
+   ]
+  },
+  {
+   "id": "q27",
+   "question": "ما قيمة الاستنفار الشعبي ولماذا يعد موقفا سهلا؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «موقف شعبي وتعبئة عامة» في «كلمة السيد القائد بمناسبة الذكرى السنوية للصرخة في وجه المست»؛ الفقرات 018–021. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.29 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:361",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:361",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:361",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:361",
+     "sequence": "021"
+    }
+   ]
+  },
+  {
+   "id": "q28",
+   "question": "كيف تفيد خبرات الحياة المتراكمة في تكوين عقل الإنسان؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «حفظ التجارب مدرسة الحياة الكبرى!» في «الدرس السادس عشر للسيد القائد من وصية الإمام علي لابنه الحسن»؛ الفقرات 021–025. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.43 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:380",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "022"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "023"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "024"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "025"
+    }
+   ]
+  },
+  {
+   "id": "q29",
+   "question": "هل الاستمرار في العمل وحده كاف لتحقيق النجاح؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الخطأ في التحرك العملي دون وعي وأخذ بأسباب النجاح» في «الدرس السابع عشر للسيد القائد من وصية الإمام علي لابنه الحسن»؛ الفقرات 004–007. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.50 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:381",
+     "sequence": "004"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "005"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "007"
+    }
+   ]
+  },
+  {
+   "id": "q30",
+   "question": "ماذا يقصد بقول الإمام إن الهوى شريك العمى؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «باقة من الحكم والوصايا المقتضبة» في «الدرس العشرون للسيد القائد من وصية الإمام علي لابنه الحسن عل»؛ الفقرات 020–024. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.50 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:384",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "022"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "023"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "024"
+    }
+   ]
+  },
+  {
+   "id": "q31",
+   "question": "كيف تهزم التضحية والإيثار جبروت الظالمين؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «روح العطاء والتضحية هي التي تكسر جبروت الطغاة» في «كلمة السيد القائد بمناسبة الذكرى السنوية للشهيد»؛ الفقرات 009–013. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.80 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:391",
+     "sequence": "009"
+    },
+    {
+     "documentId": "arabic:391",
+     "sequence": "010"
+    },
+    {
+     "documentId": "arabic:391",
+     "sequence": "011"
+    },
+    {
+     "documentId": "arabic:391",
+     "sequence": "012"
+    },
+    {
+     "documentId": "arabic:391",
+     "sequence": "013"
+    }
+   ]
+  },
+  {
+   "id": "q32",
+   "question": "كيف يصف المتحدث موقف الحكومات والشعوب العربية من مأساة غزة؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «ضعف الموقف الرسمي والشعبي في العالم العربي والإسلامي» في «كلمة السيد القائد حول آخر التطورات والمستجدات»؛ الفقرات 045–052. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.50 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:438",
+     "sequence": "045"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "046"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "047"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "048"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "049"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "050"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "051"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "052"
+    }
+   ]
+  },
+  {
+   "id": "q33",
+   "question": "كيف قاد الحسد قابيل إلى قتل أخيه؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «(قابيل) بين مشاعر الحسد ومشاعر الأخوة. والاستسلام للأولى!» في «قصة ابني آدم (1).. دروس وعبر»؛ الفقرات 032–034. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.67 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:461",
+     "sequence": "032"
+    },
+    {
+     "documentId": "arabic:461",
+     "sequence": "033"
+    },
+    {
+     "documentId": "arabic:461",
+     "sequence": "034"
+    }
+   ]
+  },
+  {
+   "id": "q34",
+   "question": "لماذا يتقاعس معظم المسلمين عن نصرة القضية الفلسطينية؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «هذا التخاذل يدل على مدى الحاجة الملحّة إلى الوعي والشعور بالمسؤولية» في «كلمة السيد القائد بمناسبة يوم القدس العالمي»؛ الفقرات 054–056. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.33 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:465",
+     "sequence": "054"
+    },
+    {
+     "documentId": "arabic:465",
+     "sequence": "055"
+    },
+    {
+     "documentId": "arabic:465",
+     "sequence": "056"
+    }
+   ]
+  },
+  {
+   "id": "q35",
+   "question": "ما الجيل الذي يؤمل أن تنتجه الأنشطة التعليمية؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الثمرة التي نأملها في الجيل الناشئ» في «كلمة السيد القائد بمناسبة تدشين الأنشطة والدورات الصيفية»؛ الفقرات 042–044. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.20 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:472",
+     "sequence": "042"
+    },
+    {
+     "documentId": "arabic:472",
+     "sequence": "043"
+    },
+    {
+     "documentId": "arabic:472",
+     "sequence": "044"
+    }
+   ]
+  },
+  {
+   "id": "q36",
+   "question": "كيف تعمل وسائل الإعلام على إضعاف معنويات المسلمين؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «وسائل الإعلام وأساليبها في ترسيخ الهزيمة النفسية لدى المسلمين» في «كلمة السيد القائد بمناسبة الذكرى السنوية للصرخة في وجه المست»؛ الفقرات 041–046. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.57 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:476",
+     "sequence": "041"
+    },
+    {
+     "documentId": "arabic:476",
+     "sequence": "042"
+    },
+    {
+     "documentId": "arabic:476",
+     "sequence": "043"
+    },
+    {
+     "documentId": "arabic:476",
+     "sequence": "044"
+    },
+    {
+     "documentId": "arabic:476",
+     "sequence": "045"
+    },
+    {
+     "documentId": "arabic:476",
+     "sequence": "046"
+    }
+   ]
+  },
+  {
+   "id": "q37",
+   "question": "لماذا لم تعد بيانات الشجب كافية أمام الجرائم؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «البيانات والإدانات لا تجدي والمواقف المطلوبة لا تزال ناقصة» في «كلمة السيد القائد حول آخر التطورات والمستجدات»؛ الفقرات 012–016. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.71 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:479",
+     "sequence": "012"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "013"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "016"
+    }
+   ]
+  },
+  {
+   "id": "q38",
+   "question": "لماذا لا يصلح البخيل لتولي المسؤولية عن أموال الناس؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «السخاء وعدم البخل» في «دروس من حكم أمير المؤمنين علي عَلَيْهِ السَّلَامُ»؛ الفقرات 033–035. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.67 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:483",
+     "sequence": "033"
+    },
+    {
+     "documentId": "arabic:483",
+     "sequence": "034"
+    },
+    {
+     "documentId": "arabic:483",
+     "sequence": "035"
+    }
+   ]
+  },
+  {
+   "id": "q39",
+   "question": "كيف عدل الإمام علي مع أخيه عقيل في قصة الصاع من البر؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «الإمام علي أرقى نموذج لتطبيق العدل في أدائه للمسؤولية» في «كلمة السيد القائد بمناسبة يوم الولاية»؛ الفقرات 035–041. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.62 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:492",
+     "sequence": "035"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "036"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "037"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "038"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "039"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "040"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "041"
+    }
+   ]
+  },
+  {
+   "id": "q40",
+   "question": "ماذا قال المتحدث للنظام السعودي حول الوقوع في التورط؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «للنظام السعودي: إذا كنتم تريدون أن تتورَّطوا فتورطوا وجرِّبوا!!» في «كلمة السيد القائد بمناسبة ذكرى الهجرة النبوية»؛ الفقرات 080–084. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.00 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:495",
+     "sequence": "080"
+    },
+    {
+     "documentId": "arabic:495",
+     "sequence": "081"
+    },
+    {
+     "documentId": "arabic:495",
+     "sequence": "082"
+    },
+    {
+     "documentId": "arabic:495",
+     "sequence": "083"
+    },
+    {
+     "documentId": "arabic:495",
+     "sequence": "084"
+    }
+   ]
+  },
+  {
+   "id": "q41",
+   "question": "ما أهمية عملية الطائرة المسيّرة يافا؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «عملية يافا المباركة.. افتتاح للمرحلة الخامسة من التصعيد» في «كلمة السيد القائد حول آخر التطورات والمستجدات»؛ الفقرات 012–018. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.80 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:499",
+     "sequence": "012"
+    },
+    {
+     "documentId": "arabic:499",
+     "sequence": "013"
+    },
+    {
+     "documentId": "arabic:499",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:499",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:499",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:499",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:499",
+     "sequence": "018"
+    }
+   ]
+  },
+  {
+   "id": "q42",
+   "question": "هل أعاد قصف ميناء الحديدة هيبة العدو؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «العدوان الإسرائيلي على ميناء الحديدة استعراضي ولن يعيد لهم الردع» في «كلمة السيد القائد حول آخر التطورات والمستجدات»؛ الفقرات 049–054. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.50 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:500",
+     "sequence": "049"
+    },
+    {
+     "documentId": "arabic:500",
+     "sequence": "050"
+    },
+    {
+     "documentId": "arabic:500",
+     "sequence": "051"
+    },
+    {
+     "documentId": "arabic:500",
+     "sequence": "052"
+    },
+    {
+     "documentId": "arabic:500",
+     "sequence": "053"
+    },
+    {
+     "documentId": "arabic:500",
+     "sequence": "054"
+    }
+   ]
+  },
+  {
+   "id": "q43",
+   "question": "ما المواقف الثابتة التي تؤكدها الكلمة في ختامها؟",
+   "tags": [
+    "cat01"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «في الختام.. هذا هو موقفنا الذي نؤكد عليه مهما كانت التحديات» في «كلمة السيد القائد بمناسبة الذكرى السنوية للهروب المذل للماري»؛ الفقرات 071–075. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.20 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:533",
+     "sequence": "071"
+    },
+    {
+     "documentId": "arabic:533",
+     "sequence": "072"
+    },
+    {
+     "documentId": "arabic:533",
+     "sequence": "073"
+    },
+    {
+     "documentId": "arabic:533",
+     "sequence": "074"
+    },
+    {
+     "documentId": "arabic:533",
+     "sequence": "075"
+    }
+   ]
+  },
+  {
+   "id": "q44",
+   "question": "كيف كان حال المجتمعات البشرية وقت ولادة النبي إبراهيم؟",
+   "tags": [],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "القسم: «واقع المجتمع البشري في العصر الذي ولد فيه نبي الله إبراهيم» في «ظاهرة الشرك بالله.. كيف نشأت، وفي أي واقع ولد النبي إبراهيم؟»؛ الفقرات 015–022. الأدلة المتوقعة = كل فقرات القسم (بنيوي، غير مقيَّم دلالياً). تداخل ألفاظ السؤال مع نص الأدلة: 0.86 (آلي).",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:539",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "022"
+    }
+   ]
+  },
+  {
+   "id": "q45",
+   "question": "ما تقييم المكتبة لمواقف الدول العربية والإسلامية الرسمية تجاه العدوان على غزة؟",
+   "tags": [
+    "cat02",
+    "cat03"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "سؤال مركّب من 3 أقسام في 3 محاضرات؛ الأدلة = كل فقرات الأقسام.",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:438",
+     "sequence": "045"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "046"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "047"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "048"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "049"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "050"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "051"
+    },
+    {
+     "documentId": "arabic:438",
+     "sequence": "052"
+    },
+    {
+     "documentId": "arabic:465",
+     "sequence": "054"
+    },
+    {
+     "documentId": "arabic:465",
+     "sequence": "055"
+    },
+    {
+     "documentId": "arabic:465",
+     "sequence": "056"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "012"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "013"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:479",
+     "sequence": "016"
+    }
+   ]
+  },
+  {
+   "id": "q46",
+   "question": "ما الحِكَم التي يشرحها المتحدث من وصية الإمام علي في العقل والتجارب والهوى والعمل؟",
+   "tags": [
+    "cat02",
+    "cat03"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "سؤال مركّب من 3 أقسام في 3 محاضرات؛ الأدلة = كل فقرات الأقسام.",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:380",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "022"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "023"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "024"
+    },
+    {
+     "documentId": "arabic:380",
+     "sequence": "025"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "004"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "005"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:381",
+     "sequence": "007"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "022"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "023"
+    },
+    {
+     "documentId": "arabic:384",
+     "sequence": "024"
+    }
+   ]
+  },
+  {
+   "id": "q47",
+   "question": "ما مخاطر الشرك وكيف نشأت ظاهرة عبادة غير الله في المجتمعات البشرية؟",
+   "tags": [
+    "cat02",
+    "cat03"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "سؤال مركّب من 2 أقسام في 2 محاضرات؛ الأدلة = كل فقرات الأقسام.",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:278",
+     "sequence": "005"
+    },
+    {
+     "documentId": "arabic:278",
+     "sequence": "006"
+    },
+    {
+     "documentId": "arabic:278",
+     "sequence": "007"
+    },
+    {
+     "documentId": "arabic:278",
+     "sequence": "008"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "021"
+    },
+    {
+     "documentId": "arabic:539",
+     "sequence": "022"
+    }
+   ]
+  },
+  {
+   "id": "q48",
+   "question": "ما أبرز صفات الإمام علي وسيرته كما يعرضها المتحدث في أكثر من محاضرة؟",
+   "tags": [
+    "cat02",
+    "cat03"
+   ],
+   "origin": "hand_paraphrase_draft",
+   "review": "needs_owner_review",
+   "ownerNotes": "سؤال مركّب من 3 أقسام في 3 محاضرات؛ الأدلة = كل فقرات الأقسام.",
+   "expectedKind": "paragraphs",
+   "expected": [
+    {
+     "documentId": "arabic:177",
+     "sequence": "014"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "015"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "016"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "017"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "018"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "019"
+    },
+    {
+     "documentId": "arabic:177",
+     "sequence": "020"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "035"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "036"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "037"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "038"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "039"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "040"
+    },
+    {
+     "documentId": "arabic:492",
+     "sequence": "041"
+    },
+    {
+     "documentId": "arabic:034",
+     "sequence": "027"
+    },
+    {
+     "documentId": "arabic:034",
+     "sequence": "028"
+    },
+    {
+     "documentId": "arabic:034",
+     "sequence": "029"
+    }
+   ]
+  }
+ ]
+}
