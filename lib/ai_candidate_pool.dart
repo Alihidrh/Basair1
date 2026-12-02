@@ -49,6 +49,26 @@ class CandidateFinding {
   Map<String, Object?> toJson() => {'method': method, 'query': query, 'rank': rank, if (score != null) 'score': score};
 }
 
+/// IA-21: what a reranker thought of a candidate. A hint is advisory metadata: it
+/// can reorder the reading plan, it can never remove a candidate. Without a hint
+/// (no reranker, a failed batch) the candidate is simply "unscored".
+class RerankHint {
+  const RerankHint({required this.score, required this.rank, required this.query, this.partial = false});
+
+  /// Reranker relevance score (model-defined scale, comparable only within one run).
+  final double score;
+
+  /// 1-based position among the scored candidates of the run (1 = most relevant).
+  final int rank;
+
+  /// The query the hint was computed for.
+  final String query;
+
+  /// Only the head of a long paragraph was shown to the reranker (the stored body is unchanged).
+  final bool partial;
+  Map<String, Object?> toJson() => {'score': score, 'rank': rank, 'query': query, 'partial': partial};
+}
+
 class Candidate {
   Candidate({
     required this.segmentId,
@@ -68,6 +88,9 @@ class Candidate {
   /// Body-only lexical coverage of the query (no title bonus). Advisory, never a filter.
   final double lexicalScore;
   double? cosine;
+
+  /// Advisory reranker hint (IA-21); null = unscored. Never a filter.
+  RerankHint? hint;
   final List<CandidateFinding> findings = [];
 
   /// Other rows with the same document, paragraph number and normalised text.
@@ -82,6 +105,7 @@ class Candidate {
         'sequence': sequence,
         'chars': body.length,
         'cosine': cosine,
+        if (hint != null) 'hint': hint!.toJson(),
         'lexicalScore': lexicalScore,
         'duplicates': duplicateSegmentIds.toList()..sort(),
         'findings': [for (final f in findings) f.toJson()],
@@ -227,8 +251,31 @@ class CandidatePool {
   /// of the budget (characters by default; IA-24 passes the model tokenizer).
   /// A paragraph larger than [budget] is split into consecutive parts, so full
   /// text is always reachable and no candidate is lost.
-  List<List<PoolReadItem>> readingBatches(int budget, {int Function(String)? measure}) {
+  /// Reading order that follows the reranker hints: scored candidates by hint score
+  /// (ties keep the RRF order), then every unscored candidate in RRF order. It is a
+  /// permutation of the whole pool: nobody is dropped, with or without hints.
+  List<Candidate> hintOrdered({int k = 60}) {
+    final base = ranked(k: k);
+    final position = {for (var i = 0; i < base.length; i++) base[i].segmentId: i};
+    final scored = [for (final c in base) if (c.hint != null) c]
+      ..sort((a, b) {
+        final c = b.hint!.score.compareTo(a.hint!.score);
+        return c == 0 ? position[a.segmentId]!.compareTo(position[b.segmentId]!) : c;
+      });
+    return [...scored, for (final c in base) if (c.hint == null) c];
+  }
+
+  /// Number of candidates that carry a hint.
+  int get hinted => _items.values.where((c) => c.hint != null).length;
+
+  List<List<PoolReadItem>> readingBatches(int budget, {int Function(String)? measure, List<Candidate>? order}) {
     if (budget < 16) throw ArgumentError('ميزانية الدفعة صغيرة جدًا');
+    if (order != null) {
+      final ids = order.map((c) => c.segmentId).toList();
+      if (ids.length != _items.length || ids.toSet().length != ids.length || !ids.every((id) => _items.values.any((c) => c.segmentId == id))) {
+        throw ArgumentError('ترتيب القراءة يجب أن يضم كل مرشحي المجمّع مرة واحدة بالضبط');
+      }
+    }
     final size = measure ?? (String s) => s.length;
     final batches = <List<PoolReadItem>>[];
     var current = <PoolReadItem>[], used = 0;
@@ -238,7 +285,7 @@ class CandidatePool {
       used = 0;
     }
 
-    for (final c in ranked()) {
+    for (final c in order ?? ranked()) {
       final parts = size(c.body) <= budget ? [PassagePart(0, 1, 0, c.body.length, c.body)] : passageParts(c.body, budget, measure: size);
       for (final part in parts) {
         final cost = size(part.text);
