@@ -81,7 +81,9 @@ void main() {
       expect(pool.duplicatesMerged, 1);
       expect(pool.bySegment(2), same(pool.bySegment(1)));
       expect(pool.bySegment(1)!.duplicateSegmentIds, {2});
-      expect(pool.bySegment(3)!.findings.length, 2);
+      // the same list (method+query) counts once in the merge and keeps its best rank
+      expect(pool.bySegment(3)!.findings.length, 1);
+      expect(pool.bySegment(3)!.findings.single.rank, 2);
       expect(pool.byPassage('a', '1').length, 2);
     });
 
@@ -107,6 +109,9 @@ void main() {
       final m = bodyMatchExpression('ما هو الظلم؟')!;
       expect(m.startsWith('{body} : ('), isTrue);
       expect(m, contains('"ظلم"*'));
+      // a conjunction/preposition glued to the question word does not hide the body spelling
+      expect(bodyMatchExpression('والتمكين')!, contains('"تمكين"*'));
+      expect(bodyMatchExpression('للمحتاجين')!, contains('"محتاجين"*'));
       expect(bodyMatchExpression('؟؟ !!'), isNull);
       expect(bodyMatchExpression('"; DROP TABLE x -- الظلم')!.contains(';'), isFalse);
     });
@@ -240,6 +245,168 @@ void main() {
       await buildCandidatePool(store, 'المحتاجين');
       expect((await db.db.rawQuery('SELECT COUNT(*) n FROM ai_fts_v1')).single['n'], before);
       expect((await db.db.rawQuery("SELECT value FROM local_meta WHERE key='ai_fts_v1_ready'")).single['value'], '1');
+    });
+  });
+
+  group('IA-20 multi-query, RRF merge, widen (small scripted library)', () {
+    late Directory root;
+    late LibraryDatabase db;
+    late LocalAiStore store;
+    List<double> vec(double x) => [x, math.sqrt(1 - x * x), ...List.filled(1022, 0.0)];
+
+    setUpAll(() async {
+      root = await Directory('.test-data').absolute.createTemp('pool_mq_');
+      db = await LibraryDatabase.open(supportDirectory: root);
+      await db.db.delete('segments');
+      await db.saveDocument(code: 'mqA', title: 'كتاب', subtitle: '', date: '', audio: '', video: '', categoryIds: {});
+      await db.saveDocument(code: 'mqB', title: 'كتاب آخر', subtitle: '', date: '', audio: '', video: '', categoryIds: {});
+      // 30 paragraphs repeat the common word "العدل"; one paragraph holds a rare word only.
+      for (var i = 1; i <= 30; i++) {
+        await db.saveSegment('arabic:mqA', sequence: '${100 + i}', body: 'العدل أساس الملك وقيمة عليا رقم $i في المجتمع.');
+      }
+      await db.saveSegment('arabic:mqB', sequence: '001', body: 'القسط ميزان الحياة والإنصاف طريق السلامة.');
+      await db.saveSegment('arabic:mqB', sequence: '002', body: 'العدل يمنع الاستبداد، وغرابة الصيغة هنا: التمكين.');
+      await db.saveSegment('arabic:mqB', sequence: '003', body: '#العدل في عنوان');
+      await db.saveSegment('arabic:mqB', sequence: '003', body: 'العدل في عنوان');
+      store = LocalAiStore(db);
+      await store.initialize();
+      await store.ensureLexicalIndex();
+    });
+    tearDownAll(() async {
+      store.closeSearch();
+      await db.close();
+      await root.delete(recursive: true);
+    });
+    setUp(() async => store.clearIndex());
+
+    Future<void> index(String id, String seq, double x) async {
+      final r = (await store.pending(limit: 100)).firstWhere((r) => r['document_id'] == id && r['sequence'] == seq);
+      await store.saveVectors(r, [r['body'] as String], [vec(x)]);
+    }
+
+    test('a variant finds a paragraph the question alone does not reach, and nothing is lost', () async {
+      final single = await buildCandidatePool(store, 'العدل', lexicalLimit: 5);
+      expect(single.byPassage('arabic:mqB', '001'), isEmpty);
+      final multi = await buildMultiQueryPool(store, 'العدل', variants: ['القسط والإنصاف'], lexicalLimit: 5);
+      expect(multi.pool.byPassage('arabic:mqB', '001'), isNotEmpty);
+      // every candidate the single-query pool had is still there
+      for (final c in single.candidates) {
+        expect(multi.pool.byPassage(c.documentId, c.sequence), isNotEmpty);
+      }
+      expect(multi.queries, ['العدل', 'القسط والإنصاف']);
+      expect(multi.pool.runs.length, 2);
+      expect(multi.pool.rawHits, greaterThanOrEqualTo(multi.pool.length));
+    });
+
+    test('provenance: a passage found by two queries has one candidate with two findings and keeps ids', () async {
+      final s = await buildMultiQueryPool(store, 'العدل الاستبداد', variants: ['الاستبداد والتمكين'], lexicalLimit: 50);
+      final c = s.pool.byPassage('arabic:mqB', '002').single;
+      expect(c.findings.map((f) => f.query).toSet(), {'العدل الاستبداد', 'الاستبداد والتمكين'});
+      expect(c.segmentId, greaterThan(0));
+      expect(c.documentId, 'arabic:mqB');
+      expect(c.sequence, '002');
+      expect(c.body, 'العدل يمنع الاستبداد، وغرابة الصيغة هنا: التمكين.');
+      // two lists agree -> the RRF merge ranks it above single-list paragraphs
+      expect(s.pool.ranked().first.segmentId, c.segmentId);
+      expect(s.pool.runs.every((r) => r.returned > 0), isTrue);
+    });
+
+    test('headings never enter through any query and are counted per list', () async {
+      final s = await buildMultiQueryPool(store, 'العدل', variants: ['عنوان'], lexicalLimit: 500);
+      expect(s.pool.candidates.any((c) => c.documentId == 'arabic:mqB' && c.sequence == '003'), isFalse);
+      expect(s.pool.excludedHeadings, greaterThanOrEqualTo(2));
+      expect(s.pool.run('lexical-body', 'عنوان')!.excludedHeadings, greaterThanOrEqualTo(2));
+    });
+
+    test('repeated or empty queries do not run twice; the query cap is reported', () async {
+      final s = PoolSearch(store, maxQueries: 2);
+      await s.addQueries(['العدل', 'العَدْلُ', '   ', 'القسط', 'الإنصاف']);
+      expect(s.queries, ['العدل', 'القسط']);
+      expect(s.pool.notes.any((n) => n.contains('مكرر')), isTrue);
+      expect(s.pool.notes.any((n) => n.contains('بلغ عدد الاستعلامات')), isTrue);
+    });
+
+    test('semantic lists of several queries merge by paragraph; cosine keeps the highest, rank counts the paragraph once', () async {
+      await index('arabic:mqB', '001', 1);
+      await index('arabic:mqB', '002', .5);
+      final vectors = {'سؤال أول': vec(1), 'سؤال ثان': vec(.5)};
+      final s = await buildMultiQueryPool(store, 'سؤال أول', variants: ['سؤال ثان'], vectorFor: (q) async => vectors[q], semanticLimit: 50);
+      final a = s.pool.byPassage('arabic:mqB', '001').single, b = s.pool.byPassage('arabic:mqB', '002').single;
+      expect(a.findings.where((f) => f.method == 'semantic').length, 2);
+      expect(a.cosine, closeTo(1, 1e-6));
+      expect(b.cosine, greaterThan(.8));
+      expect(s.pool.runs.where((r) => r.method == 'semantic').length, 2);
+      for (final r in s.pool.runs.where((r) => r.method == 'semantic')) {
+        expect(r.truncated, isFalse);
+      }
+    });
+
+    test('a query without a vector still gets its lexical list and says so', () async {
+      final s = await buildMultiQueryPool(store, 'العدل', vectorFor: (q) async => null, lexicalLimit: 5);
+      expect(s.pool.length, 5);
+      expect(s.pool.notes, contains('بلا متجه استعلام؛ لا مرشحون دلاليون'));
+    });
+
+    test('widen only adds: capped lists are re-run larger, old candidates and findings stay', () async {
+      await index('arabic:mqB', '001', 1);
+      final s = await buildMultiQueryPool(store, 'العدل', vectorFor: (q) async => vec(1), lexicalLimit: 4, semanticLimit: 1);
+      expect(s.pool.truncated, isTrue);
+      final beforeIds = s.pool.candidates.map((c) => c.segmentId).toSet();
+      final beforeFindings = {for (final c in s.pool.candidates) c.segmentId: c.findings.length};
+      final before = s.pool.length;
+      final report = await s.widen(factor: 10);
+      expect(s.pool.length, greaterThan(before));
+      expect(report.added, s.pool.length - before);
+      expect(report.listsWidened, greaterThanOrEqualTo(1));
+      final afterIds = s.pool.candidates.map((c) => c.segmentId).toSet();
+      expect(afterIds.containsAll(beforeIds), isTrue);
+      for (final c in s.pool.candidates) {
+        if (beforeFindings.containsKey(c.segmentId)) expect(c.findings.length, greaterThanOrEqualTo(beforeFindings[c.segmentId]!));
+        // never the same list twice
+        expect(c.findings.map((f) => '${f.method}|${f.query}').toSet().length, c.findings.length);
+      }
+      expect(s.pool.run('lexical-body', 'العدل')!.limit, 40);
+      expect(report.stillTruncated, isEmpty);
+      // nothing left capped: a second widen is a no-op
+      final again = await s.widen();
+      expect(again.rounds, 0);
+      expect(again.added, 0);
+    });
+
+    test('widen stops at the hard ceiling and says which lists are still capped', () async {
+      final s = PoolSearch(store, lexicalLimit: 1);
+      await s.addQuery('العدل', semantic: false);
+      final r = await s.widen(factor: 2, maxRounds: 3);
+      expect(r.rounds, lessThanOrEqualTo(3));
+      expect(s.pool.run('lexical-body', 'العدل')!.limit, lessThanOrEqualTo(maxListLimit));
+      expect(() => s.widen(factor: 1), throwsArgumentError);
+    });
+
+    test('focusQueries picks the rarest question terms from body text only and never invents words', () async {
+      final f = await focusQueries(store, 'ما العدل وما الاستبداد والتمكين؟', maxQueries: 2);
+      expect(f.length, 2);
+      expect(f.first, anyOf('تمكين', 'استبداد'));
+      expect(f, isNot(contains('عدل'))); // common word ranks last
+      expect(await focusQueries(store, 'العدل', documentIds: []), isEmpty);
+      final s = PoolSearch(store);
+      await s.addQuery('ما العدل وما الاستبداد والتمكين؟');
+      for (final t in f) {
+        await s.addQuery(t, semantic: false);
+      }
+      expect(s.pool.byPassage('arabic:mqB', '002'), isNotEmpty);
+    });
+
+    test('cancellation inside multi-query, a library change and an explicit empty scope', () async {
+      var n = 0;
+      await expectLater(buildMultiQueryPool(store, 'العدل', variants: ['القسط'], cancelled: () => ++n > 2), throwsA(isA<AiCancelled>()));
+      final s = PoolSearch(store);
+      await s.addQuery('العدل', semantic: false);
+      await db.db.rawUpdate("UPDATE ai_corpus_revision SET value=value+1 WHERE id=1");
+      await expectLater(s.addQuery('القسط', semantic: false), throwsStateError);
+      await db.db.rawUpdate("UPDATE ai_corpus_revision SET value=value-1 WHERE id=1");
+      final empty = await buildMultiQueryPool(store, 'العدل', variants: ['القسط'], documentIds: []);
+      expect(empty.pool.length, 0);
+      expect(empty.queries, isEmpty);
     });
   });
 
