@@ -1572,6 +1572,20 @@ abstract interface class AiRerankBackend {
   Future<List<AiRank>> rerank(String query, List<String> documents);
 }
 
+/// Exact token accounting for the CHAT model (IA-24 batch budgets). Backends
+/// without a tokenizer simply do not implement it; callers then say so and use
+/// a conservative character estimate.
+abstract interface class AiTokenBudgetBackend {
+  /// The real context size of the loaded chat session.
+  Future<int> contextTokens();
+
+  /// Tokens of the full templated prompt (`/apply-template` then `/tokenize`).
+  Future<int> countPromptTokens(List<Map<String, String>> messages);
+
+  /// Tokens of raw text (`/tokenize`, no special tokens).
+  Future<int> countText(String text);
+}
+
 abstract interface class AiAnalysisBackend {
   Future<String> completeAnalysis(
     List<Map<String, String>> messages, {
@@ -1914,6 +1928,7 @@ class LocalAiEngine
         AiBatchBackend,
         AiResearchBackend,
         AiRerankBackend,
+        AiTokenBudgetBackend,
         AiAnalysisBackend,
         AiResearchRuntimeBackend,
         AiChatRuntimeBackend {
@@ -2779,10 +2794,10 @@ class LocalAiEngine
     int maxTokens = 768,
     void Function(String)? onText,
   }) => _stream(messages, maxTokens: maxTokens.clamp(64, 1024), onText: onText);
-  Future<int> _outputBudget(
+  /// Exact prompt size as the engine will see it: chat template, then tokenizer.
+  Future<int> _promptTokenCount(
     _EngineSession session,
     List<Map<String, String>> messages,
-    int requested,
   ) async {
     final template = await _request(
       session,
@@ -2795,10 +2810,23 @@ class LocalAiEngine
         'لم يعد المحرك قالب محادثة صالحًا. انسخ التشخيص وتحقق من ملحقات V9.',
       );
     }
+    return _tokenCount(session, prompt, addSpecial: true, parseSpecial: true);
+  }
+
+  Future<int> _tokenCount(
+    _EngineSession session,
+    String content, {
+    required bool addSpecial,
+    required bool parseSpecial,
+  }) async {
     final tokenized = await _request(
       session,
       '/tokenize',
-      body: {'content': prompt, 'add_special': true, 'parse_special': true},
+      body: {
+        'content': content,
+        'add_special': addSpecial,
+        'parse_special': parseSpecial,
+      },
     );
     final tokens = tokenized['tokens'];
     if (tokens is! List) {
@@ -2806,16 +2834,43 @@ class LocalAiEngine
         'تعذر قياس رموز السياق من المحرك المحلي.',
       );
     }
-    final available = session.context - tokens.length - 32;
+    return tokens.length;
+  }
+
+  @override
+  Future<int> contextTokens() =>
+      _inference(() async => (await _session('chat')).context);
+
+  @override
+  Future<int> countPromptTokens(List<Map<String, String>> messages) =>
+      _inference(() async => _promptTokenCount(await _session('chat'), messages));
+
+  @override
+  Future<int> countText(String text) => _inference(
+    () async => _tokenCount(
+      await _session('chat'),
+      text,
+      addSpecial: false,
+      parseSpecial: false,
+    ),
+  );
+
+  Future<int> _outputBudget(
+    _EngineSession session,
+    List<Map<String, String>> messages,
+    int requested,
+  ) async {
+    final promptTokens = await _promptTokenCount(session, messages);
+    final available = session.context - promptTokens - 32;
     if (available < 64) {
       throw AiEngineLoadFailure(
-        'الطلب أكبر من السياق الفعلي (${session.context} رمزًا، والمطالبة ${tokens.length}). لم يُحذف نصك. اختصر الطلب/المرفقات أو استخدم سياقًا أكبر فقط إن كانت الذاكرة تكفي. البحث الطويل يُكتب على دفعات.',
+        'الطلب أكبر من السياق الفعلي (${session.context} رمزًا، والمطالبة $promptTokens). لم يُحذف نصك. اختصر الطلب/المرفقات أو استخدم سياقًا أكبر فقط إن كانت الذاكرة تكفي. البحث الطويل يُكتب على دفعات.',
       );
     }
     final budget = min(requested, available);
     if (budget < requested) {
       stage(
-        'حُجز سياق آمن: ${tokens.length} رمز إدخال و$budget رمز لهذه الدفعة بدل $requested؛ لم تُحذف الأدلة أو الفصول.',
+        'حُجز سياق آمن: $promptTokens رمز إدخال و$budget رمز لهذه الدفعة بدل $requested؛ لم تُحذف الأدلة أو الفصول.',
       );
     }
     return budget;

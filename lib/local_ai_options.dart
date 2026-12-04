@@ -56,6 +56,14 @@ class AiOptions {
     'balanced' => 4,
     _ => 2,
   };
+  /// Most evidence TOKENS one answer prompt carries (also bounded by the real
+  /// context). A budget, not a result count: the reader has already read the whole
+  /// candidate pool and keeps what does not fit (IA-24).
+  int get answerEvidenceTokens => switch (profile) {
+    'thorough' => 7000,
+    'balanced' => 3200,
+    _ => 1400,
+  };
   int get evidenceCharacters => profile == 'fast' ? 400 : 650;
   int get historyCharacters => profile == 'fast' ? 600 : 1600;
   int get effectiveThreads => threads == 0
