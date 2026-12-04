@@ -4,6 +4,8 @@ import 'ai_engine_adapter.dart';
 import 'ai_model_catalog.dart';
 import 'ai_model_registry.dart';
 import 'ai_operation_mode.dart';
+import 'ai_resource_manager.dart';
+import 'local_ai_options.dart';
 import 'local_ai_engine.dart';
 
 const _modeText = {
@@ -39,8 +41,16 @@ class AiOperationPage extends StatefulWidget {
     required this.db,
     required this.activeIndexId,
     this.backend,
+    this.options = const AiOptions(),
+    this.probe,
   });
   final Database db;
+
+  /// Live performance options (read only here): `singleModel`, `gpuLayers`.
+  final AiOptions options;
+
+  /// Injectable for tests; defaults to the real system probe.
+  final ResourceProbe? probe;
   final String activeIndexId;
 
   /// Used only to report which tasks the adapter can serve; never invoked.
@@ -58,6 +68,8 @@ class _AiOperationPageState extends State<AiOperationPage> {
   OperationSettings settings = OperationSettings();
   bool loading = true, busy = false, failed = false;
   String status = 'قراءة السجل…';
+  ({ResourceSnapshot snapshot, ResourcePlan plan})? resources;
+  bool measuring = false;
 
   @override
   void initState() {
@@ -150,6 +162,62 @@ class _AiOperationPageState extends State<AiOperationPage> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> checkResources() async {
+    if (measuring || loading || failed) return;
+    setState(() => measuring = true);
+    try {
+      final manager = ResourceManager(probe: widget.probe);
+      final r = await manager.plan(
+        plan,
+        widget.options,
+        activeEngine: AiInferenceCoordinator.shared.activeEngine,
+      );
+      if (mounted) setState(() => resources = r);
+    } catch (e) {
+      if (mounted) setState(() => status = 'تعذّر فحص الموارد: $e');
+    } finally {
+      if (mounted) setState(() => measuring = false);
+    }
+  }
+
+  static String _gib(int? b) =>
+      b == null ? 'غير معروف' : '${(b / 1073741824).toStringAsFixed(1)} GiB';
+
+  Widget _resourcesSection() {
+    final r = resources;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('الموارد وخطة التحميل', style: Theme.of(context).textTheme.titleMedium),
+        const Text(
+          'قراءة فقط: لا تحميل ولا تفريغ ولا تعديل إعداد. الاحتياطي (2 GiB ذاكرة، 512 MiB VRAM) سياسة حذرة وليست قياسًا. الأرقام غير المقيسة على جهازك تظهر كتقدير أو غير معروفة، ولا يُعرض توازٍ إلا على أرقام مقيسة.',
+        ),
+        OutlinedButton(
+          key: const Key('op-resources'),
+          onPressed: loading || failed || measuring ? null : checkResources,
+          child: Text(measuring ? 'جارٍ الفحص…' : 'فحص الموارد'),
+        ),
+        if (r != null) ...[
+          SelectableText(
+            'الذاكرة المتاحة ${_gib(r.snapshot.availRamBytes)} من ${_gib(r.snapshot.totalRamBytes)} (${r.snapshot.source}) — VRAM ${_gib(r.snapshot.availVramBytes)} (${r.snapshot.gpuSource}) — خيوط المعالج ${r.snapshot.cpuThreads ?? 'غير معروف'}',
+            key: const Key('op-res-snapshot'),
+          ),
+          for (final n in r.snapshot.notes) Text('• $n'),
+          SelectableText(
+            r.plan.blocked
+                ? 'الخطة محجوبة'
+                : r.plan.strategy == ResourceStrategy.parallel
+                ? 'الخطة: توازٍ (على أرقام مقيسة)'
+                : 'الخطة: تتابع — ${r.plan.loadCount} تحميل',
+            key: const Key('op-res-strategy'),
+          ),
+          for (final f in r.plan.findings)
+            Text('${f.blocking ? '⛔' : '•'} ${f.text}'),
+        ],
+      ],
+    );
   }
 
   OperationPlan get plan => resolveOperation(
@@ -250,6 +318,8 @@ class _AiOperationPageState extends State<AiOperationPage> {
             if (p != null)
               for (final task in ModelTask.values)
                 _taskRow(task, p.of(task)),
+            const SizedBox(height: 16),
+            _resourcesSection(),
             const SizedBox(height: 16),
             Text('النماذج المسجّلة', style: Theme.of(context).textTheme.titleMedium),
             if (!loading && registry.entries.isEmpty)

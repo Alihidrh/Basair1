@@ -363,7 +363,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       return;
     }
     if(choice=='operation') {
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiOperationPage(db:widget.library.db,activeIndexId:semanticModelId,backend:engine)));
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiOperationPage(db:widget.library.db,activeIndexId:semanticModelId,backend:engine,options:options)));
       return;
     }
     if(choice=='catalog') {

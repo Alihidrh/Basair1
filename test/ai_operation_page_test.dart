@@ -6,6 +6,8 @@ import 'package:albaynat_true_rebuild/ai_model_identity.dart';
 import 'package:albaynat_true_rebuild/ai_model_registry.dart';
 import 'package:albaynat_true_rebuild/ai_operation_mode.dart';
 import 'package:albaynat_true_rebuild/ai_operation_page.dart';
+import 'package:albaynat_true_rebuild/ai_resource_manager.dart';
+import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 
 class _Backend implements AiBackend {
@@ -58,13 +60,13 @@ void main() {
     await t.pumpAndSettle();
   }
 
-  Future<void> open(WidgetTester t, {AiBackend? backend}) async {
+  Future<void> open(WidgetTester t, {AiBackend? backend, ResourceProbe? probe, AiOptions options = const AiOptions()}) async {
     t.view.physicalSize = const Size(1200, 2400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
     await t.pumpWidget(MaterialApp(
-      home: AiOperationPage(db: db, activeIndexId: 'IDX', backend: backend),
+      home: AiOperationPage(db: db, activeIndexId: 'IDX', backend: backend, probe: probe, options: options),
     ));
     await tick(t);
   }
@@ -197,6 +199,71 @@ void main() {
       findsOneWidget,
     );
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('resources: unknown figures are shown as unknown, never as OK; nothing is written', (t) async {
+    await open(t, probe: FixedResourceProbe(ResourceSnapshot(source: 'unknown')));
+    await t.tap(find.byKey(const Key('op-sync')));
+    await tick(t);
+    final reg = (await t.runAsync(() => ModelRegistryStore(db).load()))!;
+    final jais = reg.entries.firstWhere((e) => e.recommendedKind == ModelKind.llm);
+    await t.ensureVisible(find.byKey(ValueKey('op-apply-${jais.id}')));
+    await t.tap(find.byKey(ValueKey('op-apply-${jais.id}')));
+    await tick(t);
+    final before = await t.runAsync(() => db.query('local_meta', orderBy: 'key'));
+    await t.ensureVisible(find.byKey(const Key('op-resources')));
+    await t.tap(find.byKey(const Key('op-resources')));
+    await tick(t);
+    expect(find.textContaining('غير معروف'), findsWidgets);
+    expect(find.textContaining('الذاكرة المتاحة غير معروفة'), findsOneWidget);
+    expect(find.textContaining('تتابع'), findsWidgets);
+    final after = await t.runAsync(() => db.query('local_meta', orderBy: 'key'));
+    expect(after, before, reason: 'resource check is read-only');
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('resources: measured need that cannot fit is blocked and explained', (t) async {
+    const gib = 1024 * 1024 * 1024;
+    await open(
+      t,
+      probe: FixedResourceProbe(ResourceSnapshot(
+        totalRamBytes: 8 * gib,
+        availRamBytes: 4 * gib,
+        source: 'test',
+        cpuThreads: 4,
+      )),
+    );
+    await t.tap(find.byKey(const Key('op-sync')));
+    await tick(t);
+    var reg = (await t.runAsync(() => ModelRegistryStore(db).load()))!;
+    final jais = reg.entries.firstWhere((e) => e.recommendedKind == ModelKind.llm);
+    await t.ensureVisible(find.byKey(ValueKey('op-apply-${jais.id}')));
+    await t.tap(find.byKey(ValueKey('op-apply-${jais.id}')));
+    await tick(t);
+    // Owner-measured figure (simulated here): 6 GiB needed vs 4-2 GiB budget.
+    await t.runAsync(() async {
+      final store = ModelRegistryStore(db);
+      final base = await store.load();
+      final next = base.replace(base.byId(jais.id)!.copyWith(
+        need: const ResourceNeed(ramBytes: 6 * gib, measured: true),
+      ));
+      await store.save(next, base: base);
+    });
+    await t.pumpWidget(const SizedBox());
+    await open(t, probe: FixedResourceProbe(ResourceSnapshot(
+      totalRamBytes: 8 * gib,
+      availRamBytes: 4 * gib,
+      source: 'test',
+      cpuThreads: 4,
+    )));
+    await t.ensureVisible(find.byKey(const Key('op-resources')));
+    await t.tap(find.byKey(const Key('op-resources')));
+    await tick(t);
+    expect(find.text('الخطة محجوبة'), findsOneWidget);
+    expect(find.textContaining('الاحتياج المقيس أكبر'), findsOneWidget);
+    expect(find.textContaining('4.0 GiB'), findsWidgets);
+    reg = (await t.runAsync(() => ModelRegistryStore(db).load()))!;
+    expect(reg.byId(jais.id)!.state, isNot(ModelState.running), reason: 'nothing was loaded');
   });
 
   testWidgets('corrupt stored registry: error shown, nothing overwritten, controls disabled', (t) async {
