@@ -8,20 +8,28 @@ import 'ai_retrieval.dart';
 import 'ai_candidate_pool.dart';
 import 'ai_pool_rerank.dart';
 import 'ai_evidence_reader.dart';
+import 'ai_supplementary_search.dart';
 import 'ai_question_plan.dart';
 import 'ai_engine_adapter.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp;
 
 class AiReply {
-  const AiReply(this.text,this.sources,this.coverage,{this.reading});
+  const AiReply(this.text,this.sources,this.coverage,{this.reading,this.supplementary});
   final String text,coverage;
   final List<AiSource> sources;
   /// IA-24: how the evidence was read (null for free chat and semantic lists).
   final EvidenceReading? reading;
+  /// IA-25: what the supplementary search loop did (null when it did not run).
+  final SupplementaryResult? supplementary;
 }
 
 class LocalAiService {
-  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup});
+  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary});
+  /// IA-25: null = no supplementary search (the default); otherwise the loop runs in
+  /// the modes listed in [SupplementaryConfig.modes] after the first full reading.
+  final SupplementaryConfig? supplementary;
+  /// The latest supplementary result (kept after cancel, like [lastReading]).
+  SupplementaryResult? lastSupplementary;
   /// IA-24: supplies the operation plan/adapters at answer time (null = no model reads).
   final Future<EvidenceReaderSetup?> Function()? readerSetup;
   /// The latest reading (kept after cancel so it can be resumed with its run id).
@@ -184,6 +192,7 @@ class LocalAiService {
     }
     final revision=mode=='free'?null:(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
     EvidenceReading? reading;
+    SupplementaryResult? supplementaryResult;
     var readingNote='';
     if(mode=='semantic') {
       // A semantic LIST is a display of the nearest paragraphs, with its own explicit cap
@@ -200,6 +209,8 @@ class LocalAiService {
       // IA-24: the WHOLE candidate pool is read in token-budgeted batches; no result
       // count decides what the model may see (replaces the old result-count cut).
       final setup=await readerSetup?.call();
+      final supp=supplementary!=null&&supplementary!.modes.contains(mode)?supplementary:null;
+      lastSupplementary=null;
       // The local llama.cpp engine is always available as an adapter; a setup may add or override others.
       final adapters=<String,EngineAdapter>{engineLlamaCpp:LlamaCppAdapter(backend),...?setup?.adapters};
       onStatus?.call('فهم السؤال وتخطيط البحث…');
@@ -210,20 +221,31 @@ class LocalAiService {
       onStatus?.call('جمع المرشحين من كل استعلامات الخطة (${plan.searchQueries.length})…');
       final search=PoolSearch(store,documentIds:documentIds,
         vectorFor:counts.chunks>0?(q)async=>q==query?queryVector:await _embedQuery(q,epoch):null,
-        lexicalLimit:options.retrieval=='semantic'?0:400,cacheMegabytes:options.cacheMegabytes,cancelled:()=>epoch!=_epoch);
+        lexicalLimit:options.retrieval=='semantic'?0:400,cacheMegabytes:options.cacheMegabytes,cancelled:()=>epoch!=_epoch,
+        // Room for the plan's queries AND the supplementary ones: the pool's own cap must never cut a query silently.
+        maxQueries:plan.searchQueries.length+(supp!=null&&supp.enabled?supp.maxTotalQueries:0));
       await runPlanQueries(search,plan);
+      // Resume: replay the supplementary queries the earlier run executed, so the pool is rebuilt identically.
+      if(supp!=null&&supp.enabled&&resumeReadingRun!=null)await replaySupplementaryQueries(search,resumeReadingRun);
       final pool=search.pool;
       if(options.reranking&&pool.length>0) {
         onStatus?.call('ترتيب استرشادي للأدلة بنموذج محلي متخصص…');
         await applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch);
       }
       _check(epoch);
-      reading=await readEvidence(store:store,pool:pool,question:query,plan:plan,operation:setup?.operation,adapters:adapters,
+      Future<EvidenceReading> readAll(String? runId)=>readEvidence(store:store,pool:pool,question:query,plan:plan,operation:setup?.operation,adapters:adapters,
         tokens:backend is AiTokenBudgetBackend?backend as AiTokenBudgetBackend:null,
         config:(setup?.config??const EvidenceReaderConfig()).copyWith(fallbackContext:options.context),documentIds:documentIds,
-        resumeRunId:resumeReadingRun,classify:setup!=null&&setup.operation!=null&&setup.classifyModes.contains(mode),
+        resumeRunId:runId,classify:setup!=null&&setup.operation!=null&&setup.classifyModes.contains(mode),
         cancelled:()=>epoch!=_epoch,onStatus:onStatus);
+      reading=await readAll(resumeReadingRun);
       lastReading=reading;
+      if(supp!=null&&supp.enabled&&reading.report.state!='cancelled') {
+        final result=await runSupplementarySearch(search:search,plan:plan,initial:reading,reread:readAll,operation:setup?.operation,adapters:adapters,
+          config:supp,rescore:options.reranking?()=>applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch).then((_){}):null,
+          cancelled:()=>epoch!=_epoch,onStatus:onStatus);
+        reading=result.reading;lastReading=reading;lastSupplementary=result;supplementaryResult=result;
+      }
       if((await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value']!=revision)throw StateError('تغيرت المكتبة أثناء قراءة الأدلة؛ أعد السؤال');
     }
     _check(epoch);
@@ -247,10 +269,11 @@ class LocalAiService {
       sources..clear()..addAll(shown);
       final counts=reading.ledger.counts();
       readingNote='\nقراءة الأدلة: ${reading.ledger.length} مرشحًا في المجمّع؛ ${sel.included.length} في هذا السياق${sel.left.isEmpty?'':'؛ ${sel.left.length} مرتبطًا بقي محفوظًا خارجه لضيق السياق'}${counts[EvidenceClass.irrelevant]==0?'':'؛ ${counts[EvidenceClass.irrelevant]} صُنّف غير ذي صلة وبقي محفوظًا'}${reading.report.skip==null||reading.report.skip==ReaderSkipReason.notRequested?'':'؛ لم يصنّف نموذج الأدلة (${reading.report.skipDetail})'}.';
+      if(supplementaryResult!=null)readingNote='$readingNote\n${supplementaryResult.describe()}.';
       fullCoverage='$coverage$readingNote';
     }
     if(sources.isEmpty&&analysisInput.trim().isEmpty&&mode!='free') {
-      return AiReply('لا توجد أدلة مطابقة يمكن الاستناد إليها في النطاق الحالي. شغّل «فهرسة/استكمال المكتبة»، أو اختر «دردشة عامة» التي لا تنسب إجاباتها إلى المكتبة.',const [],fullCoverage,reading:reading);
+      return AiReply('لا توجد أدلة مطابقة يمكن الاستناد إليها في النطاق الحالي. شغّل «فهرسة/استكمال المكتبة»، أو اختر «دردشة عامة» التي لا تنسب إجاباتها إلى المكتبة.',const [],fullCoverage,reading:reading,supplementary:supplementaryResult);
     }
     final evidence=mode=='semantic'?'':[for(var i=0;i<shown.length;i++)'[${i+1}] المادة: ${shown[i].title}\nالتاريخ: ${shown[i].date}\nالفقرة: ${shown[i].sequence}${labels[i].isEmpty?'':'\nالتصنيف: ${labels[i]}'}\nالنص: ${evidenceTexts[i]}'].join('\n\n');
     final task=switch(mode){'analysis'=>'حلّل النص/المحادثة: الأفكار والمواقف والافتراضات والتناقضات والدلالات. ميّز الاقتباس والاستنتاج.',
@@ -274,7 +297,7 @@ ${groundingInstruction(options.grounding)}
     timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
     final bad=RegExp(r'\[(\d+)\]').allMatches(response).any((m){final n=int.parse(m[1]!);return n<1||n>sources.length;});
     if(options.strictCitations&&sources.isNotEmpty&&(bad||analysisInput.isEmpty&&!RegExp(r'\[\d+\]').hasMatch(response)))return AiReply('$fullCoverage\n\nلم تجتز الإجابة فحص أرقام المراجع؛ لم تُعتمد. راجع المقاطع أدناه أو أعد السؤال. هذا الفحص يتحقق من الأرقام لا من صحة دلالة الاستشهاد.',sources,fullCoverage,reading:reading);
-    return AiReply('$fullCoverage\n\n$response${bad?'\n\nتنبيه: ولّد النموذج رقم استشهاد غير صالح؛ لا تعتمد هذا الاستشهاد.':''}',sources,fullCoverage,reading:reading);
+    return AiReply('$fullCoverage\n\n$response${bad?'\n\nتنبيه: ولّد النموذج رقم استشهاد غير صالح؛ لا تعتمد هذا الاستشهاد.':''}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult);
   });
 
   static List<AiSource> messageSources(Object? json) {
