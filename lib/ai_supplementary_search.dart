@@ -171,15 +171,19 @@ AxisAssessment assessAxes(EvidenceLedger ledger, QuestionPlan plan, {double minS
         skipped.add(a.title);
         continue;
       }
-      final own = {for (final q in a.queries) _norm(q), ...?attributed[_norm(a.title)]};
-      judge(
-          a.title,
-          a.queries,
-          false,
-          (e) => bodyLexicalScore(a.title, e.candidate.body) >= minScore || e.candidate.findings.any((f) => own.contains(_norm(f.query))));
+      judge(a.title, a.queries, false, axisMatcher(a.title, a.queries, minScore: minScore, attributed: attributed));
     }
   }
   return AxisAssessment(gaps, covered, skipped);
+}
+
+/// "This passage speaks to the axis": its body matches the axis title (body-only
+/// lexical score >= [minScore]) OR it was found by one of the axis's own queries OR by
+/// a supplementary query generated for that axis. Shared by the gap check (IA-25) and
+/// the synthesis axis check (IA-26) so the two can never disagree.
+bool Function(EvidenceEntry) axisMatcher(String title, List<String> queries, {double minScore = 1.0, Map<String, Set<String>> attributed = const {}}) {
+  final own = {for (final q in queries) _norm(q), ...?attributed[_norm(title)]};
+  return (e) => bodyLexicalScore(title, e.candidate.body) >= minScore || e.candidate.findings.any((f) => own.contains(_norm(f.query)));
 }
 
 /// A follow-up query and the gap (1-based position in the round's gap list) it was
@@ -448,6 +452,7 @@ class SupplementaryResult {
     required this.pending,
     required this.resumedQueries,
     required this.notes,
+    this.attributed = const {},
   });
   final SupplementaryStop stop;
   final String detail;
@@ -464,6 +469,9 @@ class SupplementaryResult {
   /// Pool candidates gathered but not yet in [reading]'s ledger (only after a cancel).
   final int pending;
   final List<String> notes;
+
+  /// Axis title (normalised) -> normalised queries that ran for it (IA-26 reuses it).
+  final Map<String, Set<String>> attributed;
   int get newCandidates => rounds.fold(0, (a, r) => a + r.newCandidates);
   CandidatePool get pool => reading.pool;
   Map<String, Object?> toJson() => {
@@ -538,6 +546,7 @@ Future<SupplementaryResult> runSupplementarySearch({
       pending: pending,
       resumedQueries: resumed,
       notes: notes,
+      attributed: attributed,
     );
   }
 
