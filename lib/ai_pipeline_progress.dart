@@ -19,6 +19,20 @@ enum AnswerState {
   interrupted,
 }
 
+/// The ONE place where the final answer state is normalised. A «complete» answer can never sit next to a verify stage
+/// that ended partial (→ [AnswerState.partial]) or failed (→ [AnswerState.unverified]); every other state, and a
+/// missing / skipped / done verify stage (free chat, semantic list, no-evidence reply), is returned unchanged.
+/// The service calls it before the reply is returned, so the reply, the chat record, the page message and the result
+/// stage all read the same value.
+AnswerState reconcileAnswerState(AnswerState state, StageState? verify) {
+  if (state != AnswerState.complete) return state;
+  return switch (verify) {
+    StageState.failed => AnswerState.unverified,
+    StageState.partial => AnswerState.partial,
+    _ => state,
+  };
+}
+
 extension AnswerStateText on AnswerState {
   bool get approved => this == AnswerState.complete;
   String get label => switch (this) {
@@ -181,17 +195,14 @@ class PipelineProgress {
     onChange?.call();
   }
 
-  /// The run produced a reply: the «result» stage reflects the SAME [AnswerState] the service, the chat record and the
-  /// page use. It is «done» only for a complete answer whose verify stage did not end partial or failed.
-  void finishRun({required int sources, required AnswerState state}) {
+  /// The run produced a reply: the «result» stage RENDERS exactly the final [AnswerState] it is given (the one the
+  /// service already reconciled with [reconcileAnswerState] and put in the reply); it never decides a state of its own.
+  /// It returns the state it rendered. If the given state is not consistent with the verify stage it renders and
+  /// returns the reconciled one, so the caller can re-adopt it: no component can end up with a different state.
+  AnswerState finishRun({required int sources, required AnswerState state}) {
+    final effective = reconcileAnswerState(state, stateOf(StageId.verify));
     final r = stage(StageId.result);
-    if (r == null) return;
-    final v = stateOf(StageId.verify);
-    var effective = state;
-    // Defensive: a «complete» answer can never sit next to a partial/failed verify stage.
-    if (effective == AnswerState.complete && (v == StageState.partial || v == StageState.failed)) {
-      effective = v == StageState.failed ? AnswerState.unverified : AnswerState.partial;
-    }
+    if (r == null) return effective;
     r.state = effective == AnswerState.complete ? StageState.done : StageState.partial;
     r.detail = switch (effective) {
       AnswerState.complete => '$sources مقطعًا في قائمة المراجع',
@@ -200,6 +211,7 @@ class PipelineProgress {
       AnswerState.interrupted => 'لم يكتمل التوليد النهائي؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
     };
     onChange?.call();
+    return effective;
   }
 
   /// One line for the panel header: only real counts of what each stage did.

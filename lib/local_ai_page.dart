@@ -32,11 +32,13 @@ import 'local_ai_store.dart';
 import 'original_theme.dart';
 
 class LocalAiPage extends StatefulWidget {
-  const LocalAiPage({super.key,required this.library,required this.onOpenSource,this.backend,this.onNavigate});
+  const LocalAiPage({super.key,required this.library,required this.onOpenSource,this.backend,this.onNavigate,this.progress});
   final LibraryDatabase library;
   final Future<void> Function(AiSource) onOpenSource;
   final AiBackend? backend;
   final ValueChanged<int>? onNavigate;
+  /// Test seam: a progress object supplied by the caller (null = the page owns its own).
+  final PipelineProgress? progress;
   @override State<LocalAiPage> createState()=>_LocalAiPageState();
 }
 class _LocalAiPageState extends State<LocalAiPage> {
@@ -68,7 +70,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Timer? heartbeat;
   final operationTime=Stopwatch();
   /// IA-27: real stage progress of the running answer (written by the service, drawn by [stagePanel]).
-  late final PipelineProgress progress=PipelineProgress(onChange:(){if(mounted)setState((){});});
+  late final PipelineProgress progress=(widget.progress??PipelineProgress())..onChange=(){if(mounted)setState((){});};
   PipelineSettings pipeline=const PipelineSettings();
   bool stagesOpen=true;
   final stageScroll=ScrollController();

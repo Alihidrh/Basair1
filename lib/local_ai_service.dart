@@ -24,6 +24,8 @@ class AiReply {
   final AnswerState state;
   /// True for every state except [AnswerState.complete]: not an approved answer.
   bool get incomplete=>state!=AnswerState.complete;
+  /// The same reply carrying another final state (everything else, including the evidence, is untouched).
+  AiReply withState(AnswerState value)=>value==state?this:AiReply(text,sources,coverage,reading:reading,supplementary:supplementary,synthesis:synthesis,state:value);
   final String text,coverage;
   final List<AiSource> sources;
   /// IA-24: how the evidence was read (null for free chat and semantic lists).
@@ -225,9 +227,13 @@ class LocalAiService {
   Future<AiReply> answer(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun}) async {
     lastReply=null;
     try{
-      final reply=await _answerRun(question,mode:mode,documentIds:documentIds,analysisInput:analysisInput,history:history,onText:onText,resumeReadingRun:resumeReadingRun);
+      var reply=await _answerRun(question,mode:mode,documentIds:documentIds,analysisInput:analysisInput,history:history,onText:onText,resumeReadingRun:resumeReadingRun);
+      // The final state is fixed HERE, once, before anything else sees the reply: the verify stage's real outcome can
+      // only lower a «complete» answer. The chat record, the page and the result stage all read this same reply.
+      reply=reply.withState(reconcileAnswerState(reply.state,progress?.stateOf(StageId.verify)));
+      final rendered=progress?.finishRun(sources:reply.sources.length,state:reply.state);
+      if(rendered!=null)reply=reply.withState(rendered);
       lastReply=reply;
-      progress?.finishRun(sources:reply.sources.length,state:reply.state);
       return reply;
     }
     on AiCancelled{progress?.cancelRunning();rethrow;}

@@ -223,6 +223,17 @@ class _Llama extends FakeProcess {
   }
 }
 
+/// Simulates a verify stage whose REAL outcome is worse than what the service's own answer-state logic computed:
+/// the stage the service ends as «done» is recorded as [forced] (partial / failed). It is the only way to put a
+/// «complete» answer next to a partial/failed verify stage and prove the defensive rule cannot create a mismatch.
+class ForcedVerifyProgress extends PipelineProgress {
+  ForcedVerifyProgress(this.forced);
+  final StageState forced;
+  @override
+  void end(StageId id, StageState state, [String detail = '']) =>
+      super.end(id, id == StageId.verify && state == StageState.done ? forced : state, detail);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -587,10 +598,43 @@ void main() {
       expect(AnswerState.complete.chatPrefix, isNull);
     });
 
+    test('S8 finishRun RETURNS the state it rendered (so the service re-adopts it) and reconcileAnswerState is the only normaliser: only «complete» can be lowered', () {
+      for (final (v, lowered) in [(StageState.partial, AnswerState.partial), (StageState.failed, AnswerState.unverified)]) {
+        final p = started('analysis');
+        p.begin(StageId.verify);
+        p.end(StageId.verify, v, 'x');
+        final rendered = p.finishRun(sources: 2, state: AnswerState.complete);
+        expect(rendered, lowered, reason: '$v');
+        expect(p.stateOf(StageId.result), StageState.partial);
+        expect(reconcileAnswerState(AnswerState.complete, v), lowered);
+      }
+      for (final st in AnswerState.values) {
+        for (final v in [null, ...StageState.values]) {
+          final out = reconcileAnswerState(st, v);
+          if (st != AnswerState.complete) {
+            expect(out, st, reason: '$st/$v: a non-complete state is never changed');
+          } else if (v == StageState.partial) {
+            expect(out, AnswerState.partial);
+          } else if (v == StageState.failed) {
+            expect(out, AnswerState.unverified);
+          } else {
+            expect(out, AnswerState.complete, reason: 'a missing/skipped/done/pending verify stage does not downgrade (free chat, semantic list, quick chat)');
+          }
+        }
+      }
+      // a stage list without a result stage (free chat) still returns the state and never throws
+      final free = started('free');
+      expect(free.finishRun(sources: 0, state: AnswerState.complete), AnswerState.complete);
+      final sem = started('semantic');
+      expect(sem.finishRun(sources: 3, state: AnswerState.complete), AnswerState.complete);
+      expect(sem.stateOf(StageId.result), StageState.done, reason: 'the semantic list is not made partial because gap/synthesis stages do not exist');
+    });
+
     group('chat record: only a complete reply is an approved assistant turn; every state agrees across reply, stages and the stored row', () {
       Future<({AiReply reply, PipelineProgress p, List<Map<String, Object?>> rows, int id, PipeAi ai})> run(PipeAi ai, String mode,
-          {SupplementaryConfig? supp, SynthesisConfig? synth = cfg2, String q = ''}) async {
-        final p = started(mode);
+          {SupplementaryConfig? supp, SynthesisConfig? synth = cfg2, String q = '', PipelineProgress? progress}) async {
+        final p = progress ?? started(mode);
+        if (progress != null) p.start(mode);
         final service = svc(ai, supp: supp, synth: synth, progress: p);
         int? id;
         await LocalAiChat(store, service).send(q.isEmpty ? qc : q, mode: mode, onAccepted: (v) => id = v);
@@ -660,6 +704,83 @@ void main() {
         final bad = await run(PipeAi()..output = 'جواب بلا مرجع', 'chat');
         expect(bad.rows.map((e) => e['role']), ['user', 'assistant_partial']);
         expect(bad.rows.last['content'], startsWith(AnswerState.unverified.chatPrefix!));
+      });
+
+      for (final forced in [StageState.partial, StageState.failed]) {
+        final expected = forced == StageState.failed ? AnswerState.unverified : AnswerState.partial;
+        test('D1 [$forced] a «complete» answer next to a $forced verify stage: ONE final state for the reply, lastReply, the stored row and the result stage', () async {
+          final ai = PipeAi()..output = 'جواب [1]';
+          final p = ForcedVerifyProgress(forced);
+          final r = await run(ai, 'chat', progress: p);
+          // The service logic alone would say «complete» (valid reference, no coverage check required in quick chat).
+          expect(p.stateOf(StageId.verify), forced);
+          // reply (what the service returned / what the chat saved from)
+          expect(r.reply.state, expected);
+          expect(r.reply.incomplete, isTrue);
+          expect(r.reply.state.approved, isFalse);
+          // the stored message: role and marker come from that same state
+          expect(r.rows.map((e) => e['role']), ['user', 'assistant_partial']);
+          expect(r.rows.last['content'], startsWith(expected.chatPrefix!));
+          expect(r.rows.last['content'], isNot(startsWith(AnswerState.complete.pageStatus)));
+          // the result stage renders that same state
+          expect(p.stateOf(StageId.result), StageState.partial);
+          expect(p.stage(StageId.result)!.detail, contains(expected == AnswerState.unverified ? 'غير معتمدة' : 'جزئية'));
+          // sources and evidence are untouched by the reconciliation
+          expect(r.reply.sources, isNotEmpty);
+          // not reused as approved history
+          final snap = await store.chatSnapshot(r.id);
+          expect(snap.messages.where((m) => m['role'] == 'assistant'), isEmpty);
+        });
+      }
+
+      test('D2 the state is FIXED before the reply is returned: the reply the service returns, lastReply and the result stage agree and never change afterwards', () async {
+        for (final forced in [StageState.partial, StageState.failed, StageState.done]) {
+          final ai = PipeAi()..output = 'جواب [1]';
+          final p = ForcedVerifyProgress(forced);
+          p.start('chat');
+          final service = svc(ai, progress: p);
+          final returned = await service.answer(qc);
+          final last = service.lastReply!;
+          expect(identical(returned, last), isTrue, reason: 'lastReply is the very reply that was returned');
+          final expected = switch (forced) { StageState.failed => AnswerState.unverified, StageState.partial => AnswerState.partial, _ => AnswerState.complete };
+          expect(returned.state, expected, reason: '$forced');
+          expect(returned.incomplete, expected != AnswerState.complete);
+          expect(p.stateOf(StageId.result), expected == AnswerState.complete ? StageState.done : StageState.partial);
+          // calling the shared normaliser again on the final reply is a no-op (idempotent): nothing can drift later
+          expect(reconcileAnswerState(returned.state, p.stateOf(StageId.verify)), returned.state);
+          expect(returned.withState(returned.state), same(returned));
+        }
+      });
+
+      test('D3 matrix: for every real scenario the reply state, the stored role/marker and the result stage always agree', () async {
+        final scenarios = <(String, Future<({AiReply reply, PipelineProgress p, List<Map<String, Object?>> rows, int id, PipeAi ai})> Function())>[
+          ('complete', () => run(PipeAi(), 'reasoning', supp: const SupplementaryConfig())),
+          ('partial (synthesis disabled)', () => run(PipeAi(), 'analysis', supp: const SupplementaryConfig(), synth: const SynthesisConfig(enabled: false))),
+          ('partial (axes)', () => run(PipeAi(), 'analysis', q: 'قارن بين الزكاة والخمس')),
+          ('unverified', () => run(PipeAi(finalText: 'بلا مرجع'), 'reasoning', supp: const SupplementaryConfig())),
+          ('interrupted', () => run(PipeAi(failFinal: true), 'analysis', supp: const SupplementaryConfig())),
+          ('quick chat ok', () => run(PipeAi()..output = 'جواب [1]', 'chat')),
+          ('quick chat bad reference', () => run(PipeAi()..output = 'جواب بلا مرجع', 'chat')),
+          ('free chat', () => run(PipeAi(), 'free', q: 'مرحبا')),
+        ];
+        for (final (name, go) in scenarios) {
+          final r = await go();
+          final st = r.reply.state;
+          expect(r.reply.incomplete, st != AnswerState.complete, reason: name);
+          expect(r.rows.last['role'], st.approved ? 'assistant' : 'assistant_partial', reason: name);
+          final content = r.rows.last['content'] as String;
+          if (st.approved) {
+            expect(content, isNot(startsWith('[إجابة')), reason: name);
+          } else {
+            expect(content, startsWith(st.chatPrefix!), reason: name);
+          }
+          if (r.p.stage(StageId.result) != null) {
+            expect(r.p.stateOf(StageId.result), st.approved ? StageState.done : StageState.partial, reason: name);
+          }
+          final v = r.p.stateOf(StageId.verify);
+          if (st.approved) expect(v, isNot(anyOf(StageState.partial, StageState.failed)), reason: '$name: complete never sits next to a bad verify');
+          expect(reconcileAnswerState(st, v), st, reason: '$name: the state is already reconciled');
+        }
       });
 
       test('C8 a non-approved reply is never reused as assistant history; an approved one is', () async {
@@ -1085,14 +1206,14 @@ void main() {
       await t.pump();
     }
 
-    Future<void> open(WidgetTester t, PipeAi ai, {PipelineSettings? settings}) async {
+    Future<void> open(WidgetTester t, PipeAi ai, {PipelineSettings? settings, PipelineProgress? progress}) async {
       t.view.physicalSize = const Size(1024, 900);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
       await t.runAsync(() => lib.db.delete('local_meta', where: 'key=?', whereArgs: [pipelineSettingsMetaKey]));
       if (settings != null) await t.runAsync(() => PipelineSettingsStore(lib.db).save(settings));
-      await t.pumpWidget(MaterialApp(home: Directionality(textDirection: TextDirection.rtl, child: LocalAiPage(library: lib, backend: ai, onOpenSource: (_) async {}))));
+      await t.pumpWidget(MaterialApp(home: Directionality(textDirection: TextDirection.rtl, child: LocalAiPage(library: lib, backend: ai, progress: progress, onOpenSource: (_) async {}))));
       await tick(t);
     }
 
@@ -1282,6 +1403,30 @@ void main() {
       await t.runAsync(() => lib.db.delete('ai_sessions'));
       await close(t);
     });
+
+    for (final forced in [StageState.partial, StageState.failed]) {
+      final expected = forced == StageState.failed ? AnswerState.unverified : AnswerState.partial;
+      testWidgets('D4 [$forced] page: a «complete» answer next to a $forced verify stage shows the reconciled state everywhere (message, result stage, stored role and marker)', (t) async {
+        final ai = PipeAi(map: (m, c) => fail('no synthesis in quick chat'))..output = 'جواب [1]';
+        final p = ForcedVerifyProgress(forced);
+        await open(t, ai, progress: p);
+        await ask(t, 'chat', qc);
+        await tick(t, 40);
+        await t.pumpAndSettle();
+        await openStages(t);
+        expect(p.stateOf(StageId.verify), forced);
+        expect(find.textContaining('اكتملت الإجابة محليًا'), findsNothing);
+        expect(find.textContaining(expected.pageStatus), findsWidgets);
+        expect(stageText(t, StageId.result), contains(expected == AnswerState.unverified ? 'غير معتمدة' : 'جزئية'));
+        expect(p.stateOf(StageId.result), StageState.partial);
+        final rows = (await t.runAsync(() => lib.db.query('ai_messages', orderBy: 'id')))!;
+        expect(rows.last['role'], 'assistant_partial');
+        expect(rows.last['content'].toString(), startsWith(expected.chatPrefix!));
+        expect(t.takeException(), isNull);
+        await t.runAsync(() => lib.db.delete('ai_sessions'));
+        await close(t);
+      });
+    }
 
     testWidgets('20b cancel from the page during the supplementary search: safe stop, finished stages keep their state, later stages stay «لم تبدأ», the question stays, and sending it again resumes without re-reading', (t) async {
       final ai = PipeAi(gapGate: Completer<void>());
