@@ -32,6 +32,7 @@ class LocalAiChat {
     Map<String, dynamic> context = const {},
     FutureOr<void> Function(int session)? onAccepted,
     void Function(String)? onText,
+    String? resumeReadingRun,
   }) async {
     if (_busy) throw StateError('هناك طلب محادثة قيد التنفيذ');
     final query = question.trim();
@@ -120,14 +121,21 @@ class LocalAiChat {
           partial = text;
           onText?.call(text);
         },
+        resumeReadingRun: resumeReadingRun,
       );
       _check(epoch);
       if (runtime != null) await runtime.validateChatRuntime();
       _check(epoch);
+      // IA-27: a reply flagged incomplete (the final generation failed after the evidence and the axis
+      // summaries were produced) is kept WITH its sources as an unverified partial turn: never lost,
+      // never reused as assistant history.
       await store.finishChatTurn(
         pending,
-        reply.text,
+        reply.incomplete
+            ? '[إجابة غير مكتملة وغير معتمدة — لم يكتمل التوليد النهائي؛ ما اكتمل محفوظ]\n${reply.text}'
+            : reply.text,
         sources: reply.sources,
+        partial: reply.incomplete,
         checkCancelled: () => _check(epoch),
       );
     } catch (_) {

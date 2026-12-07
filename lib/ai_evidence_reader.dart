@@ -886,6 +886,7 @@ class EvidenceReaderSetup {
     this.config = const EvidenceReaderConfig(),
     this.planQuestion = true,
     this.classifyModes = const {'analysis', 'reasoning'},
+    this.planModes = const {'chat', 'analysis', 'reasoning'},
   });
   final OperationPlan? operation;
   final Map<String, EngineAdapter> adapters;
@@ -897,6 +898,10 @@ class EvidenceReaderSetup {
   /// Answer modes in which a model call classifies the passages first. Quick chat
   /// stays a single generation.
   final Set<String> classifyModes;
+
+  /// Answer modes in which the question plan may use a model call (IA-27: the page
+  /// restricts it to analysis/reasoning so quick chat stays a single generation).
+  final Set<String> planModes;
 }
 
 /// Token measure for the ANSWER prompt: calibrated on the real tokenizer when the

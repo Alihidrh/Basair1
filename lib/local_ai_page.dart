@@ -24,6 +24,9 @@ import 'database.dart';
 import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
 import 'local_ai_chat.dart';
+import 'ai_pipeline_progress.dart';
+import 'ai_pipeline_setup.dart';
+import 'ai_evidence_reader.dart' show EvidenceCheckpoints;
 import 'ai_runtime_identity.dart';
 import 'local_ai_store.dart';
 import 'original_theme.dart';
@@ -64,6 +67,13 @@ class _LocalAiPageState extends State<LocalAiPage> {
   DateTime lastPaint=DateTime.fromMillisecondsSinceEpoch(0);
   Timer? heartbeat;
   final operationTime=Stopwatch();
+  /// IA-27: real stage progress of the running answer (written by the service, drawn by [stagePanel]).
+  late final PipelineProgress progress=PipelineProgress(onChange:(){if(mounted)setState((){});});
+  PipelineSettings pipeline=const PipelineSettings();
+  bool stagesOpen=true;
+  final stageScroll=ScrollController();
+  /// A reading checkpoint left by a cancelled/interrupted run: only an IDENTICAL question, mode and scope may resume it.
+  ({String runId,String question,String mode,String scope})? resumable;
   void showPartial(String text){
     partialText=text;
     if(mounted&&DateTime.now().difference(lastPaint)>const Duration(milliseconds:80)){
@@ -100,14 +110,24 @@ class _LocalAiPageState extends State<LocalAiPage> {
       // A stored generic binding is authoritative or refused; never guessed.
       try {genericChatBinding=await AiGenericChatActivationStore(widget.library.db).load();}
       catch(_) {throw const FormatException('ربط النموذج العام المحفوظ غير صالح؛ لم يُحذف. أعد تفعيل النموذج من سجل النماذج.');}
+      pipeline=await PipelineSettingsStore(widget.library.db).load();
       configure();await refresh();await checkRecovery();
       if(mounted)setState((){ready=true;status='محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
   void configure() {
     engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,genericChatBinding:genericChatBinding,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
-    service=LocalAiService(store,engine,onStatus:updateStatus,options:options);
+    buildService();
+  }
+  /// The service is rebuilt on its own when only the pipeline switches change (the engine is not touched).
+  void buildService() {
+    // IA-27: analysis/reasoning get the reader (IA-24), the supplementary loop (IA-25) and the synthesis (IA-26);
+    // each is limited to those two modes inside its own config, so quick chat stays a single generation.
+    service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,
+      readerSetup:()=>loadReaderSetup(widget.library.db),
+      supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig);
     chat=LocalAiChat(store,service,onStatus:updateStatus);
+    resumable=null;
   }
   Future<void> refresh() async {
     sourceIds=await scope.resolve(widget.library);
@@ -126,7 +146,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         await store.addMessage(session!,'assistant',text);
         final rows=await store.messages(session!);if(mounted)setState(()=>messages=rows);
       }
-      updateStatus(e is AiCancelled?'أُوقفت العملية. ما اكتمل من الفهرسة محفوظ.':'لم تكتمل العملية: $e');
+      updateStatus(e is AiCancelled?'أُوقفت العملية. ما اكتمل من الفهرسة محفوظ.${resumable==null?'':' أعد إرسال السؤال نفسه لمتابعة القراءة من نقطة الحفظ.'}':'لم تكتمل العملية: $e${resumable==null?'':' — نقطة قراءة محفوظة؛ أعد إرسال السؤال نفسه لمتابعتها.'}');
     }
     finally{heartbeat?.cancel();operationTime.stop();if(mounted){setState(()=>busy=false);await refresh();}}
   }
@@ -138,14 +158,27 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(text.isEmpty){updateStatus('اكتب سؤالًا أو مهمة تحليل أولًا');return;}
     if(text.runes.length>3000||attachment.text.runes.length>60000){updateStatus('حد السؤال 3000 حرف، والنص المرفق 60000 حرف');return;}
     partialText='';
+    final scopeKey=EvidenceCheckpoints.scopeKey(sourceIds);
+    // Resume ONLY the same question, mode and scope as the interrupted run; the reader itself still refuses a changed library.
+    final resume=resumable!=null&&resumable!.question==text&&resumable!.mode==mode&&resumable!.scope==scopeKey?resumable!.runId:null;
+    resumable=null;
+    progress.start(mode);
+    stagesOpen=true;
+    if(resume!=null)progress.notice('استئناف من نقطة حفظ سابقة: الدفعات المقروءة لا تُعاد، وأي تغيّر في المكتبة يرفض الاستئناف.');
     try {
-      await chat.send(text,session:session,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,
+      await chat.send(text,session:session,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,resumeReadingRun:resume,
         context:conversationContext(),onAccepted:(id) async {
           if(mounted)setState(()=>session=id);
           final current=await store.messages(id),saved=await store.sessionContext(id);
           if(mounted)setState((){messages=current;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);});
         },onText:showPartial);
-      if(mounted){setState((){question.clear();attachment.clear();status='اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.';});}
+      if(mounted){setState((){question.clear();attachment.clear();stagesOpen=false;
+        status=service.lastReply?.incomplete==true?'لم تكتمل الإجابة النهائية؛ حُفظ ما اكتمل من الأدلة والملخصات مُعلَّمًا غير مكتمل. راجع مراحل التنفيذ.':'اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.';});}
+    } catch(_) {
+      // Keep the checkpoint of an interrupted reading so the same question can continue from it.
+      final r=service.lastReading;
+      if(r!=null&&r.runId.isNotEmpty)resumable=(runId:r.runId,question:text,mode:mode,scope:scopeKey);
+      rethrow;
     } finally {
       // Rejected fingerprints add no question. Interrupted turns retain only
       // explicitly unverified partial output, never prompt history.
@@ -339,6 +372,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
       SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
       SimpleDialogOption(key:const Key('ai-operation-modes'),onPressed:()=>Navigator.pop(ctx,'operation'),child:const Text('أوضاع التشغيل وإسناد النماذج — دون تحميل أو تغيير الفهرس')),
+      SimpleDialogOption(key:const Key('ai-pipeline-settings'),onPressed:()=>Navigator.pop(ctx,'pipeline'),child:const Text('مسار التحليل والمقارنة — البحث التكميلي والتركيب')),
       SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('هوية المحركات وإصداراتها الفعلية — فحص اختياري')),
       SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
       SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
@@ -379,6 +413,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       return;
     }
     if(choice=='paths'){await pathSettings();return;}
+    if(choice=='pipeline'){await pipelineSettings();return;}
     if(choice=='diagnostic'){await copyDiagnostic();return;}
     if(choice=='unload'){chat.cancel();store.closeSearch();updateStatus('طُلب تفريغ النماذج وأُغلقت ذاكرة البحث؛ يبقى الحجز حتى تأكيد خروج العمليات، دون حذف الفهرس.');return;}
     if(choice=='benchmark'){
@@ -421,7 +456,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await persistContext();
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
-  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();super.dispose();}
+  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
@@ -497,6 +532,47 @@ class _LocalAiPageState extends State<LocalAiPage> {
       TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص هنا — حتى 60000 حرف؛ يُحفظ مع السؤال')),
     ]),
   ])));
+  IconData stageIcon(StageState st)=>switch(st){
+    StageState.pending=>Icons.radio_button_unchecked,StageState.running=>Icons.autorenew,StageState.done=>Icons.check_circle_outline,
+    StageState.partial=>Icons.error_outline,StageState.skipped=>Icons.remove_circle_outline,StageState.failed=>Icons.cancel_outlined,StageState.cancelled=>Icons.stop_circle_outlined};
+  /// IA-27: the real stages of the current/last run. A state is only what the code that did the work reported;
+  /// there is no percentage anywhere.
+  Widget stagePanel() {
+    if(!progress.active)return const SizedBox.shrink();
+    return Container(key:const Key('ai-stages'),margin:const EdgeInsets.fromLTRB(12,2,12,2),decoration:BoxDecoration(color:Colors.white.withValues(alpha:.06),borderRadius:BorderRadius.circular(10),border:Border.all(color:const Color(0xFF29464A))),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        InkWell(key:const Key('ai-stages-toggle'),borderRadius:BorderRadius.circular(10),onTap:()=>setState(()=>stagesOpen=!stagesOpen),child:Padding(padding:const EdgeInsets.symmetric(horizontal:10,vertical:6),child:Row(children:[
+          Icon(stagesOpen?Icons.expand_less:Icons.expand_more,size:18,color:originalGold),const SizedBox(width:6),
+          Expanded(child:Text('مراحل التنفيذ — ${progress.summary()}',key:const Key('ai-stages-summary'),style:const TextStyle(color:originalGold,fontSize:12,fontWeight:FontWeight.w600))),
+        ]))),
+        if(stagesOpen)ConstrainedBox(constraints:const BoxConstraints(maxHeight:190),child:Scrollbar(controller:stageScroll,child:SingleChildScrollView(controller:stageScroll,padding:const EdgeInsets.fromLTRB(10,0,10,6),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          for(final n in progress.notices)Padding(padding:const EdgeInsets.only(bottom:4),child:Text('تنبيه: $n',key:const Key('ai-stage-notice'),style:const TextStyle(color:originalGold,fontSize:12,height:1.4))),
+          for(final st in progress.stages)Padding(key:Key('ai-stage-${st.id.name}'),padding:const EdgeInsets.symmetric(vertical:2),child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Icon(stageIcon(st.state),size:16,color:st.state==StageState.failed?Colors.redAccent:st.state==StageState.done?originalGold:basairMuted),const SizedBox(width:6),
+            Expanded(child:Text.rich(TextSpan(children:[
+              TextSpan(text:st.label,style:const TextStyle(color:Colors.white,fontSize:12,fontWeight:FontWeight.w600)),
+              TextSpan(text:' — ${st.state.label}',style:const TextStyle(color:basairMuted,fontSize:12)),
+              if(st.detail.isNotEmpty)TextSpan(text:'\n${st.detail}',style:const TextStyle(color:basairMuted,fontSize:11,height:1.35)),
+            ]))),
+          ])),
+        ])))),
+      ]));
+  }
+  Future<void> pipelineSettings() async {
+    var draft=pipeline;
+    final result=await showDialog<PipelineSettings>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialog)=>AlertDialog(
+      title:const Text('مسار التحليل والمقارنة'),
+      content:SizedBox(width:520,child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('تنطبق هذه المفاتيح على «تحليل نص أو محادثة» و«مقارنة واستنتاج دلالي» فقط. المحادثة السريعة لا تُشغّل بحثًا تكميليًا ولا تركيبًا. كل المراحل محلية؛ لا يُرسل نص المكتبة إلى أي مزوّد خارجي.'),
+        SwitchListTile(key:const Key('ai-pipe-supp'),value:draft.supplementary,title:const Text('بحث تكميلي بعد القراءة الأولى'),subtitle:const Text('يبحث عن فجوات المحاور بجولتين وثمانية استعلامات كحد أقصى، ولا يحذف أدلة سابقة. إيقافه يُبقي الأدلة من القراءة الأولى وحدها.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(supplementary:v))),
+        SwitchListTile(key:const Key('ai-pipe-synth'),value:draft.synthesis,title:const Text('تركيب تحليلي لكل محور'),subtitle:const Text('يلخّص أدلة كل محور بمراجعها ويفحص التطبيق أرقام المراجع واكتمال المحاور. إيقافه يُبقي الأدلة المقروءة، وتُعلَّن الإجابة غير محسومة التغطية.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(synthesis:v))),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(key:const Key('ai-pipe-save'),onPressed:()=>Navigator.pop(ctx,draft),child:const Text('حفظ'))])));
+    if(result==null||!mounted)return;
+    await PipelineSettingsStore(widget.library.db).save(result);
+    pipeline=result;buildService();
+    if(mounted)updateStatus('حُفظ إعداد المسار: البحث التكميلي ${result.supplementary?'مفعّل':'معطّل'}، التركيب ${result.synthesis?'مفعّل':'معطّل'}. لم يتغير النموذج ولا الفهرس.');
+  }
   Widget workspace()=>Column(children:[
     Padding(padding:const EdgeInsets.fromLTRB(10,4,10,0),child:Wrap(spacing:10,runSpacing:6,crossAxisAlignment:WrapCrossAlignment.center,children:[
       TextButton.icon(key:const Key('ai-scope'),onPressed:busy||!ready?null:selectSources,icon:const Icon(Icons.filter_alt_outlined,color:originalGold,size:18),label:Text(mode=='free'?'دردشة عامة: لا تستخدم المصادر':scope.restricted?'المصادر: ${sourceIds?.length??0} مواد':'المصادر: كل المكتبة',style:const TextStyle(color:originalGold,fontSize:12))),
@@ -513,6 +589,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     )),
     if(busy)const LinearProgressIndicator(color:originalGold,minHeight:2),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Align(alignment:AlignmentDirectional.centerStart,child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:32),child:SingleChildScrollView(child:SelectableText('$status${busy?' • ${operationTime.elapsed.inSeconds} ث':''}',key:const Key('ai-status'),style:const TextStyle(color:basairMuted,fontSize:12)))))),
+    stagePanel(),
     if(recoveryError!=null)Padding(padding:const EdgeInsets.only(top:4,left:12,right:12),child:Text('تعذّرت قراءة سجل التعافي: $recoveryError — لا يُعدّ هذا «لا معلّق».',key:const Key('ai-recovery-error'),style:const TextStyle(color:originalGold,fontSize:12)))
     else if((recoveryPending??0)>0)Padding(padding:const EdgeInsets.only(top:4,left:12,right:12),child:Text('يوجد ${recoveryPending!} إرسال(ات) معلّقة في سجل التعافي تنتظر قرارك الصريح — افتح إعداد المحرك ← مركز النماذج ← مراجعة سجل التعافي. لا يُعاد إرسال شيء تلقائيًا.',key:const Key('ai-recovery-pending'),style:const TextStyle(color:originalGold,fontSize:12))),
     if(mode!='free'&&indexed<total)const Padding(padding:EdgeInsets.only(top:4),child:Text('الفهرس جزئي؛ استكمل الفهرسة أو استخدم المراجعة الشاملة في مختبر البحوث.',style:TextStyle(color:originalGold,fontSize:12))),
