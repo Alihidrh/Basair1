@@ -5,6 +5,46 @@
 /// started stays `pending`; a stage that did not run says why (`skipped`); a stage that
 /// ran into trouble says so (`partial` / `failed` / `cancelled`). Counts in
 /// [PipelineStage.detail] come from the real reading / supplementary / synthesis results.
+/// IA-27 (correction): the one state of a finished answer, shared by the service, the chat record, the page and the
+/// result stage. Only [complete] is an approved answer; every other state is kept with its evidence but never
+/// reused as assistant history.
+enum AnswerState {
+  /// Passed the app's own conditions (reference numbers valid, coverage check ran and passed where required).
+  complete,
+  /// Missing evidence or an incomplete / disabled / skipped / failed synthesis: the coverage check did not pass.
+  partial,
+  /// The reference-number check failed: the text is not approved.
+  unverified,
+  /// The final generation did not finish; the evidence and axis summaries that did complete are kept.
+  interrupted,
+}
+
+extension AnswerStateText on AnswerState {
+  bool get approved => this == AnswerState.complete;
+  String get label => switch (this) {
+        AnswerState.complete => 'مكتملة',
+        AnswerState.partial => 'جزئية غير مكتملة',
+        AnswerState.unverified => 'غير معتمدة (لم تجتز فحص المراجع)',
+        AnswerState.interrupted => 'لم يكتمل توليدها النهائي',
+      };
+
+  /// Marker stored in front of a non-approved chat turn (null for a complete answer).
+  String? get chatPrefix => switch (this) {
+        AnswerState.complete => null,
+        AnswerState.partial => '[إجابة جزئية غير معتمدة كاملة — لم يكتمل التركيب أو الأدلة؛ ما اكتمل محفوظ]',
+        AnswerState.unverified => '[إجابة غير معتمدة — لم تجتز فحص أرقام المراجع؛ المقاطع محفوظة للمراجعة]',
+        AnswerState.interrupted => '[إجابة غير مكتملة وغير معتمدة — لم يكتمل التوليد النهائي؛ ما اكتمل محفوظ]',
+      };
+
+  /// Message the page shows after a finished run.
+  String get pageStatus => switch (this) {
+        AnswerState.complete => 'اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.',
+        AnswerState.partial => 'الإجابة جزئية وغير مكتملة (التركيب أو الأدلة ناقصة)؛ حُفظت مُعلَّمة غير معتمدة مع ما اكتمل من الأدلة. راجع مراحل التنفيذ.',
+        AnswerState.unverified => 'الإجابة غير معتمدة: لم تجتز فحص أرقام المراجع؛ حُفظت مُعلَّمة مع المقاطع للمراجعة. راجع مراحل التنفيذ.',
+        AnswerState.interrupted => 'لم تكتمل الإجابة النهائية؛ حُفظ ما اكتمل من الأدلة والملخصات مُعلَّمًا غير مكتمل. راجع مراحل التنفيذ.',
+      };
+}
+
 enum StageId { understand, search, read, gaps, supplementary, synthesis, answer, verify, result }
 
 enum StageState {
@@ -141,14 +181,24 @@ class PipelineProgress {
     onChange?.call();
   }
 
-  /// The run produced a reply: the «result» stage is shown (partial when the reply is flagged incomplete).
-  void finishRun({required int sources, required bool incomplete}) {
+  /// The run produced a reply: the «result» stage reflects the SAME [AnswerState] the service, the chat record and the
+  /// page use. It is «done» only for a complete answer whose verify stage did not end partial or failed.
+  void finishRun({required int sources, required AnswerState state}) {
     final r = stage(StageId.result);
     if (r == null) return;
-    r.state = incomplete ? StageState.partial : StageState.done;
-    r.detail = incomplete
-        ? 'عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل'
-        : '$sources مقطعًا في قائمة المراجع';
+    final v = stateOf(StageId.verify);
+    var effective = state;
+    // Defensive: a «complete» answer can never sit next to a partial/failed verify stage.
+    if (effective == AnswerState.complete && (v == StageState.partial || v == StageState.failed)) {
+      effective = v == StageState.failed ? AnswerState.unverified : AnswerState.partial;
+    }
+    r.state = effective == AnswerState.complete ? StageState.done : StageState.partial;
+    r.detail = switch (effective) {
+      AnswerState.complete => '$sources مقطعًا في قائمة المراجع',
+      AnswerState.partial => 'إجابة جزئية غير مكتملة؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
+      AnswerState.unverified => 'إجابة غير معتمدة: لم تجتز فحص أرقام المراجع؛ عُرضت المقاطع ($sources) للمراجعة',
+      AnswerState.interrupted => 'لم يكتمل التوليد النهائي؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
+    };
     onChange?.call();
   }
 

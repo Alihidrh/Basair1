@@ -2,6 +2,7 @@ import 'dart:async';
 import 'ai_runtime_identity.dart';
 import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
+import 'ai_pipeline_progress.dart' show AnswerStateText;
 import 'local_ai_store.dart';
 
 /// Persistence boundary for interactive chat. Raw answer()/benchmark calls are
@@ -126,16 +127,14 @@ class LocalAiChat {
       _check(epoch);
       if (runtime != null) await runtime.validateChatRuntime();
       _check(epoch);
-      // IA-27: a reply flagged incomplete (the final generation failed after the evidence and the axis
-      // summaries were produced) is kept WITH its sources as an unverified partial turn: never lost,
+      // IA-27 (correction): only a COMPLETE reply is stored as an approved assistant turn. A partial, unverified or
+      // interrupted reply is kept WITH its sources under a state-specific marker as `assistant_partial`: never lost,
       // never reused as assistant history.
       await store.finishChatTurn(
         pending,
-        reply.incomplete
-            ? '[إجابة غير مكتملة وغير معتمدة — لم يكتمل التوليد النهائي؛ ما اكتمل محفوظ]\n${reply.text}'
-            : reply.text,
+        reply.state.chatPrefix == null ? reply.text : '${reply.state.chatPrefix}\n${reply.text}',
         sources: reply.sources,
-        partial: reply.incomplete,
+        partial: !reply.state.approved,
         checkCancelled: () => _check(epoch),
       );
     } catch (_) {

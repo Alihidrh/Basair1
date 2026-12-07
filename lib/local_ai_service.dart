@@ -16,10 +16,14 @@ import 'ai_pipeline_progress.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp;
 
 class AiReply {
-  const AiReply(this.text,this.sources,this.coverage,{this.reading,this.supplementary,this.synthesis,this.incomplete=false});
-  /// IA-27: the final generation did not finish; the reply carries the evidence and axis summaries that did
-  /// complete. The chat stores it as an unverified partial turn (never reused as assistant history).
-  final bool incomplete;
+  const AiReply(this.text,this.sources,this.coverage,{this.reading,this.supplementary,this.synthesis,this.state=AnswerState.complete});
+  /// IA-27 (correction): the ONE state of this answer — complete only when every check the app ran passed (reference
+  /// numbers valid, coverage check ran and passed where required). Partial / unverified / interrupted replies still
+  /// carry the evidence, sources and axis summaries that did complete; the chat stores them as `assistant_partial`
+  /// (never reused as assistant history) and the page / result stage show the same state.
+  final AnswerState state;
+  /// True for every state except [AnswerState.complete]: not an approved answer.
+  bool get incomplete=>state!=AnswerState.complete;
   final String text,coverage;
   final List<AiSource> sources;
   /// IA-24: how the evidence was read (null for free chat and semantic lists).
@@ -223,7 +227,7 @@ class LocalAiService {
     try{
       final reply=await _answerRun(question,mode:mode,documentIds:documentIds,analysisInput:analysisInput,history:history,onText:onText,resumeReadingRun:resumeReadingRun);
       lastReply=reply;
-      progress?.finishRun(sources:reply.sources.length,incomplete:reply.incomplete);
+      progress?.finishRun(sources:reply.sources.length,state:reply.state);
       return reply;
     }
     on AiCancelled{progress?.cancelRunning();rethrow;}
@@ -456,7 +460,7 @@ class LocalAiService {
         :'وُجد $pool مرشحًا لكن لم يبقَ منها ما يصلح للاستناد ($irrelevant صُنّف غير ذي صلة)';
       progress?.end(StageId.answer,StageState.skipped,'لا أدلة صالحة؛ لم يُولَّد نص إجابة');
       progress?.end(StageId.verify,StageState.skipped,'لا إجابة لفحصها');
-      return AiReply('$why. هذا يعني أن البحث لم يجد دليلًا، ولا يعني أن الدليل غير موجود في المكتبة: قد يكون خارج النطاق المختار أو خارج الفهرس بعد، أو بصياغة مختلفة عن السؤال.${counts.indexed<counts.total?' شغّل «فهرسة/استكمال المكتبة» ثم أعد السؤال،':''} أو غيّر الصياغة أو النطاق، أو اختر «دردشة عامة» التي لا تنسب إجاباتها إلى المكتبة.${issues.isEmpty?'':'\n${issues.map((i)=>'تنبيه: $i').join('\n')}'}',const [],fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult);
+      return AiReply('$why. هذا يعني أن البحث لم يجد دليلًا، ولا يعني أن الدليل غير موجود في المكتبة: قد يكون خارج النطاق المختار أو خارج الفهرس بعد، أو بصياغة مختلفة عن السؤال.${counts.indexed<counts.total?' شغّل «فهرسة/استكمال المكتبة» ثم أعد السؤال،':''} أو غيّر الصياغة أو النطاق، أو اختر «دردشة عامة» التي لا تنسب إجاباتها إلى المكتبة.${issues.isEmpty?'':'\n${issues.map((i)=>'تنبيه: $i').join('\n')}'}',const [],fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:(mode=='analysis'||mode=='reasoning')?AnswerState.partial:AnswerState.complete);
     }
     final evidence=mode=='semantic'?'':[for(var i=0;i<shown.length;i++)'[${i+1}] المادة: ${shown[i].title}\nالتاريخ: ${shown[i].date}\nالفقرة: ${shown[i].sequence}${labels[i].isEmpty?'':'\nالتصنيف: ${labels[i]}'}\nالنص: ${evidenceTexts[i]}'].join('\n\n');
     final task=switch(mode){'analysis'=>'حلّل النص/المحادثة: الأفكار والمواقف والافتراضات والتناقضات والدلالات. ميّز الاقتباس والاستنتاج.',
@@ -490,7 +494,7 @@ ${groundingInstruction(options.grounding)}
       progress?.end(StageId.answer,StageState.failed,'تعذّر توليد الإجابة النهائية: ${_short(e)}');
       progress?.end(StageId.verify,StageState.skipped,'لا إجابة نهائية لفحصها');
       timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
-      return AiReply('$fullCoverage\n\nلم يكتمل توليد الإجابة النهائية (${_short(e)}). ما اكتمل محفوظ: ${sources.length} مقطعًا من الأدلة في قائمة المراجع${axisBlock.isEmpty?'':' وملخصات المحاور المركّبة'}. هذه ليست إجابة مكتملة.${axisBlock.isEmpty?'':'\n\nملخصات المحاور — ناتج تحليل آلي تحقق التطبيق من أرقام مراجعه فقط، لا من صحة الدلالة:\n$axisBlock'}${streamed.trim().isEmpty?'':'\n\nنص جزئي غير معتمد ولّده النموذج قبل الانقطاع:\n$streamed'}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,incomplete:true);
+      return AiReply('$fullCoverage\n\nلم يكتمل توليد الإجابة النهائية (${_short(e)}). ما اكتمل محفوظ: ${sources.length} مقطعًا من الأدلة في قائمة المراجع${axisBlock.isEmpty?'':' وملخصات المحاور المركّبة'}. هذه ليست إجابة مكتملة.${axisBlock.isEmpty?'':'\n\nملخصات المحاور — ناتج تحليل آلي تحقق التطبيق من أرقام مراجعه فقط، لا من صحة الدلالة:\n$axisBlock'}${streamed.trim().isEmpty?'':'\n\nنص جزئي غير معتمد ولّده النموذج قبل الانقطاع:\n$streamed'}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:AnswerState.interrupted);
     }
     _check(epoch);
     progress?.end(StageId.answer,StageState.done,'${response.runes.length} حرفًا من ${sources.length} مقطعًا في سياق الإجابة');
@@ -502,8 +506,11 @@ ${groundingInstruction(options.grounding)}
     final citationFailed=options.strictCitations&&sources.isNotEmpty&&(bad||analysisInput.isEmpty&&!RegExp(r'\[\d+\]').hasMatch(response));
     progress?.end(StageId.verify,citationFailed?StageState.failed:(bad||unverified)?StageState.partial:StageState.done,
       '${citationFailed?'أرقام المراجع لم تجتز الفحص البنيوي فلم تُعتمد الإجابة':bad?'رقم استشهاد غير صالح في النص':'أرقام المراجع صالحة بنيويًا'}؛ هذا فحص أرقام لا فحص صحة دلالة الاستشهاد${deepMode?(synthState==null||synthState.skip!=null?'؛ فحص اكتمال المحاور لم يُجرَ':synthState.complete?'؛ فحص اكتمال المحاور اجتاز شروط التطبيق (لا يعني شمول المكتبة)':'؛ إجابة ناقصة: ${synthState.reasons.length} سببًا'):''}');
-    if(citationFailed)return AiReply('$fullCoverage\n\nلم تجتز الإجابة فحص أرقام المراجع؛ لم تُعتمد. راجع المقاطع أدناه أو أعد السؤال. هذا الفحص يتحقق من الأرقام لا من صحة دلالة الاستشهاد.',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult);
-    return AiReply('$fullCoverage\n\n$response${bad?'\n\nتنبيه: ولّد النموذج رقم استشهاد غير صالح؛ لا تعتمد هذا الاستشهاد.':''}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult);
+    // One state for the whole answer, derived from the SAME facts the verify stage just reported: a failed (or
+    // out-of-range) reference check is «unverified»; an incomplete / disabled / skipped / failed synthesis is «partial».
+    final answerState=(citationFailed||bad)?AnswerState.unverified:unverified?AnswerState.partial:AnswerState.complete;
+    if(citationFailed)return AiReply('$fullCoverage\n\nلم تجتز الإجابة فحص أرقام المراجع؛ لم تُعتمد. راجع المقاطع أدناه أو أعد السؤال. هذا الفحص يتحقق من الأرقام لا من صحة دلالة الاستشهاد.',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:answerState);
+    return AiReply('$fullCoverage\n\n$response${bad?'\n\nتنبيه: ولّد النموذج رقم استشهاد غير صالح؛ لا تعتمد هذا الاستشهاد.':''}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:answerState);
   });
 
   static List<AiSource> messageSources(Object? json) {

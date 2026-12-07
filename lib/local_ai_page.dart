@@ -173,7 +173,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
           if(mounted)setState((){messages=current;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);});
         },onText:showPartial);
       if(mounted){setState((){question.clear();attachment.clear();stagesOpen=false;
-        status=service.lastReply?.incomplete==true?'لم تكتمل الإجابة النهائية؛ حُفظ ما اكتمل من الأدلة والملخصات مُعلَّمًا غير مكتمل. راجع مراحل التنفيذ.':'اكتملت الإجابة محليًا. راجع المصادر وحدود الاستنتاج.';});}
+        status=(service.lastReply?.state??AnswerState.complete).pageStatus;});}
     } catch(_) {
       // Keep the checkpoint of an interrupted reading so the same question can continue from it.
       final r=service.lastReading;

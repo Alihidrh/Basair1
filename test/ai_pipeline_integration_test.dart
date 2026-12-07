@@ -13,6 +13,7 @@ import 'package:albaynat_true_rebuild/ai_pipeline_setup.dart';
 import 'package:albaynat_true_rebuild/ai_supplementary_search.dart';
 import 'package:albaynat_true_rebuild/ai_synthesis.dart';
 import 'package:albaynat_true_rebuild/database.dart';
+import 'package:albaynat_true_rebuild/local_ai_chat.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/local_ai_page.dart';
@@ -33,9 +34,10 @@ import 'local_ai_test.dart' show FakeAi;
 /// evidence that a real Jais, a real GGUF reranker or a real library behaves well.
 
 class PipeAi extends FakeAi implements AiResearchBackend, AiAnalysisBackend {
-  PipeAi({this.map, this.reduce, this.failRead = false, this.failGap = false, this.failFinal = false, this.onResearch, this.onGap, this.gate, this.gapGate});
+  PipeAi({this.map, this.reduce, this.failRead = false, this.failGap = false, this.failFinal = false, this.finalText = 'تحليل موثق [1]', this.onResearch, this.onGap, this.gate, this.gapGate});
   final Script? map, reduce;
   final bool failRead, failGap, failFinal;
+  final String finalText;
   final FutureOr<void> Function(int call)? onResearch, onGap;
   Completer<void>? gate, gapGate;
   int researchCalls = 0, mapCalls = 0, reduceCalls = 0, gapCalls = 0, planCalls = 0, finals = 0;
@@ -84,7 +86,7 @@ class PipeAi extends FakeAi implements AiResearchBackend, AiAnalysisBackend {
     finals++;
     finalPrompts.add(messages);
     if (failFinal) throw StateError('final model down');
-    return 'تحليل موثق [1]';
+    return finalText;
   }
 
   @override
@@ -269,7 +271,8 @@ void main() {
       expect(s[StageId.synthesis], StageState.partial, reason: 'an axis has only irrelevant matches');
       expect(s[StageId.answer], StageState.done);
       expect(s[StageId.verify], StageState.partial);
-      expect(s[StageId.result], StageState.done);
+      expect(s[StageId.result], StageState.partial, reason: "partial coverage: the result stage is never done");
+      expect(reply.state, AnswerState.partial);
       expect(p.stage(StageId.read)!.detail, contains('فقرة في سجل الأدلة'));
       expect(p.stage(StageId.verify)!.detail, contains('لا فحص صحة دلالة'));
       expect(reply.synthesis!.complete, isFalse);
@@ -301,6 +304,9 @@ void main() {
       expect(reply.sources.any((x) => x.body.contains('ضوضاء')), isFalse);
       expect(reply.coverage, contains('«الصدقة»: مغطى'));
       expect(reply.coverage, contains('لا يعني شمول المكتبة'));
+      expect(reply.state, AnswerState.complete, reason: 'every check passed: this is the only approved state');
+      expect(p.stateOf(StageId.verify), StageState.done);
+      expect(p.stateOf(StageId.result), StageState.done);
     });
 
     // ------------------------------------------------------------------ 3
@@ -344,6 +350,9 @@ void main() {
       expect(reply.coverage, contains('التركيب التحليلي غير مفعّل'));
       expect(reply.coverage, contains('إجابة ناقصة التحقق'));
       expect(p.stateOf(StageId.verify), StageState.partial, reason: 'coverage was never verified');
+      expect(reply.state, AnswerState.partial, reason: 'a disabled synthesis is never a passed coverage check');
+      expect(reply.incomplete, isTrue);
+      expect(p.stateOf(StageId.result), StageState.partial);
     });
 
     // ------------------------------------------------------------------ 6
@@ -408,6 +417,8 @@ void main() {
       expect(reply.sources.length, 6, reason: 'every usable passage still reaches the answer');
       expect(ai.finals, 1);
       expect(ai.finalPrompts.single.last['content']!.contains('<axis_syntheses>'), isFalse, reason: 'no axis text without a grounded note');
+      expect(reply.state, AnswerState.partial);
+      expect(p.stateOf(StageId.result), StageState.partial);
     });
 
     test('9b a hard error inside the synthesis step (broken tokenizer): the stage is reported, the run goes on from the evidence, nothing is lost', () async {
@@ -440,6 +451,7 @@ void main() {
       final svcRun = svc(ai, supp: const SupplementaryConfig(), progress: p);
       final reply = await svcRun.answer(qc, mode: 'analysis');
       expect(reply.incomplete, isTrue);
+      expect(reply.state, AnswerState.interrupted);
       expect(reply.sources.length, 6);
       expect(reply.text, contains('هذه ليست إجابة مكتملة'));
       expect(reply.text, contains('ملخصات المحاور'));
@@ -447,6 +459,227 @@ void main() {
       expect(p.stateOf(StageId.verify), StageState.skipped);
       expect(p.stateOf(StageId.result), StageState.partial);
       expect(svcRun.lastReading!.ledger.length, 8);
+    });
+
+    // ---------------------------------------------------------- answer-state correction (one state everywhere)
+    test('S1 synthesis failure (a step throws): evidence and supplementary result kept, the answer is PARTIAL, verify and result agree', () async {
+      final ai = PipeAi(map: (m, c) => throw StateError('map down'));
+      final p = started('analysis');
+      final reply = await svc(ai, supp: const SupplementaryConfig(), progress: p).answer(qc, mode: 'analysis');
+      expect(reply.state, AnswerState.partial);
+      expect(reply.incomplete, isTrue);
+      expect(reply.sources.length, 6, reason: 'the evidence is preserved and reviewable');
+      expect(reply.reading!.ledger.length, 8);
+      expect(reply.supplementary, isNotNull);
+      expect(p.stateOf(StageId.verify), StageState.partial);
+      expect(p.stateOf(StageId.result), StageState.partial);
+      expect(p.stage(StageId.result)!.detail, contains('جزئية'));
+    });
+
+    test('S2 partial axis completion (the «الخمس» axis has no evidence): never declared complete, evidence kept', () async {
+      final ai = PipeAi();
+      final p = started('analysis');
+      final reply = await svc(ai, progress: p).answer('قارن بين الزكاة والخمس', mode: 'analysis');
+      expect(reply.synthesis!.complete, isFalse);
+      expect(reply.state, AnswerState.partial);
+      expect(p.stateOf(StageId.verify), StageState.partial);
+      expect(p.stateOf(StageId.result), StageState.partial);
+      expect(reply.sources, isNotEmpty);
+    });
+
+    test('S3 citation check failure (no valid reference in the text): UNVERIFIED, verify failed, result not done, evidence kept', () async {
+      final ai = PipeAi(finalText: 'تحليل بلا أي مرجع');
+      final p = started('reasoning');
+      final reply = await svc(ai, supp: const SupplementaryConfig(), progress: p).answer(qc, mode: 'reasoning');
+      expect(reply.synthesis!.complete, isTrue, reason: 'coverage passed; only the reference check failed');
+      expect(reply.state, AnswerState.unverified);
+      expect(reply.incomplete, isTrue);
+      expect(reply.text, contains('لم تجتز'));
+      expect(reply.text, isNot(contains('تحليل بلا أي مرجع')), reason: 'the unapproved text is not presented as the answer');
+      expect(reply.sources.length, 6);
+      expect(p.stateOf(StageId.verify), StageState.failed);
+      expect(p.stateOf(StageId.result), StageState.partial);
+      expect(p.stage(StageId.result)!.detail, contains('غير معتمدة'));
+    });
+
+    test('S3b an out-of-range reference number [99] with complete coverage: UNVERIFIED, never complete', () async {
+      final ai = PipeAi(finalText: 'تحليل مع مرجع مختلق [99]');
+      final p = started('reasoning');
+      final reply = await svc(ai, supp: const SupplementaryConfig(), progress: p).answer(qc, mode: 'reasoning');
+      expect(reply.state, AnswerState.unverified);
+      expect(p.stateOf(StageId.verify), StageState.failed);
+      expect(p.stateOf(StageId.result), isNot(StageState.done));
+    });
+
+    test('S3c the reference check is only advisory when strictCitations is off: a bad number still never gives a complete answer', () async {
+      final ai = PipeAi(finalText: 'تحليل مع مرجع مختلق [99]');
+      final p = started('reasoning');
+      final lenient = LocalAiService(store, ai,
+          options: const AiOptions(strictCitations: false),
+          readerSetup: () async => setup(),
+          supplementary: const SupplementaryConfig(),
+          synthesis: cfg2,
+          progress: p);
+      final reply = await lenient.answer(qc, mode: 'reasoning');
+      expect(reply.text, contains('رقم استشهاد غير صالح'));
+      expect(reply.state, AnswerState.unverified);
+      expect(p.stateOf(StageId.verify), StageState.partial);
+      expect(p.stateOf(StageId.result), StageState.partial);
+    });
+
+    test('S4 no evidence at all in a deep mode: the reply is not an approved answer (partial), nothing generated', () async {
+      final ai = PipeAi();
+      final p = started('analysis');
+      final reply = await svc(ai, progress: p).answer('اشرح الفيزياء الكمومية والنسبية', mode: 'analysis');
+      expect(reply.sources, isEmpty);
+      expect(reply.state, AnswerState.partial);
+      expect(p.stateOf(StageId.result), StageState.partial);
+      expect(ai.finals, 0);
+    });
+
+    test('S5 quick chat is unaffected: a valid reference is complete; a failed reference check is unverified with the old wording', () async {
+      final ok = PipeAi(map: (m, c) => fail('no synthesis in quick chat'))..output = 'جواب [1]';
+      final p1 = started('chat');
+      final r1 = await svc(ok, progress: p1).answer(qc);
+      expect(r1.state, AnswerState.complete);
+      expect(r1.incomplete, isFalse);
+      expect(p1.stateOf(StageId.verify), StageState.done);
+      expect(p1.stateOf(StageId.result), StageState.done);
+      final bad = PipeAi()..output = 'جواب بلا مرجع';
+      final p2 = started('chat');
+      final r2 = await svc(bad, progress: p2).answer(qc);
+      expect(r2.state, AnswerState.unverified);
+      expect(r2.text, contains('لم تجتز'));
+      expect(p2.stateOf(StageId.verify), StageState.failed);
+      expect(p2.stateOf(StageId.result), StageState.partial);
+    });
+
+    test('S6 free chat and the semantic list are not deep answers: they stay complete and are never labelled partial', () async {
+      final ai = PipeAi();
+      final free = await svc(ai).answer('مرحبا', mode: 'free');
+      expect(free.state, AnswerState.complete);
+      final sem = await svc(ai).answer(qc, mode: 'semantic');
+      expect(sem.state, AnswerState.complete);
+    });
+
+    test('S7 the result stage can never be «done» next to a partial or failed verify stage (defensive rule of finishRun)', () {
+      for (final v in [StageState.partial, StageState.failed]) {
+        final p = started('analysis');
+        p.begin(StageId.verify);
+        p.end(StageId.verify, v, 'x');
+        p.finishRun(sources: 3, state: AnswerState.complete);
+        expect(p.stateOf(StageId.result), StageState.partial, reason: '$v');
+      }
+      final ok = started('analysis');
+      ok.begin(StageId.verify);
+      ok.end(StageId.verify, StageState.done, 'x');
+      ok.finishRun(sources: 3, state: AnswerState.complete);
+      expect(ok.stateOf(StageId.result), StageState.done);
+      for (final st in [AnswerState.partial, AnswerState.unverified, AnswerState.interrupted]) {
+        final q = started('analysis');
+        q.finishRun(sources: 3, state: st);
+        expect(q.stateOf(StageId.result), StageState.partial, reason: '$st');
+        expect(st.approved, isFalse);
+        expect(st.pageStatus, isNot(contains('اكتملت الإجابة محليًا')));
+        expect(st.chatPrefix, isNotNull);
+      }
+      expect(AnswerState.complete.approved, isTrue);
+      expect(AnswerState.complete.chatPrefix, isNull);
+    });
+
+    group('chat record: only a complete reply is an approved assistant turn; every state agrees across reply, stages and the stored row', () {
+      Future<({AiReply reply, PipelineProgress p, List<Map<String, Object?>> rows, int id, PipeAi ai})> run(PipeAi ai, String mode,
+          {SupplementaryConfig? supp, SynthesisConfig? synth = cfg2, String q = ''}) async {
+        final p = started(mode);
+        final service = svc(ai, supp: supp, synth: synth, progress: p);
+        int? id;
+        await LocalAiChat(store, service).send(q.isEmpty ? qc : q, mode: mode, onAccepted: (v) => id = v);
+        final rows = await store.messages(id!);
+        return (reply: service.lastReply!, p: p, rows: rows, id: id!, ai: ai);
+      }
+
+      test('C1 complete: stored as «assistant», no marker, result done', () async {
+        final r = await run(PipeAi(), 'reasoning', supp: const SupplementaryConfig());
+        expect(r.reply.state, AnswerState.complete);
+        expect(r.rows.map((e) => e['role']), ['user', 'assistant']);
+        expect(r.rows.last['content'], isNot(contains('[إجابة')));
+        expect(r.p.stateOf(StageId.result), StageState.done);
+        expect(r.p.stateOf(StageId.verify), StageState.done);
+      });
+
+      test('C2 synthesis disabled: stored as «assistant_partial» with the partial marker and its sources', () async {
+        final r = await run(PipeAi(), 'analysis', supp: const SupplementaryConfig(), synth: const SynthesisConfig(enabled: false));
+        expect(r.reply.state, AnswerState.partial);
+        expect(r.rows.map((e) => e['role']), ['user', 'assistant_partial']);
+        expect(r.rows.last['content'], startsWith(AnswerState.partial.chatPrefix!));
+        expect(r.rows.last['content'], contains('التركيب التحليلي غير مفعّل'));
+        expect((r.rows.last['sources'] as String?) ?? '', isNotEmpty);
+        expect(r.reply.sources, isNotEmpty);
+        expect(r.p.stateOf(StageId.result), StageState.partial);
+      });
+
+      test('C3 synthesis failure: partial row, evidence saved', () async {
+        final r = await run(PipeAi(map: (m, c) => throw StateError('map down')), 'analysis', supp: const SupplementaryConfig());
+        expect(r.reply.state, AnswerState.partial);
+        expect(r.rows.last['role'], 'assistant_partial');
+        expect(r.rows.last['content'], startsWith(AnswerState.partial.chatPrefix!));
+        expect(r.reply.sources.length, 6);
+      });
+
+      test('C4 partial axes: partial row', () async {
+        final r = await run(PipeAi(), 'analysis', q: 'قارن بين الزكاة والخمس');
+        expect(r.reply.state, AnswerState.partial);
+        expect(r.rows.last['role'], 'assistant_partial');
+      });
+
+      test('C5 citation check failure: stored as «assistant_partial» with the «not approved» marker, never as approved', () async {
+        final r = await run(PipeAi(finalText: 'بلا مرجع'), 'reasoning', supp: const SupplementaryConfig());
+        expect(r.reply.state, AnswerState.unverified);
+        expect(r.rows.last['role'], 'assistant_partial');
+        expect(r.rows.last['content'], startsWith(AnswerState.unverified.chatPrefix!));
+        expect(r.rows.last['content'], contains('لم تجتز'));
+        expect(r.p.stateOf(StageId.verify), StageState.failed);
+        expect(r.p.stateOf(StageId.result), StageState.partial);
+        expect(r.reply.sources.length, 6, reason: 'references stay reviewable');
+      });
+
+      test('C6 final generation failure: current behaviour kept (assistant_partial, evidence saved, own marker)', () async {
+        final r = await run(PipeAi(failFinal: true), 'analysis', supp: const SupplementaryConfig());
+        expect(r.reply.state, AnswerState.interrupted);
+        expect(r.rows.map((e) => e['role']), ['user', 'assistant_partial']);
+        expect(r.rows.last['content'], startsWith(AnswerState.interrupted.chatPrefix!));
+        expect(r.rows.last['content'], contains('هذه ليست إجابة مكتملة'));
+        expect(r.reply.sources.length, 6);
+        expect(r.p.stateOf(StageId.result), StageState.partial);
+      });
+
+      test('C7 quick chat: complete → «assistant»; failed reference check → «assistant_partial»; neither touches the pipeline stages', () async {
+        final ok = await run(PipeAi()..output = 'جواب [1]', 'chat');
+        expect(ok.rows.map((e) => e['role']), ['user', 'assistant']);
+        expect(ok.reply.state, AnswerState.complete);
+        final bad = await run(PipeAi()..output = 'جواب بلا مرجع', 'chat');
+        expect(bad.rows.map((e) => e['role']), ['user', 'assistant_partial']);
+        expect(bad.rows.last['content'], startsWith(AnswerState.unverified.chatPrefix!));
+      });
+
+      test('C8 a non-approved reply is never reused as assistant history; an approved one is', () async {
+        final first = await run(PipeAi(finalText: 'MARKER_PARTIAL [1]'), 'analysis', supp: const SupplementaryConfig(), synth: const SynthesisConfig(enabled: false));
+        expect(first.rows.last['role'], 'assistant_partial');
+        final ai2 = PipeAi(finalText: 'ثاني [1]');
+        int? id;
+        await LocalAiChat(store, svc(ai2, supp: const SupplementaryConfig(), synth: const SynthesisConfig(enabled: false)))
+            .send(qc, session: first.id, mode: 'analysis', onAccepted: (v) => id = v);
+        expect(id, first.id);
+        expect(ai2.finalPrompts.single.any((m) => m['content']!.contains('MARKER_PARTIAL')), isFalse);
+
+        // An approved turn is stored as «assistant» (the role the chat history reads); a partial one is not.
+        final ok = await run(PipeAi(finalText: 'MARKER_APPROVED [1]'), 'reasoning', supp: const SupplementaryConfig());
+        expect(ok.rows.last['role'], 'assistant');
+        final snap = await store.chatSnapshot(ok.id);
+        expect([for (final m in snap.messages) if (m['role'] == 'user' || m['role'] == 'assistant') m['role']], ['user', 'assistant']);
+        final snapPartial = await store.chatSnapshot(first.id);
+        expect(snapPartial.messages.where((m) => m['role'] == 'assistant'), isEmpty, reason: 'no approved assistant turn exists in the partial session');
+      });
     });
 
     // ------------------------------------------------------------------ 10
@@ -852,12 +1085,13 @@ void main() {
       await t.pump();
     }
 
-    Future<void> open(WidgetTester t, PipeAi ai) async {
+    Future<void> open(WidgetTester t, PipeAi ai, {PipelineSettings? settings}) async {
       t.view.physicalSize = const Size(1024, 900);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
       await t.runAsync(() => lib.db.delete('local_meta', where: 'key=?', whereArgs: [pipelineSettingsMetaKey]));
+      if (settings != null) await t.runAsync(() => PipelineSettingsStore(lib.db).save(settings));
       await t.pumpWidget(MaterialApp(home: Directionality(textDirection: TextDirection.rtl, child: LocalAiPage(library: lib, backend: ai, onOpenSource: (_) async {}))));
       await tick(t);
     }
@@ -978,6 +1212,74 @@ void main() {
       expect(t.widget<FilledButton>(find.byKey(const Key('ai-send'))).onPressed, isNotNull, reason: 'the page is usable again');
       expect(find.byKey(const Key('ai-cancel')), findsNothing);
       expect(t.takeException(), isNull);
+      await close(t);
+    });
+
+    testWidgets('21 page: a complete answer says «اكتملت الإجابة محليًا», the result stage is done and the stored row is «assistant»', (t) async {
+      final ai = PipeAi();
+      await open(t, ai);
+      await ask(t, 'analysis', qc);
+      await tick(t, 60);
+      await t.pumpAndSettle();
+      await openStages(t);
+      expect(find.textContaining('اكتملت الإجابة محليًا'), findsWidgets);
+      expect(stageText(t, StageId.verify), isNot(contains('جزئيًا')));
+      expect(stageText(t, StageId.result), contains('مقطعًا في قائمة المراجع'));
+      final rows = (await t.runAsync(() => lib.db.query('ai_messages', orderBy: 'id')))!;
+      expect(rows.last['role'], 'assistant');
+      await t.runAsync(() => lib.db.delete('ai_sessions'));
+      await close(t);
+    });
+
+    testWidgets('21b page: synthesis disabled → never «اكتملت الإجابة محليًا»; partial status, partial result stage, «assistant_partial» row, the evidence still listed', (t) async {
+      final ai = PipeAi();
+      await open(t, ai, settings: const PipelineSettings(supplementary: true, synthesis: false));
+      await ask(t, 'analysis', qc);
+      await tick(t, 60);
+      await t.pumpAndSettle();
+      await openStages(t);
+      expect(find.textContaining('اكتملت الإجابة محليًا'), findsNothing);
+      expect(find.textContaining(AnswerState.partial.pageStatus), findsWidgets);
+      expect(stageText(t, StageId.verify), contains('جزئيًا'));
+      expect(stageText(t, StageId.result), contains('جزئية'));
+      expect(ai.mapCalls + ai.reduceCalls, 0);
+      final rows = (await t.runAsync(() => lib.db.query('ai_messages', orderBy: 'id')))!;
+      expect(rows.last['role'], 'assistant_partial');
+      expect(rows.last['content'].toString(), startsWith(AnswerState.partial.chatPrefix!));
+      expect(find.textContaining('التركيب التحليلي غير مفعّل'), findsWidgets, reason: 'the reply with its coverage note stays visible');
+      await t.runAsync(() => lib.db.delete('ai_sessions'));
+      await close(t);
+    });
+
+    testWidgets('21c page: failed reference check → «غير معتمدة» status, failed verify stage, partial result, «assistant_partial» row; sources stay', (t) async {
+      final ai = PipeAi(finalText: 'تحليل بلا مرجع');
+      await open(t, ai);
+      await ask(t, 'analysis', qc);
+      await tick(t, 60);
+      await t.pumpAndSettle();
+      await openStages(t);
+      expect(find.textContaining('اكتملت الإجابة محليًا'), findsNothing);
+      expect(find.textContaining(AnswerState.unverified.pageStatus), findsWidgets);
+      expect(stageText(t, StageId.verify), contains('أخفقت'));
+      expect(stageText(t, StageId.result), contains('غير معتمدة'));
+      final rows = (await t.runAsync(() => lib.db.query('ai_messages', orderBy: 'id')))!;
+      expect(rows.last['role'], 'assistant_partial');
+      expect(rows.last['content'].toString(), startsWith(AnswerState.unverified.chatPrefix!));
+      expect(t.takeException(), isNull);
+      await t.runAsync(() => lib.db.delete('ai_sessions'));
+      await close(t);
+    });
+
+    testWidgets('21d page: quick chat with a valid reference is complete and keeps the old message', (t) async {
+      final ai = PipeAi(map: (m, c) => fail('no synthesis in quick chat'))..output = 'جواب [1]';
+      await open(t, ai);
+      await ask(t, 'chat', qc);
+      await tick(t, 40);
+      await t.pumpAndSettle();
+      expect(find.textContaining('اكتملت الإجابة محليًا'), findsWidgets);
+      final rows = (await t.runAsync(() => lib.db.query('ai_messages', orderBy: 'id')))!;
+      expect(rows.last['role'], 'assistant');
+      await t.runAsync(() => lib.db.delete('ai_sessions'));
       await close(t);
     });
 
