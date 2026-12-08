@@ -26,7 +26,7 @@ extension SegmentKindText on SegmentKind {
 
   /// Short Arabic label shown on the segment.
   String get label => switch (this) {
-        SegmentKind.quote => 'اقتباس من المكتبة',
+        SegmentKind.quote => 'اقتباس لم تُفحص حرفيته',
         SegmentKind.paraphrase => 'إعادة صياغة لمضمون المكتبة',
         SegmentKind.bridge => 'ربط تحليلي',
         SegmentKind.inference => 'استنتاج',
@@ -34,7 +34,7 @@ extension SegmentKindText on SegmentKind {
 
   /// What the reader should understand about the origin of the text.
   String get provenance => switch (this) {
-        SegmentKind.quote => 'نص منقول عن فقرة في المكتبة — لم تُفحص حرفيته آليًا بعد',
+        SegmentKind.quote => 'صنّفه النموذج اقتباسًا؛ لم يُطابق بعد بنص الفقرة الأصلية',
         SegmentKind.paraphrase => 'صياغة النموذج لمضمون الفقرة، وليست نصها',
         SegmentKind.bridge => 'ربط من النموذج بين الأدلة، وليس من المصدر',
         SegmentKind.inference => 'استنتاج من النموذج، وليس من المصدر',
@@ -112,7 +112,7 @@ enum SegmentFailureCode {
   notJson,
   incomplete,
   wrongShape,
-  tooMany,
+  tooMany, // Kept to decode failure records written by earlier IA-28 builds.
   unknownKind,
   missingField,
   badField,
@@ -208,8 +208,6 @@ class SegmentParseResult {
   bool get ok => answer != null;
 }
 
-const maxAnswerSegments = 120;
-
 /// Strict parser of the model's structured output.
 ///
 /// Expected format (nothing else is accepted, except that the WHOLE output may sit inside one ```json fence):
@@ -243,7 +241,6 @@ SegmentParseResult parseAnswerSegments(String raw, List<AiSource> sources, {bool
   final list = decoded['segments'];
   if (list is! List) return fail(SegmentFailureCode.wrongShape, 'segments يجب أن تكون قائمة');
   if (list.isEmpty) return fail(SegmentFailureCode.empty, 'قائمة segments فارغة');
-  if (list.length > maxAnswerSegments) return fail(SegmentFailureCode.tooMany, '${list.length} مقطعًا (الحد $maxAnswerSegments)');
   final segments = <AnswerSegment>[];
   var anyRef = false;
   for (var i = 0; i < list.length; i++) {
@@ -285,7 +282,7 @@ SegmentParseResult parseAnswerSegments(String raw, List<AiSource> sources, {bool
 
 /// The part of the system prompt that asks for the structured format (the parser above is what enforces it).
 String structuredAnswerInstruction(int sourceCount) => '''أخرج الإجابة بصيغة JSON فقط، دون أي نص قبلها أو بعدها، بهذه البنية:
-{"segments":[{"kind":"quote","text":"…","refs":[1]},{"kind":"paraphrase","text":"…","refs":[1,2]},{"kind":"bridge","text":"…"},{"kind":"inference","text":"…","refs":[2]}]}
+{"segments":[{"kind":"quote","text":"…","refs":[1]},{"kind":"paraphrase","text":"…","refs":[1]},{"kind":"bridge","text":"…"},{"kind":"inference","text":"…","refs":[1]}]}
 - kind أحد: quote (نص حرفي منقول من فقرة واحدة، وref واحد بالضبط) | paraphrase (إعادة صياغة لمضمون فقرة أو أكثر، مع refs) | bridge (ربط تحليلي بين الأدلة) | inference (استنتاج مبني على الأدلة وليس اقتباسًا).
 - refs أرقام صحيحة من 1 إلى $sourceCount تطابق ترقيم المقاطع المرفقة؛ لا تكتب أرقام المراجع داخل text، ولا تخترع رقمًا غير مرفق.
 - لا تضع في quote إلا نصًا موجودًا حرفيًا في الفقرة المذكورة. ما كان ربطًا أو استنتاجًا فاكتبه bridge أو inference ولا تنسبه للمصدر.

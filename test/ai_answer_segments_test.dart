@@ -43,6 +43,7 @@ void main() {
       expect(r.ok, isTrue);
       final s = r.answer!.segments.single;
       expect(s.kind, SegmentKind.quote);
+      expect(s.plain, contains('لم تُفحص حرفيته'));
       expect(s.text, 'الزكاة فريضة مالية.');
       expect(s.index, 0);
       expect(s.refs.single.documentId, 'arabic:d1');
@@ -97,6 +98,26 @@ void main() {
       final refs = r.answer!.segments.single.refs;
       expect(refs.map((e) => e.number), [3, 1, 2]);
       expect([for (final e in refs) '${e.documentId}#${e.sequence}'], ['arabic:d1#004', 'arabic:d1#003', 'arabic:d2#010']);
+    });
+
+    test('the prompt example uses only references supplied with one source', () {
+      final input = [three().first];
+      final example = structuredAnswerInstruction(input.length).split('\n')[1];
+      final result = parseAnswerSegments(example, input, requireCitation: true);
+      expect(result.failure, isNull);
+      expect(result.answer!.segments.map((segment) => segment.kind), SegmentKind.values);
+      expect(result.answer!.segments.expand((segment) => segment.refs).map((ref) => ref.number), everyElement(1));
+    });
+
+    test('a complete answer above the former segment limit is not discarded', () {
+      final result = parseAnswerSegments(
+        json(List.generate(121, (i) => {'kind': 'paraphrase', 'text': 'مقطع رقم $i', 'refs': [1]})),
+        [three().first],
+        requireCitation: true,
+      );
+      expect(result.failure, isNull);
+      expect(result.answer!.segments, hasLength(121));
+      expect(result.answer!.segments.last.index, 120);
     });
 
     test('a JSON fence around the WHOLE output is accepted; text around the JSON is not', () {
