@@ -654,6 +654,7 @@ void main() {
 
     test('REAL rerank path (LocalAiEngine.rerank → /v1/rerank): advisory hints only, nothing removed; then the reader uses the real token API', () => HttpOverrides.runWithHttpOverrides(() async {
           final e = engineFor();
+          LocalAiStore? rstore;
           try {
             final src = [for (var i = 0; i < 6; i++) 'فقرة $i ${i == 4 ? 'مفتاح' : ''} ${'نص ' * 20}'];
             final pool = poolOf(src);
@@ -672,7 +673,7 @@ void main() {
 
             final adapter = LlamaCppAdapter(e);
             expect(adapter.capabilities, contains(EngineCapability.research));
-            final rstore = LocalAiStore(await LibraryDatabase.open(supportDirectory: dir));
+            rstore = LocalAiStore(await LibraryDatabase.open(supportDirectory: dir));
             await rstore.initialize();
             final r = await readEvidence(
                 store: rstore,
@@ -692,6 +693,8 @@ void main() {
             expect(r.report.budget!.context, await e.contextTokens());
             expect(chat.first.tokenize.length, greaterThan(2), reason: 'exact /tokenize checks ran before sending');
           } finally {
+            rstore?.closeSearch();
+            await rstore?.library.close();
             await e.stop();
           }
         }, RealHttp()));
