@@ -16,7 +16,7 @@ library;
 
 import 'dart:convert';
 
-import 'local_ai_store.dart' show AiSource;
+import 'ai_source.dart';
 
 enum SegmentKind { quote, paraphrase, bridge, inference }
 
@@ -83,7 +83,7 @@ class SegmentRef {
 }
 
 class AnswerSegment {
-  const AnswerSegment({required this.index, required this.kind, required this.text, this.refs = const []});
+  const AnswerSegment({required this.index, required this.kind, required this.text, this.refs = const [], this.quoteMatched = false});
 
   /// Position inside the answer (0-based), as the model ordered them.
   final int index;
@@ -91,7 +91,15 @@ class AnswerSegment {
   final String text;
   final List<SegmentRef> refs;
 
-  Map<String, dynamic> toJson() => {'i': index, 'kind': kind.wire, 'text': text, 'refs': [for (final r in refs) r.toJson()]};
+  /// Written by IA-30, never read from the model's output. Old records omit it.
+  final bool quoteMatched;
+
+  String get displayLabel => kind.isQuotation && quoteMatched ? 'اقتباس مطابق حرفيًا' : kind.label;
+  String get displayProvenance => kind.isQuotation && quoteMatched
+      ? 'طابق نص الاقتباس متن الفقرة الأصلية حرفيًا'
+      : kind.provenance;
+
+  Map<String, dynamic> toJson() => {'i': index, 'kind': kind.wire, 'text': text, if (kind.isQuotation && quoteMatched) 'quoteMatched': true, 'refs': [for (final r in refs) r.toJson()]};
   factory AnswerSegment.fromJson(Map<String, dynamic> j) {
     final kind = SegmentKindText.fromWire(j['kind']);
     if (kind == null) throw FormatException('نوع مقطع غير معروف: ${j['kind']}');
@@ -99,12 +107,13 @@ class AnswerSegment {
       index: j['i'] as int,
       kind: kind,
       text: j['text'] as String,
+      quoteMatched: kind.isQuotation && j['quoteMatched'] == true,
       refs: [for (final r in (j['refs'] as List)) SegmentRef.fromJson(r as Map<String, dynamic>)],
     );
   }
 
   /// Plain-text form (history, copy): the kind label first, the reference numbers right after the text.
-  String get plain => '${kind.label}: ${kind.isQuotation ? '«$text»' : text}${[for (final r in refs) ' [${r.number}]'].join()}';
+  String get plain => '${displayLabel}: ${kind.isQuotation ? '«$text»' : text}${[for (final r in refs) ' [${r.number}]'].join()}';
 }
 
 enum SegmentFailureCode {
@@ -121,6 +130,11 @@ enum SegmentFailureCode {
   duplicateRef,
   missingRefs,
   noCitation,
+  quoteMismatch,
+  attributedAnalysis,
+  missingInferenceRefs,
+  inlineCitation,
+  corpusChanged,
 }
 
 class SegmentFailure {
@@ -146,6 +160,11 @@ class SegmentFailure {
       SegmentFailureCode.duplicateRef => 'مرجع مكرر في مقطع واحد',
       SegmentFailureCode.missingRefs => 'مقطع اقتباس/إعادة صياغة بلا مرجع',
       SegmentFailureCode.noCitation => 'لا مرجع في أي مقطع',
+      SegmentFailureCode.quoteMismatch => 'اقتباس غير مطابق لمتن الفقرة',
+      SegmentFailureCode.attributedAnalysis => 'ربط أو استنتاج منسوب إلى المصدر',
+      SegmentFailureCode.missingInferenceRefs => 'استنتاج بلا مراجع',
+      SegmentFailureCode.inlineCitation => 'استشهاد رقمي داخل نص المقطع',
+      SegmentFailureCode.corpusChanged => 'تغيرت المكتبة بعد جمع الأدلة',
     };
     return '$head${segment == null ? '' : ' (المقطع ${segment! + 1})'}: $detail';
   }
@@ -285,5 +304,5 @@ String structuredAnswerInstruction(int sourceCount) => '''أخرج الإجاب�
 {"segments":[{"kind":"quote","text":"…","refs":[1]},{"kind":"paraphrase","text":"…","refs":[1]},{"kind":"bridge","text":"…"},{"kind":"inference","text":"…","refs":[1]}]}
 - kind أحد: quote (نص حرفي منقول من فقرة واحدة، وref واحد بالضبط) | paraphrase (إعادة صياغة لمضمون فقرة أو أكثر، مع refs) | bridge (ربط تحليلي بين الأدلة) | inference (استنتاج مبني على الأدلة وليس اقتباسًا).
 - refs أرقام صحيحة من 1 إلى $sourceCount تطابق ترقيم المقاطع المرفقة؛ لا تكتب أرقام المراجع داخل text، ولا تخترع رقمًا غير مرفق.
-- لا تضع في quote إلا نصًا موجودًا حرفيًا في الفقرة المذكورة. ما كان ربطًا أو استنتاجًا فاكتبه bridge أو inference ولا تنسبه للمصدر.
+- لا تضع في quote إلا نصًا موجودًا حرفيًا في الفقرة المذكورة. ما كان ربطًا أو استنتاجًا فاكتبه bridge أو inference ولا تنسبه للمصدر. أرفق مرجعًا واحدًا على الأقل لكل استنتاج.
 - رتّب المقاطع كما تُقرأ الإجابة. لا حقول أخرى غير kind وtext وrefs.''';

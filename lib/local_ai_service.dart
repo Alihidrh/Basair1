@@ -14,6 +14,7 @@ import 'ai_question_plan.dart';
 import 'ai_engine_adapter.dart';
 import 'ai_pipeline_progress.dart';
 import 'ai_answer_segments.dart';
+import 'ai_answer_text_verifier.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp;
 
 class AiReply {
@@ -525,15 +526,29 @@ $citeRule${axisBlock.isEmpty?'':'\nملخصات المحاور في <axis_synthe
       // IA-28: strict parse of the segment format against the evidence numbers THIS prompt gave. A failure is never
       // repaired or hidden: the answer is «غير موثقة», the raw model text and the sources stay in the reply.
       final parsed=parseAnswerSegments(response,sources,requireCitation:options.strictCitations&&analysisInput.isEmpty,lead:fullCoverage);
-      if(!parsed.ok) {
-        final failure=parsed.failure!;
-        progress?.end(StageId.verify,StageState.failed,'المخرجات المهيكلة لم تجتز الفحص (${failure.message}) فالإجابة غير موثقة؛ هذا فحص بنية ومراجع لا فحص صحة دلالة$coverageNote');
-        return AiReply('$fullCoverage\n\nإجابة غير موثقة: ${failure.message}. لم تُعتمد ولا تُعرض مقاطع منها؛ الأدلة والمراجع محفوظة أدناه، ونص النموذج كما وصل محفوظ للمراجعة فقط.\n\nنص النموذج الخام (غير موثق):\n$response',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:AnswerState.undocumented,
+      final currentRevision=(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
+      _check(epoch);
+      final changed=currentRevision!=revision
+        ?const SegmentFailure(SegmentFailureCode.corpusChanged,'أعد السؤال للتحقق من النصوص بعد تعديل المكتبة')
+        :null;
+      final checked=parsed.ok&&changed==null?verifyAnswerText(parsed.answer!,sources):null;
+      final failures=checked?.failures??const <SegmentFailure>[];
+      final failure=changed??parsed.failure??(failures.isEmpty?null:failures.first);
+      if(failure!=null) {
+        final other=(checked?.failures.length??1)-1;
+        final note=other>0?'؛ توجد أيضًا $other ملاحظة مانعة':'';
+        progress?.end(StageId.verify,StageState.failed,'الإجابة لم تجتز التحقق (${failure.message}$note)؛ لم تُعتمد$coverageNote');
+        return AiReply('$fullCoverage\n\nإجابة غير موثقة: ${failure.message}$note. لم تُعتمد ولا تُعرض مقاطع منها؛ الأدلة والمراجع محفوظة أدناه، ونص النموذج كما وصل محفوظ للمراجعة فقط.\n\nنص النموذج الخام (غير موثق):\n$response',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:AnswerState.undocumented,
           structured:StructuredAnswer(lead:fullCoverage,failure:failure));
       }
-      final answer=parsed.answer!;
-      progress?.end(StageId.verify,unverified?StageState.partial:StageState.done,'${answer.segments.length} مقطعًا مهيكلًا؛ بنية المقاطع وأرقام مراجعها صالحة بنيويًا؛ هذا فحص بنية وأرقام لا فحص صحة دلالة الاستشهاد ولا فحص حرفية الاقتباس$coverageNote');
-      return AiReply('$fullCoverage\n\n${answer.plainText}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:unverified?AnswerState.partial:AnswerState.complete,structured:answer);
+      final result=checked!;
+      final weak=result.lowCoverage;
+      final hint=weak.isEmpty?'':'تنبيه: التغطية اللفظية لإعادة الصياغة ضعيفة في ${weak.length} مقطعًا (${weak.map((i)=>i+1).join('، ')}). راجع الفقرات؛ التشابه اللفظي لا يثبت المعنى، واختلاف الألفاظ لا ينفيه.';
+      final lead=hint.isEmpty?fullCoverage:'$fullCoverage\n\n$hint';
+      final answer=StructuredAnswer(lead:lead,segments:result.answer.segments);
+      final partial=unverified||weak.isNotEmpty;
+      progress?.end(StageId.verify,partial?StageState.partial:StageState.done,'${answer.segments.length} مقطعًا؛ فُحصت هوية المراجع وحرفية الاقتباس في متن الفقرة وقواعد نسبة الاستنتاج. لا يثبت الفحص صحة المعنى$coverageNote${hint.isEmpty?'':'؛ $hint'}');
+      return AiReply('$lead\n\n${answer.plainText}',sources,lead,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:partial?AnswerState.partial:AnswerState.complete,structured:answer);
     }
     final bad=RegExp(r'\[(\d+)\]').allMatches(response).any((m){final n=int.parse(m[1]!);return n<1||n>sources.length;});
     final citationFailed=options.strictCitations&&sources.isNotEmpty&&(bad||analysisInput.isEmpty&&!RegExp(r'\[\d+\]').hasMatch(response));

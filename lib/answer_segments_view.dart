@@ -67,9 +67,9 @@ class AnswerSegmentsView extends StatelessWidget {
         Row(children: [
           Icon(icon, size: 17, color: color),
           const SizedBox(width: 6),
-          Text(s.kind.label, key: Key('seg-kind-${s.index}'), style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w800)),
+          Text(s.displayLabel, key: Key('seg-kind-${s.index}'), style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w800)),
           const SizedBox(width: 8),
-          Expanded(child: Text(s.kind.provenance, style: const TextStyle(color: Colors.black54, fontSize: 11))),
+          Expanded(child: Text(s.displayProvenance, style: const TextStyle(color: Colors.black54, fontSize: 11))),
         ]),
         const SizedBox(height: 4),
         SelectableText(

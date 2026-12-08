@@ -11,6 +11,9 @@ import 'database.dart';
 import 'original_data.dart';
 import 'reader_store.dart' show normalizeArabic;
 
+import 'ai_source.dart';
+export 'ai_source.dart' show AiSource;
+
 const semanticModelId='qwen3-embedding-0.6b-q8_0-1024-chunk650-v1';
 
 List<String> semanticChunks(String input,{int size=650,int overlap=80}) {
@@ -48,15 +51,6 @@ List<double> decodeVector(Uint8List bytes) {
   if(bytes.length%4!=0)throw const FormatException('فهرس دلالي تالف');
   final data=ByteData.sublistView(bytes);
   return List.generate(bytes.length~/4,(i)=>data.getFloat32(i*4,Endian.little));
-}
-
-class AiSource {
-  const AiSource({required this.documentId,required this.sequence,required this.title,required this.body,required this.score,this.date=''});
-  final String documentId,sequence,title,body,date;
-  final double score;
-  Map<String,dynamic> toJson()=>{'documentId':documentId,'sequence':sequence,'title':title,'body':body,'score':score,'date':date};
-  factory AiSource.fromJson(Map<String,dynamic> value)=>AiSource(documentId:value['documentId'] as String,sequence:value['sequence'] as String,
-    title:value['title'] as String,body:value['body'] as String,score:(value['score'] as num).toDouble(),date:value['date'] as String? ?? '');
 }
 
 /// Immutable transaction snapshot used to reject stale chat writers.

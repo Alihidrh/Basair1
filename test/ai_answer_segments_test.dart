@@ -34,6 +34,18 @@ List<AiSource> three() => [
 
 String json(List<Map<String, Object?>> segments) => jsonEncode({'segments': segments});
 
+class ChangingCorpusAi extends PipeAi {
+  ChangingCorpusAi({required super.finalText, required this.change});
+  final Future<void> Function() change;
+
+  @override
+  Future<String> completeAnalysis(List<Map<String, String>> messages, {int maxTokens = 1024, void Function(String)? onText}) async {
+    final text = await super.completeAnalysis(messages, maxTokens: maxTokens, onText: onText);
+    if (messages.last['content']!.contains('<library_data>')) await change();
+    return text;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -357,7 +369,7 @@ void main() {
     String answerJson() => json([
           {'kind': 'quote', 'text': 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة', 'refs': [1]},
           {'kind': 'bridge', 'text': 'وبالمقابل نجد الصدقة.'},
-          {'kind': 'paraphrase', 'text': 'الإنفاق التطوعي يثاب عليه صاحبه.', 'refs': [2, 3]},
+          {'kind': 'paraphrase', 'text': 'تجب الزكاة في أموال مخصوصة.', 'refs': [1]},
           {'kind': 'inference', 'text': 'فالفرق في الإلزام.', 'refs': [1, 2]},
         ]);
 
@@ -378,7 +390,7 @@ void main() {
       expect(ai.finalPrompts.single.first['content'], isNot(contains('استشهد فقط بأرقام')));
       expect(p.stateOf(StageId.verify), StageState.done);
       expect(p.stateOf(StageId.result), StageState.done);
-      expect(reply.text, contains(SegmentKind.quote.label));
+      expect(reply.text, contains('اقتباس مطابق حرفيًا'));
       expect(reply.sources, isNotEmpty);
     });
 
@@ -401,6 +413,43 @@ void main() {
         expect(p.stateOf(StageId.result), StageState.partial);
         expect(p.stage(StageId.result)!.detail, contains('غير موثقة'));
       }
+    });
+
+    test('IA-30 hard text failures are undocumented and preserve evidence', () async {
+      for (final sample in <(List<Map<String, Object?>>, SegmentFailureCode)>[
+        ([{'kind': 'quote', 'text': 'نص مختلق', 'refs': [1]}], SegmentFailureCode.quoteMismatch),
+        ([{'kind': 'bridge', 'text': 'وأكد السيد القائد أن هذا الربط صحيح.', 'refs': [1]}], SegmentFailureCode.attributedAnalysis),
+        ([{'kind': 'bridge', 'text': 'ربط محايد', 'refs': [1]}, {'kind': 'inference', 'text': 'استنتاج بلا سند.'}], SegmentFailureCode.missingInferenceRefs),
+      ]) {
+        final raw = json(sample.$1);
+        final p = PipelineProgress()..start('reasoning');
+        final reply = await svc(PipeAi(finalText: raw), progress: p).answer(qc, mode: 'reasoning');
+        expect(reply.state, AnswerState.undocumented);
+        expect(reply.structured!.failure!.code, sample.$2);
+        expect(reply.structured!.segments, isEmpty);
+        expect(reply.sources, isNotEmpty);
+        expect(reply.text, contains(raw));
+        expect(p.stateOf(StageId.verify), StageState.failed);
+      }
+    });
+
+    test('IA-30 does not approve a quote from a corpus changed during generation', () async {
+      final ai = ChangingCorpusAi(finalText: answerJson(), change: () async {
+        await db.db.rawUpdate('UPDATE ai_corpus_revision SET value=value+1 WHERE id=1');
+      });
+      final reply = await svc(ai).answer(qc, mode: 'reasoning');
+      expect(reply.state, AnswerState.undocumented);
+      expect(reply.structured!.failure!.code, SegmentFailureCode.corpusChanged);
+      expect(reply.sources, isNotEmpty);
+    });
+
+    test('IA-30 low paraphrase coverage is partial, not accepted as complete', () async {
+      final p = PipelineProgress()..start('reasoning');
+      final body = json([{'kind': 'paraphrase', 'text': 'عبرت الطيور المحيط البعيد.', 'refs': [1]}]);
+      final reply = await svc(PipeAi(finalText: body), progress: p).answer(qc, mode: 'reasoning');
+      expect(reply.state, AnswerState.partial);
+      expect(reply.structured!.lead, contains('التغطية اللفظية'));
+      expect(p.stateOf(StageId.verify), StageState.partial);
     });
 
     test('a structured answer with a partial synthesis is documented in structure but still «partial», never complete', () async {
@@ -518,7 +567,7 @@ void main() {
         expect(find.byKey(Key('seg-$i')), findsOneWidget);
       }
       expect(find.textContaining('اكتملت الإجابة محليًا'), findsWidgets);
-      final chip = find.byKey(const Key('seg-ref-2-3'));
+      final chip = find.byKey(const Key('seg-ref-2-1'));
       await t.ensureVisible(chip);
       await t.tap(chip);
       await t.pump();
