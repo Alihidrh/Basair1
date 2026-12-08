@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:albaynat_true_rebuild/ai_answer_segments.dart';
+import 'package:albaynat_true_rebuild/ai_fidelity_policy.dart';
+import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/ai_pipeline_progress.dart';
 import 'package:albaynat_true_rebuild/answer_segments_view.dart';
 import 'package:albaynat_true_rebuild/database.dart';
@@ -359,7 +361,8 @@ void main() {
       await root.delete(recursive: true);
     });
 
-    LocalAiService svc(PipeAi ai, {bool structured = true, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp}) => LocalAiService(store, ai,
+    LocalAiService svc(PipeAi ai, {bool structured = true, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
+        options: AiOptions(fidelity: fidelity),
         readerSetup: () async => EvidenceReaderSetup(operation: localOp(), planQuestion: false, config: small),
         supplementary: supp ?? const SupplementaryConfig(),
         synthesis: synth ? cfg2 : null,
@@ -452,6 +455,31 @@ void main() {
       expect(p.stateOf(StageId.verify), StageState.partial);
     });
 
+    test('IA-29 switches verification outcome and reaches reader, map, and final answer', () async {
+      final raw = answerJson();
+      final organized = PipeAi(finalText: raw);
+      final ok = await svc(organized, fidelity: FidelityPolicy.organized).answer(qc, mode: 'reasoning');
+      expect(ok.state, AnswerState.complete);
+      final faithful = PipeAi(finalText: raw);
+      final progress = PipelineProgress()..start('reasoning');
+      final refused = await svc(faithful, fidelity: FidelityPolicy.faithful, progress: progress).answer(qc, mode: 'reasoning');
+      expect(refused.structured!.failure!.code, SegmentFailureCode.fidelityPolicy);
+      expect(refused.state, AnswerState.undocumented, reason: 'the same otherwise valid inference is rejected in faithful transfer');
+      expect(progress.stateOf(StageId.verify), StageState.failed);
+      final systemPrompts = faithful.allPrompts.map((messages) => messages.first['content']!);
+      expect(systemPrompts.any((text) => text.contains(FidelityPolicy.faithful.readerRule)), isTrue);
+      expect(systemPrompts.any((text) => text.contains(FidelityPolicy.faithful.synthesisRule)), isTrue);
+      expect(faithful.finalPrompts.single.first['content'], contains(FidelityPolicy.faithful.answerRule));
+    });
+
+    test('IA-29 expanded quotation does not accept paraphrase alone', () async {
+      final raw = json([{'kind': 'paraphrase', 'text': 'تجب الزكاة في أموال مخصوصة.', 'refs': [1]}]);
+      final refused = await svc(PipeAi(finalText: raw), fidelity: FidelityPolicy.expandedQuotes).answer(qc, mode: 'analysis');
+      expect(refused.structured!.failure!.code, SegmentFailureCode.fidelityPolicy);
+      final accepted = await svc(PipeAi(finalText: answerJson()), fidelity: FidelityPolicy.expandedQuotes).answer(qc, mode: 'analysis');
+      expect(accepted.structured!.segments.first.quoteMatched, isTrue);
+    });
+
     test('a structured answer with a partial synthesis is documented in structure but still «partial», never complete', () async {
       final ai = PipeAi(finalText: answerJson());
       final p = PipelineProgress()..start('analysis');
@@ -542,7 +570,7 @@ void main() {
       await t.pump();
     }
 
-    Future<List<AiSource>> pageRun(WidgetTester t, PipeAi ai, String mode, {AiSource? Function()? probe}) async {
+    Future<List<AiSource>> pageRun(WidgetTester t, PipeAi ai, String mode, {AiSource? Function()? probe, FidelityPolicy? fidelity}) async {
       final opened = <AiSource>[];
       t.view.physicalSize = const Size(1024, 1100);
       t.view.devicePixelRatio = 1;
@@ -552,12 +580,33 @@ void main() {
       await tick(t);
       t.widget<DropdownButton<String>>(find.byKey(const Key('ai-mode'))).onChanged!(mode);
       await t.pump();
+      if (fidelity != null) {
+        await t.tap(find.byKey(const Key('ai-fidelity')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(Key('ai-fidelity-${fidelity.wire}')));
+        await tick(t);
+        await t.pumpAndSettle();
+      }
       await t.enterText(find.byKey(const Key('ai-question')), qc);
       await t.tap(find.byKey(const Key('ai-send')));
       await tick(t, 70);
       await t.pumpAndSettle();
       return opened;
     }
+
+    testWidgets('IA-29 page exposes a deep-mode picker and persists its choice separately from grounding', (t) async {
+      final ai = PipeAi(finalText: answerJson());
+      await pageRun(t, ai, 'reasoning', fidelity: FidelityPolicy.expandedQuotes);
+      expect(find.text('الالتزام بنصوص المكتبة: اقتباسات موسعة'), findsOneWidget);
+      expect(ai.finalPrompts.single.first['content'], contains(FidelityPolicy.expandedQuotes.answerRule));
+      final rows = await t.runAsync(() => db.db.query('local_meta', where: 'key=?', whereArgs: ['ai_performance']));
+      final saved = AiOptions.fromJson(jsonDecode(rows!.single['value'] as String) as Map<String, dynamic>);
+      expect(saved.fidelity, FidelityPolicy.expandedQuotes);
+      expect(saved.grounding, 'library');
+      await t.runAsync(() => db.db.delete('local_meta', where: 'key=?', whereArgs: ['ai_performance']));
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+    });
 
     testWidgets('page: a documented structured answer shows the four kinds with references under each segment; tapping one opens the exact original paragraph; the stored row keeps the segments', (t) async {
       final opened = await pageRun(t, PipeAi(finalText: answerJson()), 'reasoning');

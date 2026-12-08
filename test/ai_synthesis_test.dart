@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/ai_engine_adapter.dart';
 import 'package:albaynat_true_rebuild/ai_evidence_reader.dart';
+import 'package:albaynat_true_rebuild/ai_fidelity_policy.dart';
 import 'package:albaynat_true_rebuild/ai_model_registry.dart';
 import 'package:albaynat_true_rebuild/ai_operation_mode.dart';
 import 'package:albaynat_true_rebuild/ai_question_plan.dart';
@@ -610,6 +611,14 @@ void main() {
       expect(tight.sources.length, 1);
       expect(tight.left.length, 3, reason: 'still in the ledger, only outside this prompt');
       expect(tight.axisBlock, big.axisBlock);
+
+      final defaultBlockOnly = composeSynthesis(r, block, measure);
+      final fidelityBlockOnly = composeSynthesis(r, block, measure, fidelity: FidelityPolicy.expandedQuotes);
+      expect(defaultBlockOnly.axisBlock, isNotEmpty);
+      expect(fidelityBlockOnly.axisBlock, isEmpty, reason: 'the model summary cannot consume the original text reserve');
+      expect(fidelityBlockOnly.sources.first.candidate.segmentId, defaultBlockOnly.sources.first.candidate.segmentId);
+      expect(fidelityBlockOnly.extraReasons, isNotEmpty);
+      expect(r.usable.length, 4, reason: 'the policy never deletes original evidence');
 
       final none = composeSynthesis(r, 5, measure);
       expect(none.axisBlock, isEmpty);

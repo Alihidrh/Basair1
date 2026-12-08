@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:io';
 
+import 'ai_fidelity_policy.dart';
+
 /// Performance choices do not alter the embedding model or invalidate V9 data.
 class AiOptions {
   const AiOptions({
@@ -10,6 +12,7 @@ class AiOptions {
     this.rerankCandidates = 32,
     this.analysisTokens = 1024,
     this.grounding = 'library',
+    this.fidelity = FidelityPolicy.off,
     this.retrieval = 'hybrid',
     this.temperature = .1,
     this.minSimilarity = .25,
@@ -26,6 +29,7 @@ class AiOptions {
   });
   final String profile, grounding, retrieval, chatModel;
   final bool reranking;
+  final FidelityPolicy fidelity;
   final int rerankCandidates, analysisTokens;
   bool get usesJais => chatModel == 'jais3';
 
@@ -71,6 +75,7 @@ class AiOptions {
       : threads.clamp(1, 32);
   Map<String, dynamic> toJson() => {
     'grounding': grounding,
+    'fidelity': fidelity.wire,
     'retrieval': retrieval,
     'temperature': temperature,
     'minSimilarity': minSimilarity,
@@ -104,6 +109,7 @@ class AiOptions {
       rerankCandidates: number('rerankCandidates', 32, 8, 64),
       analysisTokens: number('analysisTokens', 1024, 256, 2048),
       grounding: json['grounding'] == 'evidence' ? 'evidence' : 'library',
+      fidelity: FidelityPolicy.parse(json['fidelity']),
       retrieval: json['retrieval'] == 'semantic' ? 'semantic' : 'hybrid',
       temperature: ((json['temperature'] as num?)?.toDouble() ?? .1).clamp(
         0,

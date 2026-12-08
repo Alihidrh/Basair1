@@ -135,6 +135,7 @@ enum SegmentFailureCode {
   missingInferenceRefs,
   inlineCitation,
   corpusChanged,
+  fidelityPolicy,
 }
 
 class SegmentFailure {
@@ -165,6 +166,7 @@ class SegmentFailure {
       SegmentFailureCode.missingInferenceRefs => 'استنتاج بلا مراجع',
       SegmentFailureCode.inlineCitation => 'استشهاد رقمي داخل نص المقطع',
       SegmentFailureCode.corpusChanged => 'تغيرت المكتبة بعد جمع الأدلة',
+      SegmentFailureCode.fidelityPolicy => 'لم يتحقق أسلوب الالتزام بنصوص المكتبة',
     };
     return '$head${segment == null ? '' : ' (المقطع ${segment! + 1})'}: $detail';
   }

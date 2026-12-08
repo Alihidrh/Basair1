@@ -25,6 +25,7 @@ import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
 import 'local_ai_chat.dart';
 import 'ai_pipeline_progress.dart';
+import 'ai_fidelity_policy.dart';
 import 'ai_answer_segments.dart';
 import 'answer_segments_view.dart';
 import 'ai_pipeline_setup.dart';
@@ -204,7 +205,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await refresh();
     if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;});
   }
-  Map<String,dynamic> conversationContext()=>{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}};
+  Map<String,dynamic> conversationContext()=>{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','fidelity','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}};
   Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,conversationContext());}
   Future<void> selectSources() async {
     if(busy||!ready)return;
@@ -539,6 +540,34 @@ class _LocalAiPageState extends State<LocalAiPage> {
     ]))));}
     return ListView.builder(controller:scroll,padding:const EdgeInsets.symmetric(horizontal:10,vertical:8),itemCount:messages.length+(partialText.isNotEmpty?1:0),itemBuilder:(_,i)=>i<messages.length?messageCard(messages[i]):messageCard({'role':'assistant','content':partialText},live:true));
   }
+  Future<void> changeFidelity(FidelityPolicy policy) async {
+    if(busy||!ready||options.fidelity==policy)return;
+    await run(() async {
+      final next=AiOptions.fromJson({...options.toJson(),'fidelity':policy.wire});
+      await widget.library.db.insert('local_meta',{'key':'ai_performance','value':jsonEncode(next.toJson())},conflictAlgorithm:ConflictAlgorithm.replace);
+      if(!mounted)return;
+      options=next;
+      resumable=null;
+      buildService();
+      await persistContext();
+      updateStatus(policy.enabled?'أسلوب الالتزام بنصوص المكتبة: ${policy.label}':'أُوقف وضع الالتزام بنصوص المكتبة. لم تتغير مرجعية الإجابة.');
+    });
+  }
+
+  Widget fidelityPicker()=>Align(alignment:AlignmentDirectional.centerStart,
+    child:PopupMenuButton<FidelityPolicy>(
+      key:const Key('ai-fidelity'),enabled:ready&&!busy,tooltip:'الالتزام بنصوص المكتبة',
+      initialValue:options.fidelity,onSelected:changeFidelity,
+      itemBuilder:(_)=>[
+        for(final policy in FidelityPolicy.values)
+          CheckedPopupMenuItem<FidelityPolicy>(key:Key('ai-fidelity-${policy.wire}'),
+            value:policy,checked:policy==options.fidelity,child:Text(policy.label)),
+      ],
+      child:Padding(padding:const EdgeInsets.symmetric(vertical:6,horizontal:4),
+        child:Text('الالتزام بنصوص المكتبة: ${options.fidelity.enabled?options.fidelity.label:'متوقف'}',
+          style:const TextStyle(color:basairAccent,fontWeight:FontWeight.w600))),
+    ));
+
   Widget composer()=>Container(key:const Key('ai-composer'),margin:const EdgeInsets.fromLTRB(10,4,10,6),padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:originalCard,borderRadius:BorderRadius.circular(12),border:Border.all(color:basairBorder)),child:Material(color:Colors.transparent,child:Column(mainAxisSize:MainAxisSize.min,children:[
     Row(children:[const Icon(Icons.tune,size:18,color:basairAccent),const SizedBox(width:8),Expanded(child:DropdownButtonHideUnderline(child:DropdownButton<String>(key:const Key('ai-mode'),value:mode,isExpanded:true,isDense:true,items:const [
       DropdownMenuItem(value:'chat',child:Text('محادثة مع المكتبة')),DropdownMenuItem(value:'semantic',child:Text('بحث دلالي — عرض المقاطع')),
@@ -546,7 +575,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
       DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة')),
     ],onChanged:busy?null:(v)=>setState(()=>mode=v!)))),const SizedBox(width:8),
       FilledButton(key:const Key('ai-send'),onPressed:busy||!ready?null:send,style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8)),child:const Row(mainAxisSize:MainAxisSize.min,children:[Text('إرسال'),SizedBox(width:6),Icon(Icons.arrow_upward,size:19)])),
-    ]),const SizedBox(height:8),
+    ]),
+    if(mode=='analysis'||mode=='reasoning')fidelityPicker(),
+    const SizedBox(height:8),
     TextField(key:const Key('ai-question'),controller:question,enabled:!busy,minLines:1,maxLines:3,style:const TextStyle(fontSize:18),decoration:const InputDecoration(hintText:'اكتب سؤالك أو مهمتك هنا… حتى 3000 حرف',border:InputBorder.none,enabledBorder:InputBorder.none,fillColor:Colors.white)),
     ExpansionTile(dense:true,minTileHeight:32,visualDensity:VisualDensity.compact,tilePadding:const EdgeInsets.symmetric(horizontal:4),title:const Text('إرفاق نص أو محادثة للتحليل',style:TextStyle(fontSize:13)),children:[
       TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص هنا — حتى 60000 حرف؛ يُحفظ مع السؤال')),
