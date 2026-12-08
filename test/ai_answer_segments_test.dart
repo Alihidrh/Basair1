@@ -245,7 +245,7 @@ void main() {
       expect(SegmentKind.values.where((k) => k.isQuotation), [SegmentKind.quote]);
       expect(SegmentKind.bridge.provenance, contains('وليس من المصدر'));
       expect(SegmentKind.inference.provenance, contains('وليس من المصدر'));
-      expect(SegmentKind.quote.provenance, contains('لم تُفحص حرفيته'), reason: 'IA-30 will check it; IA-28 does not claim it');
+      expect(SegmentKind.quote.provenance, contains('لم يُطابق بعد'), reason: 'Unverified and legacy quotes must not claim literal matching');
     });
   });
 

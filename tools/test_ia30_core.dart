@@ -1,4 +1,8 @@
+// Relative imports let Dart run this tool before Flutter dependencies are set up.
+// ignore_for_file: avoid_relative_lib_imports
+
 import 'dart:convert';
+import 'dart:io' show stdout;
 
 import '../lib/ai_answer_segments.dart';
 import '../lib/ai_answer_text_verifier.dart';
@@ -36,8 +40,9 @@ AnswerTextCheck _check(
   List<AiSource> sources = _sources,
 ]) {
   final parsed = parseAnswerSegments(jsonEncode({'segments': xs}), sources);
-  if (!parsed.ok)
+  if (!parsed.ok) {
     throw StateError('invalid test fixture: ${parsed.failure!.message}');
+  }
   return verifyAnswerText(parsed.answer!, sources);
 }
 
@@ -166,19 +171,18 @@ final ia30CoreCases = <String, void Function()>{
       );
     }
     _expect(
-      _check([_segment('bridge', 'الربط التحليلي يؤكد وجود فرق.')])
-          .failures
-          .isEmpty,
+      _check([
+        _segment('bridge', 'الربط التحليلي يؤكد وجود فرق.'),
+      ]).failures.isEmpty,
       'neutral analysis was rejected',
     );
   },
   'inference needs sources and numeric citations cannot be hidden in prose':
       () {
         _expect(
-          _check([_segment('inference', 'فرق في الإلزام')])
-                  .failures
-                  .single
-                  .code ==
+          _check([
+                _segment('inference', 'فرق في الإلزام'),
+              ]).failures.single.code ==
               SegmentFailureCode.missingInferenceRefs,
           'unsourced inference passed',
         );
@@ -245,7 +249,7 @@ final ia30CoreCases = <String, void Function()>{
 void main() {
   for (final entry in ia30CoreCases.entries) {
     entry.value();
-    print('PASS ${entry.key}');
+    stdout.writeln('PASS ${entry.key}');
   }
-  print('${ia30CoreCases.length} IA-30 core checks passed.');
+  stdout.writeln('${ia30CoreCases.length} IA-30 core checks passed.');
 }

@@ -113,7 +113,7 @@ class AnswerSegment {
   }
 
   /// Plain-text form (history, copy): the kind label first, the reference numbers right after the text.
-  String get plain => '${displayLabel}: ${kind.isQuotation ? '«$text»' : text}${[for (final r in refs) ' [${r.number}]'].join()}';
+  String get plain => '$displayLabel: ${kind.isQuotation ? '«$text»' : text}${[for (final r in refs) ' [${r.number}]'].join()}';
 }
 
 enum SegmentFailureCode {
