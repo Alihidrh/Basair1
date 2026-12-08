@@ -1,12 +1,32 @@
 name: Verify Windows release manually
 
 # Owner-operated recovery path for low-memory development sandboxes.
-# No push/PR trigger, publishing, deployment, or inference/model download.
+# Builds on relevant plan/fix pushes or explicit dispatch. No publishing,
+# deployment, inference, or model download.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - plan/integrated-ai-two-track-plan
+      - fix/ia27-windows-verification
+    paths:
+      - lib/**
+      - test/**
+      - windows/**
+      - pubspec.yaml
+      - pubspec.lock
+      - dart_test.yaml
+      - tools/build_windows.ps1
+      - tools/verify_windows_release.ps1
+      - tests/check_windows_release.ps1
+      - .github/workflows/windows-verify.yml
 
 permissions:
   contents: read
+
+concurrency:
+  group: windows-verify-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
