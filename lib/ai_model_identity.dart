@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:crypto/crypto.dart';
 
 class WeightCancelled implements Exception {
@@ -85,10 +86,19 @@ class _DigestSink implements Sink<Digest> {
 /// Runs in a separate isolate: neither hashing nor file reads occupy the UI.
 Future<void> _hashWorker((SendPort, List<String>) request) async {
   final (send, paths) = request;
+  final abort = ReceivePort();
+  var cancelled = false;
+  abort.listen((_) => cancelled = true);
+  send.send(['ready', abort.sendPort]);
+  void check() {
+    if (cancelled) throw WeightCancelled();
+  }
+
   try {
     final before = <FileStat>[];
     var total = 0, done = 0;
     for (final path in paths) {
+      check();
       if (await FileSystemEntity.type(path, followLinks: false) !=
           FileSystemEntityType.file) {
         throw FileSystemException('ملف أوزان عادي غير متاح', path);
@@ -108,11 +118,14 @@ Future<void> _hashWorker((SendPort, List<String>) request) async {
       final sink = sha256.startChunkedConversion(digest);
       var count = 0;
       try {
+        check();
         while (count < before[i].size) {
+          check();
           final remaining = before[i].size - count;
           final chunk = await reader.read(
             remaining < 262144 ? remaining : 262144,
           );
+          check();
           if (chunk.isEmpty) {
             throw const FormatException('تقلص ملف الأوزان أثناء الفحص');
           }
@@ -141,10 +154,13 @@ Future<void> _hashWorker((SendPort, List<String>) request) async {
         throw const FormatException('تغير أحد الأجزاء قبل انتهاء الفحص');
       }
     }
+    check();
     send.send(['progress', done, total]);
     send.send(['result', parts]);
   } catch (e) {
     send.send(['failure', e.toString()]);
+  } finally {
+    abort.close();
   }
 }
 
@@ -161,29 +177,26 @@ Future<WeightIdentity> hashModelWeights(
   }
   final output = ReceivePort(), errors = ReceivePort(), exits = ReceivePort();
   final result = Completer<WeightIdentity>();
+  final spawned = Completer<void>(), exited = Completer<void>();
   Isolate? worker;
+  SendPort? abort;
   Timer? exitTimer;
-  void cleanup() {
-    control._abort = null;
-    exitTimer?.cancel();
-    worker?.kill(priority: Isolate.immediate);
-    output.close();
-    errors.close();
-    exits.close();
-  }
 
   void fail(Object error) {
-    if (!result.isCompleted) {
-      result.completeError(error);
-      cleanup();
-    }
+    if (!result.isCompleted) result.completeError(error);
+    abort?.send(null);
   }
 
   control._abort = () => fail(WeightCancelled());
   output.listen((dynamic value) {
-    if (result.isCompleted) return;
     try {
       final message = value as List;
+      if (message[0] == 'ready') {
+        abort = message[1] as SendPort;
+        if (result.isCompleted) abort!.send(null);
+        return;
+      }
+      if (result.isCompleted) return;
       if (message[0] == 'progress') {
         onProgress?.call(message[1] as int, message[2] as int);
       } else if (message[0] == 'result') {
@@ -191,16 +204,17 @@ Future<WeightIdentity> hashModelWeights(
           fail(WeightCancelled());
           return;
         }
-        final identity = WeightIdentity(
-          (message[1] as List)
-              .map(
-                (v) => WeightPart.fromJson(Map<String, dynamic>.from(v as Map)),
-              )
-              .toList(),
-          DateTime.now().toUtc(),
+        result.complete(
+          WeightIdentity(
+            (message[1] as List)
+                .map(
+                  (v) =>
+                      WeightPart.fromJson(Map<String, dynamic>.from(v as Map)),
+                )
+                .toList(),
+            DateTime.now().toUtc(),
+          ),
         );
-        result.complete(identity);
-        cleanup();
       } else {
         fail(FormatException(message[1] as String));
       }
@@ -212,13 +226,34 @@ Future<WeightIdentity> hashModelWeights(
     (dynamic value) => fail(StateError('تعطل عامل فحص الأوزان: $value')),
   );
   exits.listen((_) {
-    exitTimer = Timer(
-      const Duration(milliseconds: 100),
-      () => fail(StateError('توقف عامل فحص الأوزان قبل اكتمال النتيجة')),
-    );
+    if (!exited.isCompleted) exited.complete();
+    // Messages sent over separate ports may arrive in a different order.
+    exitTimer = Timer(const Duration(milliseconds: 100), () {
+      if (!result.isCompleted) {
+        fail(StateError('توقف عامل فحص الأوزان قبل اكتمال النتيجة'));
+      }
+    });
   });
-  // Do not await spawn before returning the guarded result: cancellation during
-  // spawn must already have a listener, and a late worker must be killed.
+  // Attach the result listener before spawn can complete or cancellation fires.
+  // Completion includes worker shutdown: Windows must release the file handles
+  // before a caller moves/deletes weights or starts another verification.
+  final guarded = result.future.whenComplete(() async {
+    control._abort = null;
+    await spawned.future;
+    abort?.send(null);
+    final fallback = Timer(const Duration(seconds: 5), () {
+      worker?.kill(priority: Isolate.immediate);
+    });
+    try {
+      if (worker != null) await exited.future;
+    } finally {
+      fallback.cancel();
+      exitTimer?.cancel();
+      output.close();
+      errors.close();
+      exits.close();
+    }
+  });
   unawaited(
     Isolate.spawn(
       _hashWorker,
@@ -228,14 +263,15 @@ Future<WeightIdentity> hashModelWeights(
     ).then<void>(
       (isolate) {
         worker = isolate;
-        if (result.isCompleted) isolate.kill(priority: Isolate.immediate);
+        spawned.complete();
       },
       onError: (Object error, StackTrace stack) {
+        spawned.complete();
         fail(error);
       },
     ),
   );
-  return result.future.whenComplete(cleanup);
+  return guarded;
 }
 
 /// These pins are the existing shipped models, not a generic capability table.

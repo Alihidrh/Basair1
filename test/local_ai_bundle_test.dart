@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/ai_retrieval.dart';
@@ -105,18 +106,18 @@ void main() {
       jaisModelFile: '../نماذج عربية/JAIS.gguf',
       options: const AiOptions(chatModel: 'jais3'),
     );
-    expect(e.embeddingPath, '/portable/نماذج عربية/embedding.gguf');
-    expect(e.chatPath, '/portable/نماذج عربية/JAIS.gguf');
+    expect(e.embeddingPath, p.normalize('/portable/نماذج عربية/embedding.gguf'));
+    expect(e.chatPath, p.normalize('/portable/نماذج عربية/JAIS.gguf'));
     expect(
       e.enginePath('embedding', 'cpu'),
-      '/portable/Basair/محركات قديمة/cpu.exe',
+      p.normalize('/portable/Basair/محركات قديمة/cpu.exe'),
     );
     expect(
       e.enginePath('chat', 'cpu'),
-      '/portable/Basair/محركات حديثة/cpu.exe',
+      p.normalize('/portable/Basair/محركات حديثة/cpu.exe'),
     );
-    expect(e.enginePath('reranker', 'vulkan'), '/disk2/gpu.exe');
-    expect(e.directory.path, '/portable/Basair/ai');
+    expect(e.enginePath('reranker', 'vulkan'), p.normalize('/disk2/gpu.exe'));
+    expect(e.directory.path, p.normalize('/portable/Basair/ai'));
   });
   test(
     'missing explicit engine does not silently fall back or launch',
@@ -191,7 +192,7 @@ void main() {
       final restarted = LocalAiEngine(
         paths: AiLocalPaths.fromJson(jsonDecode(saved) as Map<String, dynamic>),
       );
-      expect(restarted.embeddingPath, '${moved.path}/embedding.gguf');
+      expect(restarted.embeddingPath, p.join(moved.path, 'embedding.gguf'));
       expect(
         await File(restarted.embeddingPath).readAsString(),
         'GGUF fixture',
@@ -224,7 +225,7 @@ void main() {
         options: const AiOptions(chatModel: 'jais3', gpuLayers: 0),
       );
       expect(e.chatPath, endsWith('Jais-3-7B-Q4_K_M.gguf'));
-      expect(e.embeddingPath, endsWith('models/embedding.gguf'));
+      expect(e.embeddingPath, endsWith(p.join('models', 'embedding.gguf')));
       expect(e.enginePath('chat', 'cpu'), contains('engine-modern'));
       expect(e.enginePath('reranker', 'cpu'), contains('engine-modern'));
       expect(
@@ -361,11 +362,11 @@ void main() {
               ? AiLocalPaths(modernCpu: serverFile.path)
               : const AiLocalPaths(),
           launchProcess: (exe, args, cwd, env) async {
-            expect(exe, serverFile.path);
-            expect(cwd, serverFile.parent.path);
+            expect(exe, p.normalize(serverFile.path));
+            expect(cwd, p.normalize(serverFile.parent.path));
             expect(
               args[args.indexOf('--model') + 1],
-              '${dir.path}/models/reranker.gguf',
+              p.join(dir.path, 'models', 'reranker.gguf'),
             );
             process = RankProcess(args)..secret = env['LLAMA_API_KEY'];
             await process!.begin();

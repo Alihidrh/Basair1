@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -102,7 +103,7 @@ void main(){
       await old.rawInsert("INSERT OR REPLACE INTO local_meta(key,value) VALUES('basair_migration_test','WAL committed')");
       expect(await File('${file.path}-wal').exists(),isTrue);
       migrated=await LibraryDatabase.open(supportDirectory:temp);
-      expect(migrated.databasePath,endsWith('/Basair/basair.sqlite'));
+      expect(migrated.databasePath,endsWith(p.join('Basair', 'basair.sqlite')));
       expect((await migrated.db.rawQuery("SELECT value FROM local_meta WHERE key='basair_migration_test'")).single['value'],'WAL committed');
       expect((await migrated.db.query('ai_vectors')).length,(await db.db.query('ai_vectors')).length);
       expect((await migrated.db.query('ai_sessions')).length,(await db.db.query('ai_sessions')).length);

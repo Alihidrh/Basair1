@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/ollama_dispatch_journal.dart';
@@ -195,7 +196,7 @@ void main() {
         () async {
       final folder = Directory('${root.path}/library-data');
       final located = ollamaDispatchJournalFile(folder);
-      expect(located.path, '${folder.path}/ollama_dispatch_journal.jsonl');
+      expect(located.path, p.join(folder.path, 'ollama_dispatch_journal.jsonl'));
       expect(ollamaDispatchJournalFileName, 'ollama_dispatch_journal.jsonl');
       expect(await folder.exists(), isFalse);
       expect(await located.exists(), isFalse);

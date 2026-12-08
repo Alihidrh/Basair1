@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -145,7 +146,8 @@ void main() {
     final result = hashModelWeights([f.path], control: token);
     token.cancel();
     await expectLater(result, throwsA(isA<WeightCancelled>()));
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    // Awaited cancellation must release the file immediately on Windows too.
+    await f.rename(p.join(root.path, 'cancelled-and-released'));
   });
   test('a failing progress subscriber aborts safely', () async {
     final f = await File('${root.path}/a').writeAsString('bytes');
@@ -157,6 +159,7 @@ void main() {
       ),
       throwsStateError,
     );
+    await f.rename(p.join(root.path, 'observer-failure-and-released'));
   });
   test(
     'tampered serialized identities and invalid part hashes are rejected',
@@ -230,7 +233,7 @@ void main() {
       );
       expect(relinked.id, old.id);
       expect(relinked.identity!.id, checked.identity!.id);
-      expect(relinked.paths, [moved.path]);
+      expect(relinked.paths, [p.normalize(moved.path)]);
       expect(await File(old.paths.single).exists(), isFalse);
     },
   );
@@ -343,10 +346,10 @@ void main() {
         },
       );
       expect(engine.embeddingPath, file.path);
-      expect(engine.rerankerPath, '${root.path}/rank.gguf');
+      expect(engine.rerankerPath, p.join(root.path, 'rank.gguf'));
       expect(
         engine.legacySecondPath,
-        '${root.path}/else/chat-00002-of-00002.gguf',
+        p.join(root.path, 'else', 'chat-00002-of-00002.gguf'),
       );
       await expectLater(engine.embed('سؤال'), throwsFormatException);
       expect(launches, 0);

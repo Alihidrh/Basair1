@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:path/path.dart' as p;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/database.dart';
@@ -11,9 +12,9 @@ void main() {
   test('Basair Windows identity resolves old libraries without copying or replacing data', () async {
     final root=await Directory('.test-data').createTemp('basair_paths_');
     try {
-      final legacy=Directory('${root.path}/albaynat_true_rebuild');
-      final packaged=Directory('${root.path}/com.example/albaynat_true_rebuild');
-      final branded=Directory('${root.path}/com.example/Basair');
+      final legacy=Directory(p.join(root.path, 'albaynat_true_rebuild'));
+      final packaged=Directory(p.join(root.path, 'com.example', 'albaynat_true_rebuild'));
+      final branded=Directory(p.join(root.path, 'com.example', 'Basair'));
       Future<File> marker(Directory support,String value) async {
         final folder=await Directory('${support.path}/AlbaynatFlutterRebuiltV6').create(recursive:true);
         return File('${folder.path}/albaynat.sqlite').writeAsString(value);

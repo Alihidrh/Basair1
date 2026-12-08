@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,7 +67,7 @@ Future<File> model(
   String name, {
   Map<String, Object> extra = const {},
 }) async {
-  final f = File('${root.path}/$name');
+  final f = File(p.normalize('${root.path}/$name'));
   await f.parent.create(recursive: true);
   return f.writeAsBytes(gguf(extra: extra));
 }

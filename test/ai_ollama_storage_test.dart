@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,6 +113,19 @@ void main() {
       'manifests': entries,
     }),
   );
+
+  test('referenced children use the guarded canonical path spelling', () async {
+    await writeList([await reference()]);
+    environment = await AiEnvironmentStore(db).save(
+      AiEnvironment(ollamaStorage: '${store.path}${Platform.pathSeparator}.'),
+      environment.raw,
+    );
+    snapshot = await local.snapshot();
+    final result = await audit();
+    expect(result.children, hasLength(1));
+    expect(result.manifests.keys.every((path) => path == p.normalize(path)), isTrue);
+    expect(result.matchedBlobs, 1);
+  });
 
   test(
     'fresh blob and GGUF bytes match with actual manifest hash and no DB or file writes',
@@ -256,7 +270,7 @@ void main() {
       final r = await audit();
       expect(r.matchedBlobs, 1);
       expect(r.root, store.path);
-      expect(r.manifests.keys.single, manifest.path);
+      expect(r.manifests.keys.single, p.normalize(manifest.path));
       expect(r.local.registry.ollama!.endpoint, 'https://example.org');
     },
   );

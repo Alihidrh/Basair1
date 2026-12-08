@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+
 import 'ai_environment.dart';
 import 'ai_model_identity.dart';
 import 'ai_model_storage.dart';
@@ -300,7 +302,9 @@ class OllamaStorageService {
           if (j is! Map<String, dynamic>) {
             throw const FormatException('manifest ليس كائن JSON');
           }
-          manifests[path] = sha256.convert(bytes).toString();
+          // Use the same canonical spelling as the guarded snapshot, including
+          // Windows separators, so a verified child is not rejected by an alias.
+          manifests[before[key]!.$1] = sha256.convert(bytes).toString();
           parsed[key] = j;
         }
         // Validate every reference, even when its child file is already cached.
