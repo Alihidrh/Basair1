@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'local_ai_search.dart';
 import 'ai_scope.dart';
 import 'ai_runtime_identity.dart';
+import 'ai_answer_segments.dart' show StructuredAnswer;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -111,6 +112,10 @@ class LocalAiStore {
     await db.delete('ai_pending_vectors',where:'model<>?',whereArgs:[semanticModelId]);
     final cols=(await db.rawQuery('PRAGMA table_info(ai_sessions)')).map((r)=>r['name']).toSet();
     if(!cols.contains('context'))await db.execute("ALTER TABLE ai_sessions ADD COLUMN context TEXT NOT NULL DEFAULT '{}'");
+    // IA-28: the structured answer (typed segments / the parse failure) of a chat message, additive and nullable:
+    // existing rows and databases keep working and simply have no structured answer.
+    final messageCols=(await db.rawQuery('PRAGMA table_info(ai_messages)')).map((r)=>r['name']).toSet();
+    if(!messageCols.contains('structured'))await db.execute('ALTER TABLE ai_messages ADD COLUMN structured TEXT');
     await db.execute('CREATE TABLE IF NOT EXISTS ai_corpus_revision(id INTEGER PRIMARY KEY,value INTEGER NOT NULL)');
     await db.rawInsert('INSERT OR IGNORE INTO ai_corpus_revision VALUES(1,0)');
     for(final table in ['segments','documents','document_categories','category_nodes']){for(final event in ['INSERT','UPDATE','DELETE']){await db.execute('CREATE TRIGGER IF NOT EXISTS ai_corpus_${table}_$event AFTER $event ON $table BEGIN UPDATE ai_corpus_revision SET value=value+1 WHERE id=1; END');}}
@@ -302,7 +307,7 @@ class LocalAiStore {
   });
 
   Future<void> finishChatTurn(AiChatSnapshot pending, String content, {
-    List<AiSource> sources = const [], bool partial = false,
+    List<AiSource> sources = const [], bool partial = false, StructuredAnswer? structured,
     required void Function() checkCancelled,
   }) => db.transaction((tx) async {
     checkCancelled();
@@ -310,6 +315,7 @@ class LocalAiStore {
     await tx.insert('ai_messages', {'session_id': pending.session!,
       'role': partial ? 'assistant_partial' : 'assistant', 'content': content,
       'sources': jsonEncode(sources.map((s) => s.toJson()).toList()),
+      if (structured != null) 'structured': jsonEncode(structured.toJson()),
       'created_at': DateTime.now().toUtc().toIso8601String()});
     checkCancelled();
   });

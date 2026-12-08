@@ -17,6 +17,9 @@ enum AnswerState {
   unverified,
   /// The final generation did not finish; the evidence and axis summaries that did complete are kept.
   interrupted,
+  /// IA-28: the structured answer could not be parsed, or its segment structure / references failed verification.
+  /// «غير موثقة»: the raw model text and the evidence are kept for review, but it is never presented as documented.
+  undocumented,
 }
 
 /// The ONE place where the final answer state is normalised. A «complete» answer can never sit next to a verify stage
@@ -40,6 +43,7 @@ extension AnswerStateText on AnswerState {
         AnswerState.partial => 'جزئية غير مكتملة',
         AnswerState.unverified => 'غير معتمدة (لم تجتز فحص المراجع)',
         AnswerState.interrupted => 'لم يكتمل توليدها النهائي',
+        AnswerState.undocumented => 'غير موثقة (تعذّر تحليل بنية المقاطع أو التحقق من مراجعها)',
       };
 
   /// Marker stored in front of a non-approved chat turn (null for a complete answer).
@@ -48,6 +52,7 @@ extension AnswerStateText on AnswerState {
         AnswerState.partial => '[إجابة جزئية غير معتمدة كاملة — لم يكتمل التركيب أو الأدلة؛ ما اكتمل محفوظ]',
         AnswerState.unverified => '[إجابة غير معتمدة — لم تجتز فحص أرقام المراجع؛ المقاطع محفوظة للمراجعة]',
         AnswerState.interrupted => '[إجابة غير مكتملة وغير معتمدة — لم يكتمل التوليد النهائي؛ ما اكتمل محفوظ]',
+        AnswerState.undocumented => '[إجابة غير موثقة — تعذّر تحليل بنية المقاطع أو التحقق من مراجعها؛ النص والأدلة محفوظان للمراجعة فقط]',
       };
 
   /// Message the page shows after a finished run.
@@ -56,6 +61,7 @@ extension AnswerStateText on AnswerState {
         AnswerState.partial => 'الإجابة جزئية وغير مكتملة (التركيب أو الأدلة ناقصة)؛ حُفظت مُعلَّمة غير معتمدة مع ما اكتمل من الأدلة. راجع مراحل التنفيذ.',
         AnswerState.unverified => 'الإجابة غير معتمدة: لم تجتز فحص أرقام المراجع؛ حُفظت مُعلَّمة مع المقاطع للمراجعة. راجع مراحل التنفيذ.',
         AnswerState.interrupted => 'لم تكتمل الإجابة النهائية؛ حُفظ ما اكتمل من الأدلة والملخصات مُعلَّمًا غير مكتمل. راجع مراحل التنفيذ.',
+        AnswerState.undocumented => 'الإجابة غير موثقة: تعذّر تحليل بنية المقاطع أو التحقق من مراجعها؛ حُفظ نص النموذج والأدلة مُعلَّمين غير موثقين. راجع مراحل التنفيذ.',
       };
 }
 
@@ -209,6 +215,7 @@ class PipelineProgress {
       AnswerState.partial => 'إجابة جزئية غير مكتملة؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
       AnswerState.unverified => 'إجابة غير معتمدة: لم تجتز فحص أرقام المراجع؛ عُرضت المقاطع ($sources) للمراجعة',
       AnswerState.interrupted => 'لم يكتمل التوليد النهائي؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
+      AnswerState.undocumented => 'إجابة غير موثقة: فشل تحليل المقاطع المهيكلة أو التحقق من مراجعها؛ عُرضت الأدلة ($sources) للمراجعة',
     };
     onChange?.call();
     return effective;

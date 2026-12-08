@@ -155,6 +155,15 @@ OperationPlan allExternalOp() {
   return resolveOperation(reg, OperationSettings());
 }
 
+/// IA-28: the page asks analysis / reasoning for the structured segment format, so page tests that expect an APPROVED
+/// analysis script a valid structured output (the service-level tests keep `structuredAnswers` off and the old free text).
+final structuredFinal = jsonEncode({
+  'segments': [
+    {'kind': 'paraphrase', 'text': 'تحليل موثق', 'refs': [1]},
+    {'kind': 'inference', 'text': 'استنتاج من الأدلة', 'refs': [1]},
+  ]
+});
+
 Map<StageId, StageState> states(PipelineProgress p) => {for (final s in p.stages) s.id: s.state};
 
 Future<void> saveRegistry(LibraryDatabase db) async {
@@ -1244,7 +1253,7 @@ void main() {
     }
 
     testWidgets('19 analysis from the page: the panel lists the nine real stages with the outcome each one reported; no percentage anywhere', (t) async {
-      final ai = PipeAi();
+      final ai = PipeAi(finalText: structuredFinal);
       await open(t, ai);
       expect(find.byKey(const Key('ai-stages')), findsNothing, reason: 'nothing is shown before a run');
       await ask(t, 'analysis', qc);
@@ -1337,7 +1346,7 @@ void main() {
     });
 
     testWidgets('21 page: a complete answer says «اكتملت الإجابة محليًا», the result stage is done and the stored row is «assistant»', (t) async {
-      final ai = PipeAi();
+      final ai = PipeAi(finalText: structuredFinal);
       await open(t, ai);
       await ask(t, 'analysis', qc);
       await tick(t, 60);
@@ -1353,7 +1362,7 @@ void main() {
     });
 
     testWidgets('21b page: synthesis disabled → never «اكتملت الإجابة محليًا»; partial status, partial result stage, «assistant_partial» row, the evidence still listed', (t) async {
-      final ai = PipeAi();
+      final ai = PipeAi(finalText: structuredFinal);
       await open(t, ai, settings: const PipelineSettings(supplementary: true, synthesis: false));
       await ask(t, 'analysis', qc);
       await tick(t, 60);
@@ -1372,7 +1381,7 @@ void main() {
       await close(t);
     });
 
-    testWidgets('21c page: failed reference check → «غير معتمدة» status, failed verify stage, partial result, «assistant_partial» row; sources stay', (t) async {
+    testWidgets('21c page (IA-28): analysis output without the structured format / without a reference → «غير موثقة» (replaces the IA-27 «غير معتمدة» for this path; quick chat keeps it, see 21d/D4): failed verify stage, partial result, «assistant_partial» row; sources stay', (t) async {
       final ai = PipeAi(finalText: 'تحليل بلا مرجع');
       await open(t, ai);
       await ask(t, 'analysis', qc);
@@ -1380,12 +1389,13 @@ void main() {
       await t.pumpAndSettle();
       await openStages(t);
       expect(find.textContaining('اكتملت الإجابة محليًا'), findsNothing);
-      expect(find.textContaining(AnswerState.unverified.pageStatus), findsWidgets);
+      expect(find.textContaining(AnswerState.undocumented.pageStatus), findsWidgets);
       expect(stageText(t, StageId.verify), contains('أخفقت'));
-      expect(stageText(t, StageId.result), contains('غير معتمدة'));
+      expect(stageText(t, StageId.result), contains('غير موثقة'));
       final rows = (await t.runAsync(() => lib.db.query('ai_messages', orderBy: 'id')))!;
       expect(rows.last['role'], 'assistant_partial');
-      expect(rows.last['content'].toString(), startsWith(AnswerState.unverified.chatPrefix!));
+      expect(rows.last['content'].toString(), startsWith(AnswerState.undocumented.chatPrefix!));
+      expect(find.byKey(const Key('seg-undocumented')), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.runAsync(() => lib.db.delete('ai_sessions'));
       await close(t);
@@ -1429,7 +1439,7 @@ void main() {
     }
 
     testWidgets('20b cancel from the page during the supplementary search: safe stop, finished stages keep their state, later stages stay «لم تبدأ», the question stays, and sending it again resumes without re-reading', (t) async {
-      final ai = PipeAi(gapGate: Completer<void>());
+      final ai = PipeAi(gapGate: Completer<void>(), finalText: structuredFinal);
       await open(t, ai);
       await ask(t, 'analysis', qc);
       await tick(t, 30);

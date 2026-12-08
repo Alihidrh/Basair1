@@ -25,6 +25,8 @@ import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
 import 'local_ai_chat.dart';
 import 'ai_pipeline_progress.dart';
+import 'ai_answer_segments.dart';
+import 'answer_segments_view.dart';
 import 'ai_pipeline_setup.dart';
 import 'ai_evidence_reader.dart' show EvidenceCheckpoints;
 import 'ai_runtime_identity.dart';
@@ -125,7 +127,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   void buildService() {
     // IA-27: analysis/reasoning get the reader (IA-24), the supplementary loop (IA-25) and the synthesis (IA-26);
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
-    service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,
+    service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
       readerSetup:()=>loadReaderSetup(widget.library.db),
       supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig);
     chat=LocalAiChat(store,service,onStatus:updateStatus);
@@ -490,6 +492,22 @@ class _LocalAiPageState extends State<LocalAiPage> {
       const Padding(padding:EdgeInsets.all(10),child:Row(children:[Icon(Icons.lock_outline,size:15,color:originalGold),SizedBox(width:8),Expanded(child:Text('بصائر • يعمل الذكاء على جهازك',style:TextStyle(color:basairMuted,fontSize:12)))])),
     ]))));
   }
+  /// IA-28: a structured answer is drawn as typed segments with the references under each one; a failed one shows the
+  /// «غير موثقة» banner above the saved text; any other message (user, quick chat, older rows) is the plain text as before.
+  List<Widget> answerBody(Map<String,Object?> message,{required bool user,required bool live,required List<AiSource> sources}) {
+    final content=message['content'].toString();
+    final plain=SelectableText(content,key:live?const Key('ai-live-text'):null,style:TextStyle(color:user?Colors.white:originalNavy,fontSize:18,height:1.55));
+    final structured=user||live?null:StructuredAnswer.decode(message['structured']);
+    if(structured==null)return [plain];
+    if(!structured.documented)return [AnswerSegmentsView.undocumentedBanner(structured.failure),plain];
+    // The state marker of a non-approved (e.g. partial) turn is the first line of the stored text: keep it visible.
+    final marker=message['role']=='assistant_partial'&&content.startsWith('[')&&content.contains('\n')?content.substring(0,content.indexOf('\n')):null;
+    return [
+      if(marker!=null)Padding(padding:const EdgeInsets.only(bottom:6),child:SelectableText(marker,key:const Key('ai-state-marker'),style:const TextStyle(color:Color(0xFFB02A25),fontSize:13,fontWeight:FontWeight.w700))),
+      if(structured.lead.trim().isNotEmpty)Padding(padding:const EdgeInsets.only(bottom:6),child:SelectableText(structured.lead,key:const Key('ai-answer-lead'),style:const TextStyle(color:Colors.black54,fontSize:12,height:1.4))),
+      AnswerSegmentsView(answer:structured,sources:sources,onOpen:busy?null:widget.onOpenSource),
+    ];
+  }
   Widget messageCard(Map<String,Object?> message,{bool live=false}) {
     final user=message['role']=='user';final sources=LocalAiService.messageSources(message['sources']);
     return Align(alignment:user?AlignmentDirectional.centerStart:AlignmentDirectional.centerEnd,child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:1040),child:Container(
@@ -498,7 +516,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       child:Material(color:Colors.transparent,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Row(children:[Icon(user?Icons.person_outline:Icons.auto_awesome,size:19,color:user?originalGold:basairAccent),const SizedBox(width:8),Expanded(child:Text(user?'أنت':live?'بصائر يكتب…':'بصائر',style:TextStyle(color:user?originalGold:basairAccent,fontSize:14,fontWeight:FontWeight.w700))),
           if(!live)IconButton(tooltip:'نسخ الرسالة',visualDensity:VisualDensity.compact,onPressed:()=>Clipboard.setData(ClipboardData(text:message['content'].toString())),icon:Icon(Icons.copy_outlined,size:17,color:user?originalGold:basairAccent))]),
-        const SizedBox(height:8),SelectableText(message['content'].toString(),key:live?const Key('ai-live-text'):null,style:TextStyle(color:user?Colors.white:originalNavy,fontSize:18,height:1.55)),
+        const SizedBox(height:8),...answerBody(message,user:user,live:live,sources:sources),
         if(sources.isNotEmpty)...[const SizedBox(height:8),const Divider(),Text('الأدلة والمراجع • ${sources.length} مقاطع',style:const TextStyle(color:basairAccent,fontSize:14,fontWeight:FontWeight.w700)),
           const Text('رقم المرجع والتشابه لا يضمنان صحة الاستنتاج.',style:TextStyle(fontSize:12,color:Colors.black54)),
           for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title}',style:const TextStyle(fontSize:15)),subtitle:Text('فقرة ${sources[n].sequence} • ${sources[n].score==0?'مطابقة لفظية':'تشابه دلالي ${sources[n].score.toStringAsFixed(3)}'}',style:const TextStyle(fontSize:12)),children:[

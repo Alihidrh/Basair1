@@ -135,6 +135,7 @@ class LocalAiChat {
         reply.state.chatPrefix == null ? reply.text : '${reply.state.chatPrefix}\n${reply.text}',
         sources: reply.sources,
         partial: !reply.state.approved,
+        structured: reply.structured,
         checkCancelled: () => _check(epoch),
       );
     } catch (_) {
