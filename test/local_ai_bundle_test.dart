@@ -192,7 +192,7 @@ void main() {
       final restarted = LocalAiEngine(
         paths: AiLocalPaths.fromJson(jsonDecode(saved) as Map<String, dynamic>),
       );
-      expect(restarted.embeddingPath, p.join(moved.path, 'embedding.gguf'));
+      expect(restarted.embeddingPath, p.normalize(p.join(moved.path, 'embedding.gguf')));
       expect(
         await File(restarted.embeddingPath).readAsString(),
         'GGUF fixture',
