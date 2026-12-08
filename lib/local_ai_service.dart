@@ -547,7 +547,7 @@ $citeRule${axisBlock.isEmpty?'':'\nملخصات المحاور في <axis_synthe
       final lead=hint.isEmpty?fullCoverage:'$fullCoverage\n\n$hint';
       final answer=StructuredAnswer(lead:lead,segments:result.answer.segments);
       final partial=unverified||weak.isNotEmpty;
-      progress?.end(StageId.verify,partial?StageState.partial:StageState.done,'${answer.segments.length} مقطعًا؛ فُحصت هوية المراجع وحرفية الاقتباس في متن الفقرة وقواعد نسبة الاستنتاج. لا يثبت الفحص صحة المعنى$coverageNote${hint.isEmpty?'':'؛ $hint'}');
+      progress?.end(StageId.verify,partial?StageState.partial:StageState.done,'${answer.segments.length} مقطعًا؛ فُحصت هوية المراجع وحرفية الاقتباس في متن الفقرة وقواعد نسبة الاستنتاج؛ هذا فحص نصّي، لا فحص صحة دلالة الاستشهاد أو أمانة إعادة الصياغة$coverageNote${hint.isEmpty?'':'؛ $hint'}');
       return AiReply('$lead\n\n${answer.plainText}',sources,lead,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:partial?AnswerState.partial:AnswerState.complete,structured:answer);
     }
     final bad=RegExp(r'\[(\d+)\]').allMatches(response).any((m){final n=int.parse(m[1]!);return n<1||n>sources.length;});
