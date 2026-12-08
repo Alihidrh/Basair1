@@ -1,0 +1,4 @@
+# Filesystem audit tests snapshot lexical ancestors, including the shared
+# fixture parent. Concurrent suites creating sibling fixtures cause valid
+# fail-closed rejections. Keep all tests enabled and run them sequentially.
+concurrency: 1
