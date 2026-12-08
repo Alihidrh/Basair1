@@ -15,7 +15,6 @@ import 'ai_engine_adapter.dart';
 import 'ai_pipeline_progress.dart';
 import 'ai_answer_segments.dart';
 import 'ai_answer_text_verifier.dart';
-import 'ai_fidelity_policy.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp;
 
 class AiReply {

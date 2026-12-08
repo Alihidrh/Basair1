@@ -617,8 +617,10 @@ void main() {
       }
       expect(find.textContaining('اكتملت الإجابة محليًا'), findsWidgets);
       final chip = find.byKey(const Key('seg-ref-2-1'));
-      await t.ensureVisible(chip);
-      await t.tap(chip);
+      await Scrollable.ensureVisible(t.element(chip), alignment: .35);
+      await t.pumpAndSettle();
+      expect(chip.hitTestable(), findsOneWidget);
+      await t.tap(chip.hitTestable());
       await t.pump();
       expect(opened.length, 1);
       expect(opened.single.documentId, isNotEmpty);
