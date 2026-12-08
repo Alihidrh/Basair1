@@ -14,7 +14,7 @@ import 'ai_question_plan.dart';
 import 'ai_engine_adapter.dart';
 import 'ai_pipeline_progress.dart';
 import 'ai_answer_segments.dart';
-import 'ai_answer_text_verifier.dart';
+import 'ai_answer_review.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp;
 
 class AiReply {
@@ -43,7 +43,11 @@ class AiReply {
 }
 
 class LocalAiService {
-  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary,this.synthesis,this.progress,this.structuredAnswers=false});
+  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary,this.synthesis,this.progress,this.structuredAnswers=false,this.review,this.reviewerFor});
+  final AnswerReviewConfig? review;
+  final ReviewAdapterFactory? reviewerFor;
+  AnswerReviewResult? lastReview;
+  EngineAdapter? _activeReviewer;
   /// IA-28: in analysis / reasoning (with evidence) ask the model for the structured segment format and verify it with
   /// [parseAnswerSegments]; a parse or verification failure makes the answer «غير موثقة». Off by default so every other
   /// caller keeps the free-text behaviour; the chat page turns it on. Quick chat, free chat and semantic lists never use it.
@@ -86,7 +90,7 @@ class LocalAiService {
   final void Function(String)? onStatus;
   bool _busy=false;
   int _epoch=0;
-  void cancel(){_epoch++;backend.cancel();}
+  void cancel(){_epoch++;backend.cancel();_activeReviewer?.cancel();}
   void _check(int epoch){if(epoch!=_epoch)throw AiCancelled();}
   Future<T> _exclusive<T>(Future<T> Function(int) action) async {
     if(_busy)throw StateError('توجد عملية ذكاء محلي جارية');
@@ -253,6 +257,7 @@ class LocalAiService {
   }
 
   Future<AiReply> _answerRun(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun})=>_exclusive((epoch) async {
+    lastReview=null;
     final query=question.trim();
     if(query.isEmpty||query.runes.length>3000)throw const FormatException('اكتب سؤالًا بين 1 و3000 حرف');
     if(analysisInput.runes.length>60000)throw const FormatException('حد النص المرفق 60000 حرف؛ قسّم المحادثة إلى جلسات أصغر');
@@ -284,6 +289,8 @@ class LocalAiService {
     }
     final revision=mode=='free'?null:(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
     EvidenceReading? reading;
+    EvidenceReaderSetup? setup;
+    final adapters=<String,EngineAdapter>{engineLlamaCpp:LlamaCppAdapter(backend)};
     SupplementaryResult? supplementaryResult;
     SynthesisResult? synthesisResult;
     ({TokenMeasure measure,int context,String mode,int checks})? synthMeasure;
@@ -309,7 +316,6 @@ class LocalAiService {
       // count decides what the model may see (replaces the old result-count cut).
       // IA-27: every stage below reports its real outcome to [progress]; an error in the two optional
       // stages (supplementary, synthesis) is recorded and the evidence already read is kept.
-      EvidenceReaderSetup? setup;
       try{setup=await readerSetup?.call();}
       on AiCancelled{rethrow;}
       catch(e){setup=null;issues.add('تعذّرت قراءة إسناد النماذج (${_short(e)})؛ قُرئت الأدلة بلا نموذج ولم يُغيَّر السجل ولا الإعدادات.');progress?.notice(issues.last);}
@@ -319,7 +325,7 @@ class LocalAiService {
       lastReading=null;lastSupplementary=null;lastSynthesis=null;
       final synthCfg=synthesis!=null&&synthesis!.enabled&&synthesis!.modes.contains(mode)?synthesis:null;
       // The local llama.cpp engine is always available as an adapter; a setup may add or override others.
-      final adapters=<String,EngineAdapter>{engineLlamaCpp:LlamaCppAdapter(backend),...?setup?.adapters};
+      adapters.addAll(setup?.adapters??{});
       progress?.begin(StageId.understand);
       _say('فهم السؤال وتخطيط البحث…');
       final modelPlan=setup!=null&&setup.planQuestion&&setup.operation!=null&&setup.planModes.contains(mode);
@@ -479,6 +485,8 @@ class LocalAiService {
         :'وُجد $pool مرشحًا لكن لم يبقَ منها ما يصلح للاستناد ($irrelevant صُنّف غير ذي صلة)';
       progress?.end(StageId.answer,StageState.skipped,'لا أدلة صالحة؛ لم يُولَّد نص إجابة');
       progress?.end(StageId.verify,StageState.skipped,'لا إجابة لفحصها');
+      progress?.end(StageId.review,StageState.skipped,'لا إجابة لمراجعتها');
+      progress?.end(StageId.correct,StageState.skipped,'لا مسودة لتصحيحها');
       return AiReply('$why. هذا يعني أن البحث لم يجد دليلًا، ولا يعني أن الدليل غير موجود في المكتبة: قد يكون خارج النطاق المختار أو خارج الفهرس بعد، أو بصياغة مختلفة عن السؤال.${counts.indexed<counts.total?' شغّل «فهرسة/استكمال المكتبة» ثم أعد السؤال،':''} أو غيّر الصياغة أو النطاق، أو اختر «دردشة عامة» التي لا تنسب إجاباتها إلى المكتبة.${issues.isEmpty?'':'\n${issues.map((i)=>'تنبيه: $i').join('\n')}'}',const [],fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:(mode=='analysis'||mode=='reasoning')?AnswerState.partial:AnswerState.complete);
     }
     final evidence=mode=='semantic'?'':[for(var i=0;i<shown.length;i++)'[${i+1}] المادة: ${shown[i].title}\nالتاريخ: ${shown[i].date}\nالفقرة: ${shown[i].sequence}${labels[i].isEmpty?'':'\nالتصنيف: ${labels[i]}'}\nالنص: ${evidenceTexts[i]}'].join('\n\n');
@@ -487,7 +495,7 @@ class LocalAiService {
       'free'=>'دردشة عامة محلية. لا تنسب معلومات للمكتبة دون مقطع مرفق، وصرّح بأن المعرفة العامة قد تكون غير دقيقة.',
       _=>'أجب عن السؤال بالاستناد إلى مقاطع المكتبة المتاحة.'};
     // IA-28: only analysis / reasoning with library evidence ask for (and verify) the structured segment format.
-    final structured=(structuredAnswers||fidelity.enabled)&&(mode=='analysis'||mode=='reasoning')&&sources.isNotEmpty;
+    final structured=(structuredAnswers||fidelity.enabled||review!=null)&&(mode=='analysis'||mode=='reasoning')&&sources.isNotEmpty;
     final citeRule=structured?structuredAnswerInstruction(sources.length):'استشهد فقط بأرقام [1] إلى [${sources.length}] عند الاستناد إلى المقاطع. لا تنشئ أسماء مصادر أو أرقامًا غير مرفقة.';
     final system='''أنت مساعد عربي محلي لتطبيق بصائر. $task
 ${groundingInstruction(options.grounding)}
@@ -498,15 +506,33 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
 ميّز النص الذي ألصقه المستخدم عن مكتبة التطبيق. المعرفة العامة ليست دليلًا من المكتبة. تجنب عرض بيانات شخصية غير لازمة.''';
     final prior=_history(documentIds==null?history:history.where((m)=>m['role']=='user').toList());
     final deepMode=mode=='analysis'||mode=='reasoning';
+    final reviewOn=structured&&review!=null;
+    if(!reviewOn) {
+      progress?.end(StageId.review,StageState.skipped,'دورة المراجعة غير مطلوبة في هذا المسار');
+      progress?.end(StageId.correct,StageState.skipped,'دورة التصحيح غير مطلوبة في هذا المسار');
+    }
+    final generationMessages=[
+      {'role':'system','content':system},...prior,
+      {'role':'user','content':'${axisBlock.isEmpty?'':'<axis_syntheses>\n$axisBlock\n</axis_syntheses>\n'}<library_data>\n$evidence\n</library_data>\n<user_conversation_data>\n$external\n</user_conversation_data>\nالسؤال الحالي: $query'},
+    ];
+    // Display-only reading/resume counters must not invalidate a saved draft.
+    final cacheMessages=[for(final m in generationMessages)
+      {...m,'content':m['content']!.replaceAll(fullCoverage,coverage)}];
+    final reviewSession=reviewOn?AnswerReviewSession(SynthesisCheckpoints(store.db),{
+      'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
+      'messages':cacheMessages,'sources':[for(final s in sources)s.toJson()],
+      'options':options.toJson(),'corrections':review!.corrections,
+      'reviewIdentity':setup?.reviewIdentity,
+      'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
+    },resume:resumeReadingRun!=null):null;
     progress?.begin(StageId.answer);
     _say('توليد الإجابة والتحليل محليًا…');
     var streamed='';
     String response;
     try {
-      response=await _generate([
-        {'role':'system','content':system},...prior,
-        {'role':'user','content':'${axisBlock.isEmpty?'':'<axis_syntheses>\n$axisBlock\n</axis_syntheses>\n'}<library_data>\n$evidence\n</library_data>\n<user_conversation_data>\n$external\n</user_conversation_data>\nالسؤال الحالي: $query'},
-      ],maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,onText:(t){streamed=t;onText?.call(t);});
+      Future<String> generate()=>_generate(generationMessages,maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,
+        onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});
+      response=reviewSession==null?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch));
     } on AiCancelled {rethrow;}
     catch(e) {
       if(epoch!=_epoch)throw AiCancelled();
@@ -515,6 +541,8 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
       if(!deepMode||reading==null||sources.isEmpty)rethrow;
       progress?.end(StageId.answer,StageState.failed,'تعذّر توليد الإجابة النهائية: ${_short(e)}');
       progress?.end(StageId.verify,StageState.skipped,'لا إجابة نهائية لفحصها');
+      progress?.end(StageId.review,StageState.skipped,'لم يكتمل التوليد النهائي');
+      progress?.end(StageId.correct,StageState.skipped,'لم تكتمل المسودة');
       timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
       return AiReply('$fullCoverage\n\nلم يكتمل توليد الإجابة النهائية (${_short(e)}). ما اكتمل محفوظ: ${sources.length} مقطعًا من الأدلة في قائمة المراجع${axisBlock.isEmpty?'':' وملخصات المحاور المركّبة'}. هذه ليست إجابة مكتملة.${axisBlock.isEmpty?'':'\n\nملخصات المحاور — ناتج تحليل آلي تحقق التطبيق من أرقام مراجعه فقط، لا من صحة الدلالة:\n$axisBlock'}${streamed.trim().isEmpty?'':'\n\nنص جزئي غير معتمد ولّده النموذج قبل الانقطاع:\n$streamed'}',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:AnswerState.interrupted);
     }
@@ -526,30 +554,117 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
     final unverified=deepMode&&(synthState==null||!synthState.ran||!synthState.complete);
     final coverageNote=deepMode?(synthState==null||synthState.skip!=null?'؛ فحص اكتمال المحاور لم يُجرَ':synthState.complete?'؛ فحص اكتمال المحاور اجتاز شروط التطبيق (لا يعني شمول المكتبة)':'؛ إجابة ناقصة: ${synthState.reasons.length} سببًا'):'';
     if(structured) {
+      if (reviewSession != null) {
+        _say('مراجعة الإجابة والتحقق قبل التسليم…');
+        final reviewed = await reviewAnswer(
+          question: query,
+          userInput: external,
+          draft: response,
+          sources: sources,
+          fidelity: fidelity,
+          requireCitation:
+              fidelity.enabled ||
+              (options.strictCitations && analysisInput.isEmpty),
+          synthesis: synthesisResult,
+          operation: setup?.operation,
+          adapters: adapters,
+          session: reviewSession,
+          config: review!,
+          correct: (messages) => _generate(
+            messages,
+            maxTokens: options.analysisTokens,
+            analysis: true,
+          ),
+          libraryUnchanged: () async =>
+              (await EvidenceCheckpoints(store.db).revision()) == revision,
+          checkCancelled: () => _check(epoch),
+          context: options.memorySafety ? 4096 : options.context,
+          outputTokens: options.analysisTokens,
+          tokens: backend is AiTokenBudgetBackend
+              ? backend as AiTokenBudgetBackend
+              : null,
+          reviewerFor: reviewerFor,
+          onAdapter: (value) => _activeReviewer = value,
+          progress: progress,
+        );
+        _check(epoch);
+        final unchanged =
+            (await EvidenceCheckpoints(store.db).revision()) == revision;
+        final failure = unchanged
+            ? reviewed.check.failure
+            : const SegmentFailure(
+                SegmentFailureCode.corpusChanged,
+                'تغيرت المكتبة قبل التسليم',
+              );
+        final approved = reviewed.approved && unchanged;
+        final detail =
+            '${unchanged ? '${reviewed.stop}${reviewed.notes.isEmpty ? '' : '\n${reviewed.notes.join('\n')}'}' : 'تغيرت المكتبة قبل التسليم؛ أعد السؤال للتحقق من الأدلة الجديدة'}\nفحص التطبيق نصّي وبنيوي، وتقدير النموذج لا يثبت الأمانة الدلالية.';
+        lastReview = unchanged
+            ? reviewed
+            : AnswerReviewResult(
+                reviewed.raw,
+                DraftCheck(null, failure, [detail]),
+                false,
+                detail,
+                reviewed.corrections,
+                reviewed.reused,
+                reviewed.notes,
+              );
+        if (!unchanged) progress?.end(StageId.review, StageState.failed, detail);
+        final lead = '$fullCoverage\n\nمراجعة قبل التسليم\n$detail';
+        final answer = failure != null
+            ? StructuredAnswer(lead: lead, failure: failure)
+            : StructuredAnswer(
+                lead: lead,
+                segments: reviewed.check.answer?.segments ?? const [],
+              );
+        progress?.end(
+          StageId.verify,
+          approved
+              ? StageState.done
+              : failure != null
+              ? StageState.failed
+              : StageState.partial,
+          detail,
+        );
+        final state = approved
+            ? AnswerState.complete
+            : failure != null
+            ? AnswerState.undocumented
+            : AnswerState.partial;
+        return AiReply(
+          '$lead\n\n${answer.documented ? answer.plainText : 'نص المسودة غير المعتمد محفوظ للمراجعة:\n${reviewed.raw}'}',
+          sources,
+          lead,
+          reading: reading,
+          supplementary: supplementaryResult,
+          synthesis: synthesisResult,
+          state: state,
+          structured: answer,
+        );
+      }
+      progress?.end(StageId.review,StageState.skipped,'دورة المراجعة غير موصولة لهذا المستدعي');
+      progress?.end(StageId.correct,StageState.skipped,'دورة التصحيح غير موصولة لهذا المستدعي');
       // IA-28: strict parse of the segment format against the evidence numbers THIS prompt gave. A failure is never
       // repaired or hidden: the answer is «غير موثقة», the raw model text and the sources stay in the reply.
-      final parsed=parseAnswerSegments(response,sources,requireCitation:fidelity.enabled||(options.strictCitations&&analysisInput.isEmpty),lead:fullCoverage);
+      final draft=checkAnswerDraft(response,sources,requireCitation:fidelity.enabled||(options.strictCitations&&analysisInput.isEmpty),fidelity:fidelity,lead:fullCoverage);
       final currentRevision=(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
       _check(epoch);
       final changed=currentRevision!=revision
         ?const SegmentFailure(SegmentFailureCode.corpusChanged,'أعد السؤال للتحقق من النصوص بعد تعديل المكتبة')
         :null;
-      final checked=parsed.ok&&changed==null?verifyAnswerText(parsed.answer!,sources):null;
-      final failures=checked?.failures??const <SegmentFailure>[];
-      final failure=changed??parsed.failure??(failures.isEmpty?null:failures.first)??(checked==null?null:fidelity.verify(checked.answer));
+      final failure=changed??draft.failure;
       if(failure!=null) {
-        final other=(checked?.failures.length??1)-1;
+        final other=draft.issues.length-1;
         final note=other>0?'؛ توجد أيضًا $other ملاحظة مانعة':'';
         progress?.end(StageId.verify,StageState.failed,'الإجابة لم تجتز التحقق (${failure.message}$note)؛ لم تُعتمد$coverageNote');
         return AiReply('$fullCoverage\n\nإجابة غير موثقة: ${failure.message}$note. لم تُعتمد ولا تُعرض مقاطع منها؛ الأدلة والمراجع محفوظة أدناه، ونص النموذج كما وصل محفوظ للمراجعة فقط.\n\nنص النموذج الخام (غير موثق):\n$response',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:AnswerState.undocumented,
           structured:StructuredAnswer(lead:fullCoverage,failure:failure));
       }
-      final result=checked!;
-      final weak=result.lowCoverage;
-      final hint=weak.isEmpty?'':'تنبيه: التغطية اللفظية لإعادة الصياغة ضعيفة في ${weak.length} مقطعًا (${weak.map((i)=>i+1).join('، ')}). راجع الفقرات؛ التشابه اللفظي لا يثبت المعنى، واختلاف الألفاظ لا ينفيه.';
+      final hint=draft.issues.join('؛ ');
       final lead=hint.isEmpty?fullCoverage:'$fullCoverage\n\n$hint';
-      final answer=StructuredAnswer(lead:lead,segments:result.answer.segments);
-      final partial=unverified||weak.isNotEmpty;
+      final answer=StructuredAnswer(lead:lead,segments:draft.answer!.segments);
+      final partial=unverified||draft.issues.isNotEmpty;
       progress?.end(StageId.verify,partial?StageState.partial:StageState.done,'${answer.segments.length} مقطعًا؛ فُحصت هوية المراجع وحرفية الاقتباس في متن الفقرة وقواعد نسبة الاستنتاج${fidelity.enabled?' وأسلوب ${fidelity.label}':''}؛ هذا فحص نصّي، لا فحص صحة دلالة الاستشهاد أو أمانة إعادة الصياغة$coverageNote${hint.isEmpty?'':'؛ $hint'}');
       return AiReply('$lead\n\n${answer.plainText}',sources,lead,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:partial?AnswerState.partial:AnswerState.complete,structured:answer);
     }

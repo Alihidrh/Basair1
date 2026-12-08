@@ -891,6 +891,7 @@ class EvidenceReaderSetup {
   const EvidenceReaderSetup({
     this.operation,
     this.adapters = const {},
+    this.reviewIdentity = '',
     this.config = const EvidenceReaderConfig(),
     this.planQuestion = true,
     this.classifyModes = const {'analysis', 'reasoning'},
@@ -898,6 +899,8 @@ class EvidenceReaderSetup {
   });
   final OperationPlan? operation;
   final Map<String, EngineAdapter> adapters;
+  /// Catalog identity used to invalidate a resumed review after weight rebinding.
+  final String reviewIdentity;
   final EvidenceReaderConfig config;
 
   /// Run the IA-23 question plan (a `classify` model call, or the rule-based plan).

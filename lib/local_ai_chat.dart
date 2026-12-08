@@ -105,13 +105,21 @@ class LocalAiChat {
       );
       await onAccepted?.call(pending.session!);
       _check(epoch);
+      final previous = snapshot.messages.toList();
+      // A cancelled turn already stored this user input. Resume uses the same
+      // preceding context, so completed review checkpoints still match.
+      final content = analysisInput.isEmpty ? query : '$query\n\n[نص/محادثة للتحليل]\n$analysisInput';
+      while (resumeReadingRun != null && previous.isNotEmpty &&
+          previous.last['role'] == 'user' && previous.last['content'] == content) {
+        previous.removeLast();
+      }
       final reply = await service.answer(
         query,
         mode: mode,
         documentIds: documentIds,
         analysisInput: analysisInput,
         history: [
-          for (final row in snapshot.messages)
+          for (final row in previous)
             if (row['role'] == 'user' || row['role'] == 'assistant')
               {
                 'role': row['role'] as String,

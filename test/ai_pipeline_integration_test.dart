@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:albaynat_true_rebuild/ai_answer_review.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -75,6 +76,9 @@ class PipeAi extends FakeAi implements AiResearchBackend, AiAnalysisBackend {
   Future<String> completeAnalysis(List<Map<String, String>> messages, {int maxTokens = 1024, void Function(String)? onText}) async {
     allPrompts.add(messages);
     final user = messages.last['content']!;
+    if (user.contains('<answer_review_data>')) {
+      return '{"approved":true,"issues":[],"missingAxes":[]}';
+    }
     if (user.contains('<passages>')) {
       mapCalls++;
       return await (map ?? defaultMap)(messages, mapCalls);
@@ -160,7 +164,7 @@ OperationPlan allExternalOp() {
 final structuredFinal = jsonEncode({
   'segments': [
     {'kind': 'paraphrase', 'text': 'تحليل موثق', 'refs': [1]},
-    {'kind': 'inference', 'text': 'استنتاج من الأدلة', 'refs': [1]},
+    {'kind': 'inference', 'text': 'استنتاج من الأدلة', 'refs': [1, 2, 3, 4, 5, 6]},
   ]
 });
 
@@ -208,10 +212,19 @@ class _Llama extends FakeProcess {
           final user = msgs.last['content']!;
           r.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
           final String text;
-          if (isGapPrompt(msgs)) {
+          if (user.contains('<answer_review_data>')) {
+            text = '{"approved":true,"issues":[],"missingAxes":[]}';
+          } else if (user.contains('<answer_correction_data>')) {
+            final data = jsonDecode(user.split('<answer_correction_data>\n').last.split('\n</answer_correction_data>').first) as Map;
+            final sources = data['sources'] as List;
+            text = jsonEncode({'segments': [for(var i=0;i<sources.length;i++)
+              {'kind':'quote','text':(sources[i] as Map)['body'],'refs':[i+1]}]});
+          } else if (isGapPrompt(msgs)) {
             text = attributed('الإنفاق التطوعي');
           } else if (user.contains('<library_data>')) {
-            text = 'تحليل موثق [1]';
+            text = msgs.first['content']!.contains('"segments"')
+              ? '{"segments":[{"kind":"quote","text":"اقتباس مخترع للفحص","refs":[1]}]}'
+              : 'تحليل موثق [1]';
           } else if (user.contains('<notes>')) {
             text = defaultReduce(msgs, 0);
           } else if (user.contains('<passages>') && user.contains('\nالتاريخ: ')) {
@@ -1122,6 +1135,39 @@ void main() {
           },
         );
 
+    test('original IA-27 review and repair use real engine tokenize/template/chat entry points over the fake server', () => HttpOverrides.runWithHttpOverrides(() async {
+      final engine = engineFor();
+      LibraryDatabase? db;
+      LocalAiStore? store;
+      try {
+        db = await LibraryDatabase.open(supportDirectory: dir);
+        await seed(db);
+        await saveRegistry(db);
+        store = LocalAiStore(db);
+        await store.initialize();
+        await store.ensureLexicalIndex();
+        final progress = PipelineProgress()..start('analysis');
+        final service = LocalAiService(store, engine, options: const AiOptions(profile:'thorough'),
+          readerSetup:()=>loadReaderSetup(db!.db,config:small), synthesis:cfg2,
+          supplementary:const SupplementaryConfig(),review:const AnswerReviewConfig(),progress:progress);
+        final streamed = <String>[];
+        final reply = await service.answer(qc,mode:'analysis',onText:streamed.add);
+        expect(reply.state,AnswerState.complete,reason:reply.text);
+        expect(service.lastReview!.corrections,1);
+        expect(reply.structured!.segments.every((s)=>s.quoteMatched),isTrue);
+        expect(streamed,isEmpty);
+        expect(progress.stateOf(StageId.review),StageState.done);
+        expect(progress.stateOf(StageId.correct),StageState.done);
+        final requests=[for(final process in procs)...process.chats];
+        expect(requests.where((r)=>jsonEncode(r['messages']).contains('answer_review_data')).length,2);
+        expect(requests.where((r)=>jsonEncode(r['messages']).contains('answer_correction_data')).length,1);
+      } finally {
+        await engine.stop();
+        store?.closeSearch();
+        await db?.close();
+      }
+    },RealHttp()));
+
     test('analysis through the real engine path: plan → read → supplementary → synthesis → answer, every stage reported; only loopback requests; plan falls back honestly', () => HttpOverrides.runWithHttpOverrides(() async {
           final e = engineFor();
           LibraryDatabase? db;
@@ -1252,7 +1298,7 @@ void main() {
       }
     }
 
-    testWidgets('19 analysis from the page: the panel lists the nine real stages with the outcome each one reported; no percentage anywhere', (t) async {
+    testWidgets('19 analysis from the page: the panel lists the real stages with the outcome each one reported; no percentage anywhere', (t) async {
       final ai = PipeAi(finalText: structuredFinal);
       await open(t, ai);
       expect(find.byKey(const Key('ai-stages')), findsNothing, reason: 'nothing is shown before a run');
@@ -1268,7 +1314,7 @@ void main() {
       expect(stageText(t, StageId.read), contains('فقرة في سجل الأدلة'));
       expect(stageText(t, StageId.supplementary), anyOf(contains('اكتملت'), contains('جزئيًا')));
       expect(stageText(t, StageId.synthesis), contains('مغطاة بمراجع موثقة'));
-      expect(stageText(t, StageId.verify), contains('لا فحص صحة دلالة'));
+      expect(stageText(t, StageId.verify), contains('لا يثبت الأمانة الدلالية'));
       expect(stageText(t, StageId.result), contains('مقطعًا في قائمة المراجع'));
       expect(summaryText(t), contains('اكتملت'));
       final all = [for (final id in StageId.values) stageText(t, id)].join(' ') + summaryText(t);
@@ -1307,6 +1353,10 @@ void main() {
       expect(t.widget<SwitchListTile>(find.byKey(const Key('ai-pipe-supp'))).value, isTrue);
       await t.tap(find.byKey(const Key('ai-pipe-supp')));
       await t.pump();
+      await t.tap(find.byKey(const Key('ai-pipe-review-corrections')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('1').last);
+      await t.pumpAndSettle();
       await t.runAsync(() async {
         await t.tap(find.byKey(const Key('ai-pipe-save')));
       });
@@ -1315,6 +1365,7 @@ void main() {
       final saved = await t.runAsync(() => PipelineSettingsStore(lib.db).load());
       expect(saved!.supplementary, isFalse);
       expect(saved.synthesis, isTrue);
+      expect(saved.reviewCorrections, 1);
       final after = (await t.runAsync(() => lib.db.query('local_meta', where: 'key=?', whereArgs: ['ai_performance'])))!;
       expect(after, before, reason: 'AiOptions persistence is untouched');
       await ask(t, 'analysis', qc);

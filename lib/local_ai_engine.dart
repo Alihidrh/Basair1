@@ -2987,6 +2987,53 @@ class LocalAiEngine
     _releaseInferenceIfIdle();
   }
 
+  /// Temporarily hand the shared lease to verified review weights. Runtime
+  /// fingerprints stay pinned and the original engine can generate corrections.
+  Future<T> withReviewModel<T>(
+    AiGenericChatBinding binding,
+    Future<T> Function(LocalAiEngine) action,
+  ) async {
+    if (_closed || _inferenceActive || _preparingRuntime) {
+      throw StateError('المحرك غير متاح لتبديل نموذج المراجعة');
+    }
+    final epoch = _epoch;
+    _inferenceActive = true;
+    LocalAiEngine? reviewer;
+    try {
+      final sessions = {..._sessions.values, ..._retiring};
+      _sessions.clear();
+      await Future.wait(sessions.map(_closeSession));
+      if (_closed || epoch != _epoch) throw AiCancelled();
+      _inferenceLease?.release();
+      _inferenceLease = null;
+      reviewer = LocalAiEngine(
+        directory: directory,
+        applicationRoot: applicationRoot,
+        paths: paths,
+        acceleration: acceleration,
+        genericChatBinding: binding,
+        options: AiOptions.fromJson({
+          ...options.toJson(),
+          'chatModel': 'generic',
+        }),
+        onStatus: onStatus,
+        onMemoryPressure: onMemoryPressure,
+        launchProcess: launchProcess,
+        inferenceCoordinator: inferenceCoordinator,
+      );
+      final result = await action(reviewer);
+      if (_closed || epoch != _epoch) throw AiCancelled();
+      return result;
+    } finally {
+      try {
+        await reviewer?.stop();
+      } finally {
+        _inferenceActive = false;
+        if (!_closed && _runtimeEpoch != null) _reserveInference();
+        _releaseInferenceIfIdle();
+      }
+    }
+  }
   @override
   Future<void> stop() async {
     _runtimeHash?.cancel();

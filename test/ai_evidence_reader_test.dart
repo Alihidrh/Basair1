@@ -110,7 +110,7 @@ ModelEntry readerModel() => ModelEntry(
       catalogId: 'c-reader',
       engine: engineLlamaCpp,
       kind: ModelKind.llm,
-      tasks: {ModelTask.chat, ModelTask.classify, ModelTask.read, ModelTask.analyze},
+      tasks: {ModelTask.chat, ModelTask.classify, ModelTask.read, ModelTask.analyze, ModelTask.review},
     );
 
 OperationPlan localOp() => resolveOperation(ModelRegistry().add(readerModel()), OperationSettings());

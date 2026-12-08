@@ -130,7 +130,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
       readerSetup:()=>loadReaderSetup(widget.library.db),
-      supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig);
+      supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig,
+      review:pipeline.reviewConfig,
+      reviewerFor:engine is LocalAiEngine?(entry)=>createLocalReviewer(widget.library.db,engine as LocalAiEngine,entry):null);
     chat=LocalAiChat(store,service,onStatus:updateStatus);
     resumable=null;
   }
@@ -617,6 +619,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
         const Text('تنطبق هذه المفاتيح على «تحليل نص أو محادثة» و«مقارنة واستنتاج دلالي» فقط. المحادثة السريعة لا تُشغّل بحثًا تكميليًا ولا تركيبًا. كل المراحل محلية؛ لا يُرسل نص المكتبة إلى أي مزوّد خارجي.'),
         SwitchListTile(key:const Key('ai-pipe-supp'),value:draft.supplementary,title:const Text('بحث تكميلي بعد القراءة الأولى'),subtitle:const Text('يبحث عن فجوات المحاور بجولتين وثمانية استعلامات كحد أقصى، ولا يحذف أدلة سابقة. إيقافه يُبقي الأدلة من القراءة الأولى وحدها.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(supplementary:v))),
         SwitchListTile(key:const Key('ai-pipe-synth'),value:draft.synthesis,title:const Text('تركيب تحليلي لكل محور'),subtitle:const Text('يلخّص أدلة كل محور بمراجعها ويفحص التطبيق أرقام المراجع واكتمال المحاور. إيقافه يُبقي الأدلة المقروءة، وتُعلَّن الإجابة غير محسومة التغطية.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(synthesis:v))),
+        DropdownButtonFormField<int>(key:const Key('ai-pipe-review-corrections'),initialValue:draft.reviewConfig.corrections,
+          decoration:const InputDecoration(labelText:'محاولات تصحيح الإجابة بعد المراجعة'),
+          items:[for(var n=0;n<=5;n++)DropdownMenuItem(value:n,child:Text(n==0?'مراجعة فقط دون إعادة صياغة':'$n'))],
+          onChanged:(n)=>setDialog(()=>draft=draft.copyWith(reviewCorrections:n))),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(key:const Key('ai-pipe-save'),onPressed:()=>Navigator.pop(ctx,draft),child:const Text('حفظ'))])));
     if(result==null||!mounted)return;

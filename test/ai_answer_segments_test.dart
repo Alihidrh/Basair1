@@ -373,7 +373,7 @@ void main() {
           {'kind': 'quote', 'text': 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة', 'refs': [1]},
           {'kind': 'bridge', 'text': 'وبالمقابل نجد الصدقة.'},
           {'kind': 'paraphrase', 'text': 'تجب الزكاة في أموال مخصوصة.', 'refs': [1]},
-          {'kind': 'inference', 'text': 'فالفرق في الإلزام.', 'refs': [1, 2]},
+          {'kind': 'inference', 'text': 'فالفرق في الإلزام.', 'refs': [1, 2, 3, 4, 5, 6]},
         ]);
 
     test('service: a valid structured reply is complete, carries the segments with the paragraph identity of the sources the PROMPT numbered, and the prompt asks for the format', () async {

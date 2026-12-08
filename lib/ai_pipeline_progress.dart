@@ -65,7 +65,7 @@ extension AnswerStateText on AnswerState {
       };
 }
 
-enum StageId { understand, search, read, gaps, supplementary, synthesis, answer, verify, result }
+enum StageId { understand, search, read, gaps, supplementary, synthesis, answer, review, correct, verify, result }
 
 enum StageState {
   pending('لم تبدأ'),
@@ -88,6 +88,8 @@ const _labels = {
   StageId.supplementary: 'البحث التكميلي',
   StageId.synthesis: 'التركيب التحليلي',
   StageId.answer: 'توليد الإجابة',
+  StageId.review: 'مراجعة الإجابة قبل التسليم',
+  StageId.correct: 'تصحيح الإجابة وإعادة صياغتها',
   StageId.verify: 'فحص المراجع والاكتمال',
   StageId.result: 'عرض النتيجة',
 };
