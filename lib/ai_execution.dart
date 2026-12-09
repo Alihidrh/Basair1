@@ -47,15 +47,17 @@ class ExecutionPlan {
     final prior = <StageId>[];
     return ExecutionPlan(mode, [
       for (final s in stages)
-        ExecutionNode(s, [if (prior.isNotEmpty) prior.last], role: roleOf(s))
+        ExecutionNode(s, [if (prior.isNotEmpty) prior.last], role: roleOf(s,mode:mode))
           .._record(prior),
     ]);
   }
-  static ModelTask? roleOf(StageId s) => switch (s) {
-    StageId.understand || StageId.supplementary => ModelTask.classify,
+  static ModelTask? roleOf(StageId s,{String? mode}) => switch (s) {
+    StageId.understand => ModelTask.plan,
+    StageId.supplementary =>ModelTask.query,
     StageId.read => ModelTask.read,
-    StageId.synthesis => ModelTask.analyze,
-    StageId.answer || StageId.correct => ModelTask.chat,
+    StageId.synthesis => ModelTask.synthesize,
+    StageId.answer =>mode=='chat'||mode=='free'?ModelTask.chat:ModelTask.write,
+    StageId.correct=>ModelTask.correct,
     StageId.review => ModelTask.review,
     _ => null,
   };

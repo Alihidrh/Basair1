@@ -1,3 +1,4 @@
+import 'ai_engine_adapter.dart' show AiAssignedTaskBackend;
 import 'dart:async';
 import 'ai_execution_event.dart';
 import 'ai_runtime_identity.dart';
@@ -65,6 +66,7 @@ class LocalAiChat {
     var partial = '';
     try {
       await store.initialize();
+      if(backend is AiAssignedTaskBackend){await (backend as AiAssignedTaskBackend).prepareTask(query,mode);_check(epoch);}
       final snapshot = await store.chatSnapshot(session);
       final saved = snapshot.runtimeIdentity;
       if (saved != null && runtime == null) {

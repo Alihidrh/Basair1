@@ -1,3 +1,4 @@
+import 'ai_role_runtime.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -91,7 +92,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final report=service.executionReport;
     await Clipboard.setData(ClipboardData(text:[status,service.timingReport,store.lastSearchInfo,
       jsonEncode({for(final e in report.entries)if(e.key!='events')e.key:e.value}),
-      if(engine is LocalAiEngine)(engine as LocalAiEngine).diagnosticReport()].join('\n')));
+      if(concreteEngine!=null)concreteEngine!.diagnosticReport()].join('\n')));
   }
   Future<void> exportExecution()async {
     try {
@@ -153,8 +154,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(mounted)setState((){ready=true;status='محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
+  LocalAiEngine? get concreteEngine=>engine is AiRoleRuntime?(engine as AiRoleRuntime).primary:engine is LocalAiEngine?engine as LocalAiEngine:null;
   void configure() {
-    engine=widget.backend??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,genericChatBinding:genericChatBinding,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch);
+    engine=widget.backend??AiRoleRuntime(store:store,primary:LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,genericChatBinding:genericChatBinding,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch));
     buildService();
   }
   /// The service is rebuilt on its own when only the pipeline switches change (the engine is not touched).
@@ -162,7 +164,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     // IA-27: analysis/reasoning get the reader (IA-24), the supplementary loop (IA-25) and the synthesis (IA-26);
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
-      readerSetup:()=>loadReaderSetup(widget.library.db),
+      readerSetup:()=>loadReaderSetup(widget.library.db,operationOverride:engine is AiRoleRuntime?(engine as AiRoleRuntime).operation:null,adapters:engine is AiRoleRuntime?(engine as AiRoleRuntime).adapters:const {}),
       supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig,
       review:pipeline.reviewConfig,
       reviewerFor:engine is LocalAiEngine?(entry)=>createLocalReviewer(widget.library.db,engine as LocalAiEngine,entry):null);
@@ -433,7 +435,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(choice=='environment') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEnvironmentPage(
         store:AiEnvironmentStore(widget.library.db),
-        openGguf:() async {await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));},
+        openGguf:() async {await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:concreteEngine?.modelsDirectory??'',onActivate:activateCatalogModel)));},
         openPaths:pathSettings,
         loadRecoveryGate:()=>loadOllamaDispatchRecoveryGate(ollamaDispatchJournalFile(widget.library.folder)))));
       if(mounted)await checkRecovery();
@@ -444,11 +446,11 @@ class _LocalAiPageState extends State<LocalAiPage> {
       return;
     }
     if(choice=='catalog') {
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:engine is LocalAiEngine?(engine as LocalAiEngine).modelsDirectory:'',onActivate:activateCatalogModel)));
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiModelCatalogPage(store:ModelCatalogStore(widget.library.db),initialRoot:concreteEngine?.modelsDirectory??'',onActivate:activateCatalogModel)));
       return;
     }
     if(choice=='engine-probe') {
-      final local=engine is LocalAiEngine?engine as LocalAiEngine:LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),paths:localPaths);
+      final local=concreteEngine??LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),paths:localPaths);
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEngineProbePage(store:AiEngineProbeStore(widget.library.db),paths:{
         'cpu':local.enginePath('embedding','cpu'),'vulkan':local.enginePath('embedding','vulkan'),
         'modernCpu':local.enginePath('reranker','cpu'),'modernVulkan':local.enginePath('reranker','vulkan'),
@@ -485,7 +487,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(choice=='legacy')options=AiOptions.fromJson({...options.toJson(),'chatModel':'legacy','reranking':false});
     if(choice=='performance'){final result=await performanceDialog();if(result==null||!mounted)return;options=result;}
     if(choice=='verify') {
-      await run(() async {if(engine is LocalAiEngine){await (engine as LocalAiEngine).checkFiles();updateStatus('ترويسات GGUF موجودة؛ ليس هذا اختبار تحميل أو جودة. بصمات الملحق الحديث في ai/MODERN_BUNDLE_MANIFEST.json.');}});return;
+      await run(() async {if(concreteEngine!=null){await concreteEngine!.checkFiles();updateStatus('ترويسات GGUF موجودة؛ ليس هذا اختبار تحميل أو جودة. بصمات الملحق الحديث في ai/MODERN_BUNDLE_MANIFEST.json.');}});return;
     }
     if(choice=='folder') {
       if(!await confirm('المجلد يحتوي محركًا تنفيذيًا محليًا. اختر فقط مجلد ai المرفق بالإصدار أو حزمة تثق بها.'))return;
@@ -644,6 +646,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
               if(st.startedAt!=null)TextSpan(text:' • ${(progress.stageElapsed(st.id)/1000).toStringAsFixed(1)} ث',style:const TextStyle(color:basairMuted,fontSize:11)),
               if(st.requestedModel['modelId']!=null)TextSpan(text:'\nالمطلوب: ${st.requestedModel['modelId']}',style:const TextStyle(color:basairMuted,fontSize:11)),
               if(st.measurements['modelPath'] is String)TextSpan(text:'\nآخر نموذج منفّذ: ${(st.measurements['modelPath'] as String).replaceAll(r'\','/').split('/').last}',style:const TextStyle(color:basairMuted,fontSize:11)),
+              if(st.measurements['restoredScores'] is int)TextSpan(text:'\nدرجات المرتّب: ${st.measurements['restoredScores']} مستعادة، ${st.measurements['newScores']} جديدة؛ زمن الاستدلال ${st.measurements['inferenceMs']} ms',style:const TextStyle(color:basairMuted,fontSize:11)),
+              if(st.measurements['bypassed']==true)const TextSpan(text:'\nتم تجاوز المرتّب وفق ملف التشغيل؛ الأدلة محفوظة',style:TextStyle(color:basairMuted,fontSize:11)),
               if(st.detail.isNotEmpty)TextSpan(text:'\n${st.detail}',style:const TextStyle(color:basairMuted,fontSize:11,height:1.35)),
             ]))),
           ])),

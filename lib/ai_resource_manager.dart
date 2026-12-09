@@ -585,3 +585,71 @@ class ResourceManager {
     );
   }
 }
+
+/// IA-05 execution over the existing planner. The process/engine owns actual
+/// load/unload and inference; this boundary admits or refuses it before loading.
+/// Unknown or unscoped old measurements can never authorize parallel residency.
+class RuntimeResourceScheduler {
+  RuntimeResourceScheduler({required this.probe,required this.options,required this.onEvent,
+    required this.measurementKey,this.maxParallelAdmissions=1});
+  final ResourceProbe probe;
+  final AiOptions options;
+  final void Function(String,Map<String,Object?>) onEvent;
+  final String Function(ModelEntry,ResourceSnapshot) measurementKey;
+  final int maxParallelAdmissions;
+  int _epoch=0;bool _busy=false;
+  ResourceSnapshot? _lastSnapshot;
+  void cancel(){_epoch++;}
+  void _check(int epoch){if(epoch!=_epoch)throw AiCancelled();}
+  ModelEntry _scoped(ModelEntry e,ResourceSnapshot snapshot)=>e.copyWith(need:ResourceNeed(
+    ramBytes:e.need.ramBytes,vramBytes:e.need.vramBytes,
+    measured:e.need.measured&&e.need.measurementKey==measurementKey(e,snapshot),measurementKey:e.need.measurementKey));
+  Future<T> run<T>(ModelEntry entry,{required List<ModelEntry> resident,
+    required Future<void> Function() evict,required Future<T> Function(bool retainOthers) execute,
+    bool preferResidency=false,bool alreadyResident=false})async {
+    if(_busy)throw StateError('يوجد تبديل أو تحميل نموذج جارٍ');
+    final epoch=_epoch;_busy=true;final timer=Stopwatch()..start();
+    try {
+      final fresh=!alreadyResident||_lastSnapshot==null;
+      var snapshot=fresh?await probe.read():_lastSnapshot!;_check(epoch);
+      ResourcePlan decide(List<ModelEntry> residents)=>planResources(snapshot:snapshot,
+        stages:[for(final e in {for(final e in residents)e.id:e,entry.id:entry}.values)ResourceStage(ModelTask.chat,_scoped(e,snapshot))],
+        options:AiOptions.fromJson({...options.toJson(),'singleModel':false}),preferParallel:preferResidency);
+      var plan=decide(resident);
+      var retain=preferResidency&&plan.strategy==ResourceStrategy.parallel;
+      if(!alreadyResident&&!retain) {
+        // Current free memory already excludes resident processes. Confirm their
+        // retirement, then measure again rather than invent reclaimed bytes.
+        await evict();_check(epoch);snapshot=await probe.read();_check(epoch);
+        plan=decide(const []);retain=false;
+      }
+      _lastSnapshot=snapshot;
+      final selected=_scoped(entry,snapshot);
+      if(plan.blocked)throw StateError(plan.findings.where((f)=>f.blocking).map((f)=>f.text).join('؛ '));
+      onEvent('resource_admission',{'modelId':entry.id,'alreadyResident':alreadyResident,'newResourceMeasurement':fresh,'snapshotAt':snapshot.at.toUtc().toIso8601String(),
+        'snapshot':{'availableRamBytes':snapshot.availRamBytes,'availableVramBytes':snapshot.availVramBytes,'cpuThreads':snapshot.cpuThreads,'source':snapshot.source},
+        'needMeasuredForThisRuntime':selected.need.measured,'retainOtherModels':retain,
+        'executedInferencePolicy':'sequential','findings':[for(final f in plan.findings){'issue':f.issue.name,'blocking':f.blocking,'detail':f.text}],
+        'waitMs':timer.elapsedMilliseconds});
+      _check(epoch);
+      return await execute(retain);
+    }finally {_busy=false;}
+  }
+  /// For an adapter with proven multiple admissions only. Dependent IA-11 nodes
+  /// remain sequential. llama.cpp's existing global lease reports one slot.
+  Future<List<T>> independent<T>(List<({ModelEntry entry,Future<T> Function() execute})> work,
+    {bool preferParallel=false})async {
+    if(_busy)throw StateError('مدير الموارد مشغول');_busy=true;final epoch=_epoch;
+    try {
+      final snapshot=await probe.read();_check(epoch);
+      final plan=planResources(snapshot:snapshot,stages:[for(final w in work)ResourceStage(ModelTask.chat,_scoped(w.entry,snapshot))],
+        options:options,preferParallel:preferParallel);
+      if(plan.blocked)throw StateError('الموارد لا تسمح بتنفيذ المجموعة');
+      final parallel=plan.strategy==ResourceStrategy.parallel&&maxParallelAdmissions>=work.length;
+      onEvent('resource_schedule',{'parallelExecuted':parallel,'adapterAdmissions':maxParallelAdmissions,
+        'reason':parallel?'measured scoped capacity and adapter admissions':'dependencies/capacity/adapter require sequential execution'});
+      if(parallel)return await Future.wait([for(final w in work)w.execute()]);
+      final out=<T>[];for(final w in work){_check(epoch);out.add(await w.execute());}return out;
+    }finally {_busy=false;}
+  }
+}

@@ -457,7 +457,7 @@ Future<QuestionPlan> understandQuestion(
     raw = (await adapter.generate(
       GenerationRequest(
         buildQuestionPlanMessages(q),
-        kind: GenerationKind.chat,
+        kind: GenerationKind.chat,task:ModelTask.plan,
         maxTokens: maxTokens,
       ),
     )).text;
@@ -484,7 +484,7 @@ Future<QuestionPlan> understandQuestionFor(
   bool Function()? cancelled,
   int maxTokens = 600,
 }) {
-  final a = operation.of(ModelTask.classify);
+  final a = operation.of(ModelTask.plan);
   PlanFallbackReason? why;
   var detail = '';
   EngineAdapter? adapter;

@@ -181,8 +181,8 @@ Future<void> clearMeta(LibraryDatabase db) async {
   }
 }
 
-class _Llama extends FakeProcess {
-  _Llama(super.arguments);
+class ScriptedLlama extends FakeProcess {
+  ScriptedLlama(super.arguments);
   final chats = <Map<String, dynamic>>[];
   @override
   Future<void> begin() async {
@@ -1122,7 +1122,7 @@ void main() {
 
   group('real LocalAiEngine over a fake llama HTTP server, wired through loadReaderSetup', () {
     late Directory dir;
-    final procs = <_Llama>[];
+    final procs = <ScriptedLlama>[];
     setUp(() async {
       dir = await Directory('.test-data').absolute.createTemp('pipe_engine_');
       for (final f in [
@@ -1149,7 +1149,7 @@ void main() {
           inferenceCoordinator: AiInferenceCoordinator(),
           options: const AiOptions(prefillSeconds: 15),
           launchProcess: (exe, args, cwd, env) async {
-            final p = _Llama(args)..secret = env['LLAMA_API_KEY'];
+            final p = ScriptedLlama(args)..secret = env['LLAMA_API_KEY'];
             procs.add(p);
             await p.begin();
             return p;

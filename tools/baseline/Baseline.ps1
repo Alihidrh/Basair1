@@ -51,7 +51,7 @@ function Prepare-Test {
 function Capture-Private([string]$Out) {
     $db=Join-Path $Root 'profile/Basair/basair.sqlite'
     Initialize-Snapshot (Join-Path $Root 'app')
-    $allowed=@('ai_sessions','ai_messages','ai_reader_runs','ai_reader_marks','ai_synthesis_stages','ai_supplementary_queries','ai_execution_tasks','ai_execution_events','ai_execution_artifacts','ai_execution_artifact_history')
+    $allowed=@('ai_sessions','ai_messages','ai_reader_runs','ai_reader_marks','ai_synthesis_stages','ai_supplementary_queries','ai_execution_tasks','ai_execution_events','ai_execution_artifacts','ai_execution_artifact_history','ai_rerank_batches')
     $tables=@([BasairSnapshot]::Query($db,"SELECT name FROM sqlite_master WHERE type='table'") | ForEach-Object { $_['name'] })
     $raw=[ordered]@{schema='basair-existing-checkpoints/1';scope='Entire isolated test profile; local private evidence, not just latest run';tables=@{};settings=@();originalReadBodies=@()}
     foreach ($table in $allowed) { if ($table -in $tables) { $raw.tables[$table]=@([BasairSnapshot]::Query($db,"SELECT * FROM $table")) } }

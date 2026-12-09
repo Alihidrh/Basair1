@@ -1,3 +1,4 @@
+import 'ai_run_profile.dart';
 import 'package:flutter/material.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'ai_engine_adapter.dart';
@@ -9,7 +10,7 @@ import 'local_ai_options.dart';
 import 'local_ai_engine.dart';
 
 const _modeText = {
-  AiOperationMode.auto: 'تلقائي — افتراضي السجل، وإلا النموذج الوحيد الصالح',
+  AiOperationMode.auto: 'تلقائي — توافق وموارد وتقييم موثّق عند توفره',
   AiOperationMode.single: 'نموذج واحد — نموذج لغوي واحد يخدم كل مهام اللغة',
   AiOperationMode.manual: 'يدوي — لا إسناد إلا ما تحدده بنفسك',
 };
@@ -21,6 +22,7 @@ const _taskText = {
   ModelTask.review: 'المراجعة',
   ModelTask.embedding: 'التضمين',
   ModelTask.rerank: 'إعادة الترتيب',
+  ModelTask.plan:'التخطيط والمحاور',ModelTask.query:'توليد الاستعلامات',ModelTask.extract:'استخلاص المضامين',ModelTask.gap:'اكتشاف الفجوات',ModelTask.synthesize:'تركيب المضامين',ModelTask.write:'صياغة الإجابة',ModelTask.correct:'التصحيح',ModelTask.languageCheck:'التحقق اللغوي',
 };
 const _stateText = {
   ModelState.registered: 'مسجّل',
@@ -228,7 +230,7 @@ class _AiOperationPageState extends State<AiOperationPage> {
 
   List<ModelEntry> _choices(ModelTask task) => [
     for (final e in registry.entries)
-      if (e.tasks.contains(task) && registry.eligibleFor(e, task)) e,
+      if (e.supports(task) && registry.eligibleFor(e, task)) e,
   ];
 
   String _adapterNote(ModelTask task, TaskAssignment a) {
@@ -253,9 +255,10 @@ class _AiOperationPageState extends State<AiOperationPage> {
           padding: const EdgeInsets.all(16),
           children: [
             const Text(
-              'يحدد الوضع من يقرر أي نموذج مسجّل يخدم أي مهمة. لا يحمّل نموذجًا ولا يغيّر الفهرس أو نموذج التضمين. المحرك الحالي ما زال يربط كل دور بملفات الحزمة المثبتة، فالإسناد هنا يُستهلك لاحقًا في مسار القراءة والتحليل ولا يغيّر وحده ما يعمل الآن. هذا غير «نموذج واحد في الذاكرة» في إعدادات السرعة.',
+              'يحدد الوضع من يقرر أي نموذج مسجّل يخدم أي مهمة. لا يحمّل نموذجًا ولا يغيّر الفهرس أو نموذج التضمين. يربط التنفيذ المحلي الأوزان المسندة ويتحقق من هويتها والتوافق عند التشغيل؛ هذه الصفحة تعرض خطة إسناد ولا تثبت وحدها تشغيل النموذج. هذا غير «نموذج واحد في الذاكرة» في إعدادات السرعة.',
             ),
             const SizedBox(height: 12),
+            OutlinedButton(key:const Key('op-profiles'),onPressed:loading||busy||failed?null:editProfiles,child:const Text('تخصيص ملفات السرعة والبحث')),
             SelectableText(status, key: const Key('op-status')),
             const SizedBox(height: 8),
             FilledButton(
@@ -329,6 +332,47 @@ class _AiOperationPageState extends State<AiOperationPage> {
         ),
       ),
     );
+  }
+
+  Future<void> editRoles(ModelEntry entry)async {
+    var kind=entry.kind;var tasks=Set<ModelTask>.of(entry.tasks);
+    final accepted=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
+      title:Text('أدوار ${entry.name}'),content:SizedBox(width:540,height:430,child:SingleChildScrollView(child:Column(children:[
+        const Text('الأدوار المعلنة لا تثبت جودة النموذج. يفحص التنفيذ الأوزان والمحرك والقالب والعداد عند التشغيل.'),
+        DropdownButtonFormField<ModelKind>(initialValue:kind,decoration:const InputDecoration(labelText:'نوع النموذج'),items:[
+          for(final k in ModelKind.values)DropdownMenuItem(value:k,child:Text(switch(k){ModelKind.unknown=>'غير محدد',ModelKind.llm=>'نموذج لغوي',ModelKind.embedding=>'تضمين',ModelKind.reranker=>'إعادة ترتيب'}))],
+          onChanged:(value){if(value!=null)update((){kind=value;tasks=kind==ModelKind.llm?Set.of(languageTasks):kind==ModelKind.embedding?{ModelTask.embedding}:kind==ModelKind.reranker?{ModelTask.rerank}:{};});}),
+        if(kind==ModelKind.llm)for(final role in languageTasks)CheckboxListTile(dense:true,title:Text(_taskText[role]!),value:tasks.contains(role),onChanged:(v)=>update(()=>v==true?tasks.add(role):tasks.remove(role))),
+        if(kind==ModelKind.embedding)const Text('هوية الفهرس الحالية تبقى ثابتة. يرفض التنفيذ أوزان تضمين تختلف عن الأوزان التي أنشأت الفهرس.'),
+      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('حفظ الأدوار'))])));
+    if(accepted!=true)return;
+    final catalog=await ModelCatalogStore(widget.db).load();
+    final model=catalog.models.where((m)=>m.id==entry.catalogId).firstOrNull;
+    await _commit((r){var next=r.assign(entry.id,kind:kind,tasks:tasks,indexId:kind==ModelKind.embedding?widget.activeIndexId:null);
+      if(model?.complete==true&&model?.identity!=null){final e=next.byId(entry.id)!;next=next.replace(e.copyWith(weightId:model!.identity!.id,state:ModelState.registered,stateNote:''));}
+      return next;},'حُفظت الأدوار؛ التحقق التشغيلي والجودة مستقلان عن التسجيل.');
+  }
+  Future<void> editProfiles()async {
+    final profiles=Map<String,AiRunProfile>.of(await RunProfileStore(widget.db).load());
+    if(!mounted)return;
+    var id=AiRunProfile.defaults.containsKey(widget.options.profile)?widget.options.profile:'balanced';
+    var current=profiles[id]!;
+    var contextText='${current.context}',output='${current.outputTokens}',threads='${current.threads}';
+    var keep=current.keepResident,parallel=current.allowParallel,reranker=current.reranker;
+    String error='';
+    final result=await showDialog<AiRunProfile>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
+        title:const Text('ملفات تشغيل مستقلة عن وضع الإسناد'),content:SizedBox(key:ValueKey('profile-$id'),width:520,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+          const Text('تُطبق هذه القيم عند اختيار سريع/متوازن/بحث معمق في إعدادات المحادثة. ميزانية التوليد لكل استدعاء؛ لا تحدد طول الإجابة النهائي.'),
+          DropdownButtonFormField<String>(initialValue:id,isExpanded:true,items:[for(final key in profiles.keys)DropdownMenuItem(value:key,child:Text(switch(key){'fast'=>'سريع','balanced'=>'متوازن',_=>'بحث معمق'}))],onChanged:(value){if(value!=null)update((){id=value;current=profiles[id]!;contextText='${current.context}';output='${current.outputTokens}';threads='${current.threads}';keep=current.keepResident;parallel=current.allowParallel;reranker=current.reranker;error='';});}),
+          TextFormField(key:const Key('op-profile-context'),initialValue:contextText,onChanged:(v)=>contextText=v,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'السياق المطلوب — تقيده الذاكرة والمحرك')),
+          TextFormField(initialValue:output,onChanged:(v)=>output=v,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'ميزانية التوليد لكل استدعاء')),
+          TextFormField(initialValue:threads,onChanged:(v)=>threads=v,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'خيوط المعالجة — 0 تلقائي، أو تخصيص يدوي')),
+          DropdownButtonFormField<String>(initialValue:reranker,isExpanded:true,items:const[DropdownMenuItem(value:'enabled',child:Text('المرتّب مفعل عند طلبه')),DropdownMenuItem(value:'bypass',child:Text('تجاوز المرتّب')),DropdownMenuItem(value:'disabled',child:Text('تعطيل المرتّب'))],onChanged:(v){if(v!=null)update(()=>reranker=v);}),
+          CheckboxListTile(title:const Text('الاحتفاظ بالنموذج للمرحلة التالية عند الأمان'),value:keep,onChanged:(v)=>update(()=>keep=v==true)),
+          CheckboxListTile(title:const Text('طلب التوازي عند ثبوت السعة ودعم المحوّل'),value:parallel,onChanged:(v)=>update(()=>parallel=v==true)),
+          if(error.isNotEmpty)Text(error),
+        ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:(){try{final profile=AiRunProfile.fromJson({'id':id,'context':int.parse(contextText),'outputTokens':int.parse(output),'threads':int.parse(threads),'keepResident':keep,'allowParallel':parallel,'reranker':reranker});Navigator.pop(ctx,profile);}catch(e){update(()=>error='راجع القيم: $e');}},child:const Text('حفظ ملف التشغيل'))])));
+      if(result!=null){profiles[result.id]=result;await RunProfileStore(widget.db).save(profiles);if(mounted)setState(()=>status='حُفظ ملف التشغيل؛ وضع الإسناد والفهرس لم يتغيرا.');}
   }
 
   Widget _taskRow(ModelTask task, TaskAssignment a) {
@@ -411,6 +455,7 @@ class _AiOperationPageState extends State<AiOperationPage> {
             Text(
               'الحالة: ${_stateText[e.state]}${e.stateNote.isEmpty ? '' : ' — ${e.stateNote}'} · المحرك: ${e.engine} · المهام: ${e.tasks.isEmpty ? 'لم تُسنَد' : e.tasks.map((t) => _taskText[t]).join('، ')}',
             ),
+            OutlinedButton(key:ValueKey('op-edit-${e.id}'),onPressed:busy||failed?null:()=>editRoles(e),child:const Text('تحديد النوع والأدوار')),
             if (canRecommend)
               Padding(
                 padding: const EdgeInsets.only(top: 6),

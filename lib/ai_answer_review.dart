@@ -355,18 +355,19 @@ Future<AnswerReviewResult> reviewAnswer({
             if (!adapter.capabilities.contains(EngineCapability.generate)) {
               throw const FormatException('المحوّل لا يوفّر توليد المراجعة');
             }
-            final backend = adapter is LlamaCppAdapter ? adapter.backend : null;
+            final backend = adapter is LlamaCppAdapter ? adapter.backend : adapter is EngineTokenBudgetAdapter?(adapter as EngineTokenBudgetAdapter).tokens:null;
+            if(backend is AiAssignedTaskBackend)await (backend).selectTask(ModelTask.review);
             await withinBudget(
               messages,
               768,
               tokenizer: backend is AiTokenBudgetBackend
-                  ? backend as AiTokenBudgetBackend
+                  ? backend
                   : null,
               modelContext: entry!.contextLength,
             );
             return (await adapter.generate(
               GenerationRequest(
-                messages,
+                messages,task:ModelTask.review,
                 kind: adapter.capabilities.contains(EngineCapability.analyze)
                     ? GenerationKind.analysis
                     : GenerationKind.chat,
@@ -432,6 +433,7 @@ Future<AnswerReviewResult> reviewAnswer({
       },
     ];
     try {
+      if(tokens is AiAssignedTaskBackend)await (tokens as AiAssignedTaskBackend).selectTask(ModelTask.correct);
       await withinBudget(correction, outputTokens, tokenizer: tokens);
       final next = await session.step(
         'correction-${attempt + 1}',

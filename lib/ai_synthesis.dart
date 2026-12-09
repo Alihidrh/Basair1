@@ -103,7 +103,7 @@ class SynthesisChoice {
 /// synthesis (and no fallback to another model); library text never leaves the machine.
 SynthesisChoice resolveSynthesizer(OperationPlan? operation, Map<String, EngineAdapter> adapters) {
   if (operation == null) return const SynthesisChoice.skip(SynthesisSkip.noOperationPlan, 'لا خطة تشغيل؛ لا تركيب بنموذج');
-  final a = operation.of(ModelTask.analyze);
+  final a = operation.of(ModelTask.synthesize);
   if (!a.ok) return SynthesisChoice.skip(SynthesisSkip.noAssignment, a.reason);
   if (a.entry!.external) return const SynthesisChoice.skip(SynthesisSkip.externalNotSent, 'مزوّد خارجي: لا يُرسل نص المكتبة بلا إذن لكل إرسال');
   final adapter = adapters[a.entry!.engine];
@@ -472,6 +472,8 @@ Future<SynthesisResult> runSynthesis({
   final choice = resolveSynthesizer(operation, adapters);
   if (!choice.ok) return finish(choice.skip, choice.detail);
   final adapter = choice.adapter!;
+  final roleBackend=adapter is LlamaCppAdapter?adapter.backend:adapter is EngineTokenBudgetAdapter?(adapter as EngineTokenBudgetAdapter).tokens:null;
+  Future<void> selectRole(ModelTask role)async {if(roleBackend is AiAssignedTaskBackend)await (roleBackend).selectTask(role);}
 
   final cps = SynthesisCheckpoints(store.db);
   await cps.ensure();
@@ -513,7 +515,8 @@ Future<SynthesisResult> runSynthesis({
     }
     modelCalls++;
     try {
-      final out = (await adapter.generate(GenerationRequest(msgs, kind: GenerationKind.analysis, maxTokens: maxTokens))).text;
+      await selectRole(stage.startsWith('map_')?ModelTask.analyze:ModelTask.synthesize);
+      final out = (await adapter.generate(GenerationRequest(msgs, kind: GenerationKind.analysis,task:stage.startsWith('map_')?ModelTask.analyze:ModelTask.synthesize, maxTokens: maxTokens))).text;
       if (cancelled?.call() == true) {
         wasCancelled = true;
         return null;
@@ -544,6 +547,7 @@ Future<SynthesisResult> runSynthesis({
       leafMissed = true;
       return;
     }
+    await selectRole(ModelTask.analyze);
     final rendered = [for (final it in items) renderSynthesisItem(globalOf[it.candidate.segmentId]!, it, labelOf(ledger.bySegment(it.candidate.segmentId)!))];
     final msgs = mapMessages(plan.question, ax.title, ax.isQuestion, rendered, fidelity: fidelity);
     if (exactPromptTokens != null) {

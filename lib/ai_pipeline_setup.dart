@@ -114,10 +114,11 @@ Future<EvidenceReaderSetup> loadReaderSetup(
   String? activeIndexId = semanticModelId,
   EvidenceReaderConfig config = const EvidenceReaderConfig(),
   bool planQuestion = true,
+  OperationPlan? operationOverride,Map<String,EngineAdapter> adapters=const {},
 }) async {
   final registry = await ModelRegistryStore(db).load();
   final settings = await OperationSettingsStore(db).load();
-  final operation = resolveOperation(
+  final operation = operationOverride??resolveOperation(
     registry,
     settings,
     activeIndexId: activeIndexId,
@@ -138,7 +139,7 @@ Future<EvidenceReaderSetup> loadReaderSetup(
     }
   }
   return EvidenceReaderSetup(
-    operation: operation,
+    operation: operation,adapters:adapters,
     reviewIdentity: reviewIdentity,
     config: config,
     planQuestion: planQuestion,

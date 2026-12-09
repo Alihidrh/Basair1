@@ -156,11 +156,12 @@ class PipelineProgress {
   void runtime(Map<String,Object?> value) {
     // The backend owns these observations. Assignment labels are never copied
     // into the actual execution identity fields.
+    if({'role_dispatch','role_selected'}.contains(value['type'])&&currentStage!=null)requested(currentStage!,{'role':value['requestedTask'],'modelId':value['requestedRegistryId'],'expectedWeightsIdentity':value['expectedWeightsIdentity'],'actualExecutionProven':false});
     event('engine_${value['type']??'observation'}',data:value);
     final id=currentStage;if(id!=null)stage(id)?.measurements.addAll(value);
     final expected=id==null?null:stage(id)?.requestedModel['expectedWeightsIdentity'];
     final actual=value['verifiedWeightsIdentity'];
-    if(expected is String&&expected.startsWith('basair-weights-v1:')&&actual is String&&expected!=actual&&id!=null) {
+    if({'loaded','generation_started','generation_complete','embedding_complete','rerank_complete'}.contains(value['type'])&&expected is String&&expected.startsWith('basair-weights-v1:')&&actual is String&&expected!=actual&&id!=null) {
       assignmentViolations.add({'stage':id.name,'expected':expected,'actual':actual});
       failure(id,'assigned_weights_mismatch','هوية الأوزان المنفذة لا تطابق إسناد الدور',target:id);
     }

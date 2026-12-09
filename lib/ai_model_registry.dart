@@ -26,7 +26,21 @@ enum ModelOrigin { localFile, ollamaModel, externalProvider }
 enum ModelKind { unknown, llm, embedding, reranker }
 
 /// Tasks a model can be the default for. IA-22 maps operation modes onto these.
-enum ModelTask { chat, read, analyze, classify, review, embedding, rerank }
+enum ModelTask { chat, read, analyze, classify, review, embedding, rerank,
+  plan, query, extract, gap, synthesize, write, correct, languageCheck }
+
+/// Legacy records retain their original task names and permissions. New roles
+/// inherit the corresponding legacy capability only; this is not a quality claim.
+ModelTask legacyTask(ModelTask task)=>switch(task) {
+  ModelTask.plan||ModelTask.query||ModelTask.gap=>ModelTask.classify,
+  ModelTask.extract=>ModelTask.read,
+  ModelTask.synthesize=>ModelTask.analyze,
+  ModelTask.write||ModelTask.correct=>ModelTask.chat,
+  ModelTask.languageCheck=>ModelTask.review,
+  _=>task,
+};
+const languageTasks=<ModelTask>{ModelTask.chat,ModelTask.read,ModelTask.analyze,ModelTask.classify,ModelTask.review,ModelTask.plan,ModelTask.query,ModelTask.extract,ModelTask.gap,ModelTask.synthesize,ModelTask.write,ModelTask.correct,ModelTask.languageCheck};
+
 
 enum ModelState { registered, ready, loading, running, stopped, problem }
 
@@ -42,6 +56,7 @@ const _kindTasks = <ModelKind, Set<ModelTask>>{
     ModelTask.analyze,
     ModelTask.classify,
     ModelTask.review,
+    ModelTask.plan,ModelTask.query,ModelTask.extract,ModelTask.gap,ModelTask.synthesize,ModelTask.write,ModelTask.correct,ModelTask.languageCheck,
   },
   ModelKind.embedding: {ModelTask.embedding},
   ModelKind.reranker: {ModelTask.rerank},
@@ -86,13 +101,15 @@ String _newRegistryId() => List.generate(
 /// Resource estimates. `null` = unknown (never guessed). `measured` records
 /// whether the number came from a real measurement on the owner's machine.
 class ResourceNeed {
-  const ResourceNeed({this.ramBytes, this.vramBytes, this.measured = false});
+  const ResourceNeed({this.ramBytes, this.vramBytes, this.measured = false,this.measurementKey});
   final int? ramBytes, vramBytes;
   final bool measured;
+  final String? measurementKey;
   Map<String, Object?> toJson() => {
     'ramBytes': ramBytes,
     'vramBytes': vramBytes,
     'measured': measured,
+    'measurementKey':measurementKey,
   };
   factory ResourceNeed.fromJson(Map<String, dynamic> j) {
     final ram = j['ramBytes'], vram = j['vramBytes'], measured = j['measured'];
@@ -104,7 +121,7 @@ class ResourceNeed {
     return ResourceNeed(
       ramBytes: ram as int?,
       vramBytes: vram as int?,
-      measured: measured,
+      measured: measured,measurementKey:j['measurementKey'] as String?,
     );
   }
 }
@@ -117,7 +134,10 @@ class ModelTestRecord {
     required this.level,
     required this.at,
     this.note = '',
+    this.weightsIdentity,this.engineIdentity,this.configurationIdentity,this.questionSetId,this.questionKind,
+    this.qualityScore,this.humanReviewed=false,
   }) {
+    if(qualityScore!=null&&(!qualityScore!.isFinite||qualityScore!<0||qualityScore!>100))throw const FormatException('درجة تقييم غير صالحة');
     if (note.length > 500) {
       throw const FormatException('ملاحظة نتيجة الاختبار أطول من الحد');
     }
@@ -127,12 +147,17 @@ class ModelTestRecord {
   final EvidenceLevel level;
   final DateTime at;
   final String note;
+  final String? weightsIdentity,engineIdentity,configurationIdentity,questionSetId,questionKind;
+  final double? qualityScore;
+  final bool humanReviewed;
   Map<String, Object?> toJson() => {
     'task': task.name,
     'passed': passed,
     'level': level.name,
     'at': at.toUtc().toIso8601String(),
     'note': note,
+    'weightsIdentity':weightsIdentity,'engineIdentity':engineIdentity,'configurationIdentity':configurationIdentity,
+    'questionSetId':questionSetId,'questionKind':questionKind,'qualityScore':qualityScore,'humanReviewed':humanReviewed,
   };
   factory ModelTestRecord.fromJson(Map<String, dynamic> j) {
     final passed = j['passed'], at = j['at'], note = j['note'];
@@ -145,6 +170,9 @@ class ModelTestRecord {
       level: _enum(EvidenceLevel.values, j['level'], 'level'),
       at: DateTime.parse(at).toUtc(),
       note: note,
+      weightsIdentity:j['weightsIdentity'] as String?,engineIdentity:j['engineIdentity'] as String?,
+      configurationIdentity:j['configurationIdentity'] as String?,questionSetId:j['questionSetId'] as String?,questionKind:j['questionKind'] as String?,
+      qualityScore:(j['qualityScore'] as num?)?.toDouble(),humanReviewed:j['humanReviewed']==true,
     );
   }
 }
@@ -215,6 +243,7 @@ class ModelEntry {
   final ModelKind recommendedKind;
 
   bool get external => origin == ModelOrigin.externalProvider;
+  bool supports(ModelTask task)=>tasks.contains(task)||tasks.contains(legacyTask(task));
 
   void validate() {
     if (id.isEmpty ||
@@ -452,7 +481,7 @@ class ModelRegistry {
     }
     for (final d in defaults.entries) {
       final e = _find(d.value);
-      if (e == null || !e.tasks.contains(d.key)) {
+      if (e == null || !e.supports(d.key)) {
         throw const FormatException('افتراضي مهمة يشير إلى نموذج غير صالح');
       }
     }
@@ -520,7 +549,7 @@ class ModelRegistry {
     final list = [for (final e in entries) e.id == updated.id ? updated : e];
     final kept = {
       for (final d in defaults.entries)
-        if (updated.id != d.value || updated.tasks.contains(d.key)) d.key: d.value,
+        if (updated.id != d.value || updated.supports(d.key)) d.key: d.value,
     };
     return _with(entries: list, defaults: kept);
   }
@@ -592,7 +621,8 @@ class ModelRegistry {
   }
 
   bool eligibleFor(ModelEntry e, ModelTask task) =>
-      e.tasks.contains(task) &&
+      e.supports(task) &&
+      e.enabled &&
       e.state != ModelState.problem &&
       (!e.external || e.enabled);
 
@@ -601,7 +631,7 @@ class ModelRegistry {
   /// would silently mix indexes.
   ModelRegistry setDefault(String id, ModelTask task, {String? activeIndexId}) {
     final e = _require(id);
-    if (!e.tasks.contains(task)) {
+    if (!e.supports(task)) {
       throw const FormatException('النموذج غير مخصص لهذه المهمة');
     }
     if (!eligibleFor(e, task)) {
@@ -634,7 +664,7 @@ class ModelRegistry {
 
   ModelRegistry recordTest(String id, ModelTestRecord record) {
     final e = _require(id);
-    if (!e.tasks.contains(record.task)) {
+    if (!e.supports(record.task)) {
       throw const FormatException('اختبار لمهمة غير مخصصة للنموذج');
     }
     final list = [...e.tests, record];

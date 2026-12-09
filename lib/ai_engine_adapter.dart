@@ -24,6 +24,7 @@ class GenerationRequest {
     this.kind = GenerationKind.chat,
     this.maxTokens,
     this.onText,
+    this.task,
   }) {
     if (messages.isEmpty) {
       throw ArgumentError('طلب التوليد بلا رسائل');
@@ -34,6 +35,7 @@ class GenerationRequest {
   }
   final List<Map<String, String>> messages;
   final GenerationKind kind;
+  final ModelTask? task;
 
   /// `null` keeps the wrapped engine's own default for that kind.
   final int? maxTokens;
@@ -74,6 +76,17 @@ abstract interface class EngineAdapter {
   Future<void> stop();
 }
 
+/// Existing adapters can select an actual registry role when this boundary is
+/// implemented. Merely declaring tasks never makes selectsModel true.
+abstract interface class AiAssignedTaskBackend {
+  Future<void> prepareTask(String question,String mode);
+  Future<void> selectTask(ModelTask task);
+  Future<GenerationOutput> generateTask(ModelTask task,GenerationRequest request);
+}
+abstract interface class EngineTokenBudgetAdapter {
+  AiTokenBudgetBackend get tokens;
+}
+
 /// Wraps any backend built from the existing engine interfaces. Capabilities
 /// follow the interfaces the wrapped object actually implements, so a fake or
 /// a reduced backend reports exactly what it can do.
@@ -85,7 +98,7 @@ class LlamaCppAdapter implements EngineAdapter {
   String get engineId => engineLlamaCpp;
 
   @override
-  bool get selectsModel => false;
+  bool get selectsModel => backend is AiAssignedTaskBackend;
 
   @override
   Set<EngineCapability> get capabilities => {
@@ -100,6 +113,7 @@ class LlamaCppAdapter implements EngineAdapter {
   @override
   Future<GenerationOutput> generate(GenerationRequest request) async {
     final b = backend;
+    if(b is AiAssignedTaskBackend)return (b as AiAssignedTaskBackend).generateTask(request.task??switch(request.kind){GenerationKind.chat=>ModelTask.chat,GenerationKind.research=>ModelTask.read,GenerationKind.analysis=>ModelTask.analyze},request);
     switch (request.kind) {
       case GenerationKind.chat:
         final max = request.maxTokens;
@@ -193,9 +207,9 @@ class LlamaCppAdapter implements EngineAdapter {
 EngineCapability capabilityForTask(ModelTask task) => switch (task) {
   ModelTask.chat ||
   ModelTask.classify ||
-  ModelTask.review => EngineCapability.generate,
-  ModelTask.read => EngineCapability.research,
-  ModelTask.analyze => EngineCapability.analyze,
+  ModelTask.review || ModelTask.plan || ModelTask.query || ModelTask.gap || ModelTask.write || ModelTask.correct || ModelTask.languageCheck => EngineCapability.generate,
+  ModelTask.read || ModelTask.extract => EngineCapability.research,
+  ModelTask.analyze || ModelTask.synthesize => EngineCapability.analyze,
   ModelTask.embedding => EngineCapability.embed,
   ModelTask.rerank => EngineCapability.rerank,
 };

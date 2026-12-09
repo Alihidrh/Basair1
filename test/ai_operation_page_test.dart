@@ -6,6 +6,7 @@ import 'package:albaynat_true_rebuild/ai_model_identity.dart';
 import 'package:albaynat_true_rebuild/ai_model_registry.dart';
 import 'package:albaynat_true_rebuild/ai_operation_mode.dart';
 import 'package:albaynat_true_rebuild/ai_operation_page.dart';
+import 'package:albaynat_true_rebuild/ai_run_profile.dart';
 import 'package:albaynat_true_rebuild/ai_resource_manager.dart';
 import 'package:albaynat_true_rebuild/local_ai_options.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
@@ -274,4 +275,37 @@ void main() {
     expect(btn.onPressed, isNull);
     expect((await t.runAsync(() => db.query('local_meta', where: 'key=?', whereArgs: [registryMetaKey])))!.single['value'], '{broken');
   });
+  testWidgets('editable profiles save independently of mode, catalog and current index',(t) async {
+    final base=OperationSettings(mode:AiOperationMode.manual);
+    await t.runAsync(()=>OperationSettingsStore(db).save(base));
+    final before=await t.runAsync(()=>db.query('local_meta'));
+    await open(t);
+    await t.tap(find.byKey(const Key('op-profiles')));await tick(t);
+    await t.enterText(find.byKey(const Key('op-profile-context')),'6144');
+    await t.tap(find.text('حفظ ملف التشغيل'));await tick(t);
+    final profiles=await t.runAsync(()=>RunProfileStore(db).load());
+    expect(profiles!['fast']!.context,6144);
+    final settings=await t.runAsync(()=>OperationSettingsStore(db).load());
+    expect(settings!.mode,AiOperationMode.manual);
+    final after=await t.runAsync(()=>db.query('local_meta',where:'key!=?',whereArgs:[runProfilesMetaKey]));
+    expect(after,before);expect((await t.runAsync(()=>db.query('ai_indexed')))!.single['model'],'IDX');
+    expect(t.takeException(),isNull);
+  });
+  testWidgets('arbitrary catalog model roles can be assigned without names or index edits',(t) async {
+    final catalog=await t.runAsync(()=>ModelCatalogStore(db).load());
+    final reg=ModelRegistry().syncCatalog(catalog!).registry;
+    await t.runAsync(()=>ModelRegistryStore(db).save(reg,base:ModelRegistry()));
+    await open(t);
+    final id=reg.entries.first.id;
+    await t.ensureVisible(find.byKey(ValueKey('op-edit-$id')));
+    await t.tap(find.byKey(ValueKey('op-edit-$id')));await tick(t);
+    await t.tap(find.byType(DropdownButtonFormField<ModelKind>));await t.pumpAndSettle();
+    await t.tap(find.text('نموذج لغوي').last);await t.pumpAndSettle();
+    await t.tap(find.text('حفظ الأدوار'));await tick(t);
+    final saved=await t.runAsync(()=>ModelRegistryStore(db).load());
+    expect(saved!.byId(id)!.tasks,languageTasks);expect(saved.byId(id)!.kind,ModelKind.llm);
+    expect((await t.runAsync(()=>db.query('ai_indexed')))!.single['model'],'IDX');
+    expect(t.takeException(),isNull);
+  });
+
 }

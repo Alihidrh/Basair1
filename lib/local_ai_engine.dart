@@ -2006,6 +2006,7 @@ class LocalAiEngine
         _preparingRuntime ||
         _runtimeEpoch != null ||
         _retiring.isNotEmpty ||
+        _boundRuntimes.values.any((e)=>e._sessions.isNotEmpty||e._retiring.isNotEmpty) ||
         _sessions.values.any((s) => s.exit == null)) {
       return;
     }
@@ -2027,6 +2028,7 @@ class LocalAiEngine
     final epoch = _epoch;
     try {
       if (_retiring.isNotEmpty) await _checkRetirement();
+      if(!_retainBoundResidents)await _closeBoundRuntimes();
       if (_closed || epoch != _epoch) throw AiCancelled();
       return await action();
     } finally {
@@ -2058,6 +2060,110 @@ class LocalAiEngine
     );
   }
 
+  Map<String,AiGenericChatBinding> _runRoleBindings={};
+  Map<String,AiGenericChatBinding> _runModelBindings={};
+  final _verifiedAssignedWeights=<String,String>{};
+  final _boundRuntimes=<String,LocalAiEngine>{};
+  final _boundTelemetry=<String,StreamSubscription<Map<String,Object?>>>{};
+  bool _retainBoundResidents=false;
+  List<String>? _runPreparationRoles;
+  void configureExecutionBindings({Map<String,AiGenericChatBinding> roles=const {},Map<String,AiGenericChatBinding> models=const {},List<String>? preparationRoles}) {
+    if(_inferenceActive||_preparingRuntime||_executionIdentity!=null)throw StateError('لا تغيير للأوزان داخل عهدة تنفيذ متحققة');
+    _runRoleBindings=Map.of(roles);_runModelBindings=Map.of(models);_runPreparationRoles=preparationRoles;
+  }
+  Map<String,String> get verifiedRuntimeFiles=>{for(final b in _runtimeBundles)b.executable:b.id};
+  Future<void> _closeBoundRuntimes({String? except})async {
+    for(final key in _boundRuntimes.keys.where((k)=>k!=except).toList()) {
+      final engine=_boundRuntimes[key]!;
+      await engine.stop();
+      if(engine._retiring.isNotEmpty)throw StateError('لم يؤكد خروج نموذج مسند؛ لا تحميل متعارض');
+      _boundRuntimes.remove(key);await _boundTelemetry.remove(key)?.cancel();
+    }
+  }
+  Future<void> _verifyAssignedBinding(AiGenericChatBinding binding)async {
+    if(_verifiedAssignedWeights[binding.registryId]==binding.identity.id) {await validateExecutionIdentity();return;}
+    final control=WeightHashControl();_weightCheck=control;
+    final timer=Stopwatch()..start();
+    try {
+      await verifyGenericChatBinding(binding,control:control);
+      for(final path in binding.paths){_executionWeightStats[path]=await File(path).stat();}
+      _verifiedAssignedWeights[binding.registryId]=binding.identity.id;
+      _observed('weights_verified',{'requestedRegistryId':binding.registryId,'verifiedWeightsIdentity':binding.identity.id,
+        'verificationMs':timer.elapsedMilliseconds,'freshHash':true});
+    } on WeightCancelled {throw AiCancelled();}
+    finally {if(identical(_weightCheck,control))_weightCheck=null;}
+  }
+
+  /// Existing engine/lease, shared by every assigned role. Child runtimes run
+  /// the same load/token/template/generation code. The global lease is transferred
+  /// synchronously, never released to permit an uncontrolled second inference.
+  Future<T> withAssignedModel<T>(AiGenericChatBinding binding,Future<T> Function(LocalAiEngine) action,
+    {required AiOptions executionOptions,String backendRole='chat',bool retainOtherModels=false,bool keepResident=true})async {
+    if(_closed||_inferenceActive||_preparingRuntime||_runtimeEpoch==null||_executionIdentity==null)throw StateError('يلزم منسق بعهدة تشغيل متحققة قبل تبديل الدور');
+    await validateResearchRuntime();
+    if(_verifiedAssignedWeights[binding.registryId]!=binding.identity.id)throw StateError('الأوزان المسندة خارج سلطة المهمة الحالية');
+    final epoch=_epoch;_inferenceActive=true;
+    final key=_assignedKey(binding,executionOptions,backendRole);
+    LocalAiEngine? selected;
+    var succeeded=false;
+    try {
+      _retainBoundResidents=retainOtherModels;
+      // Unregistered primary support sessions have no scoped residency budget.
+      final sessions=_sessions.values.toList();_sessions.clear();await Future.wait(sessions.map(_closeSession));
+      if(!retainOtherModels)await _closeBoundRuntimes(except:key);
+      if(_closed||epoch!=_epoch)throw AiCancelled();
+      selected=_boundRuntimes[key];
+      if(selected==null||selected._closed) {
+        selected=LocalAiEngine(directory:directory,applicationRoot:applicationRoot,paths:paths,acceleration:acceleration,
+          genericChatBinding:binding,options:executionOptions,onStatus:onStatus,onMemoryPressure:onMemoryPressure,
+          launchProcess:launchProcess,inferenceCoordinator:inferenceCoordinator);
+        selected._runRoleBindings={backendRole:binding};
+        selected._runtimeBundles.addAll(_runtimeBundles);selected._runtimeMissing.addAll(_runtimeMissing);
+        selected._runtimeEpoch=selected._epoch;
+        selected._executionIdentity=_executionIdentity;
+        selected._actualWeightIds[backendRole]=binding.identity.id;
+        for(final path in binding.paths){selected._executionWeightStats[path]=_executionWeightStats[path]!;}
+        selected._verifiedAssignedWeights[binding.registryId]=binding.identity.id;
+        _boundRuntimes[key]=selected;
+        _boundTelemetry[key]=selected.executionTelemetry.listen((event)=>_observed(event['type'] as String,{...event,'requestedRegistryId':binding.registryId,'boundRole':backendRole}));
+      }
+      await selected.validateResearchRuntime();
+      _inferenceLease?.release();_inferenceLease=null;
+      selected._reserveInference();
+      final result=await action(selected);
+      if(_closed||epoch!=_epoch)throw AiCancelled();
+      await selected.validateResearchRuntime();await validateExecutionIdentity();succeeded=true;return result;
+    } finally {
+      try {
+        if(selected!=null&&(!succeeded||!keepResident)) {
+          await selected.stop();_boundRuntimes.remove(key);await _boundTelemetry.remove(key)?.cancel();
+        }
+        if(selected!=null&&selected._retiring.isEmpty&&!selected._inferenceActive) {
+          selected._inferenceLease?.release();selected._inferenceLease=null;
+          if(!_closed)_reserveInference();
+        }
+      }finally {_inferenceActive=false;_releaseInferenceIfIdle();}
+    }
+  }
+  String _assignedKey(AiGenericChatBinding binding,AiOptions options,String role)=>researchRuntimeId({}, {'weights':binding.identity.id,'paths':binding.paths,'options':options.toJson(),'backendRole':role});
+  bool hasAssignedModel(AiGenericChatBinding binding,{required AiOptions executionOptions,String backendRole='chat'}) {
+    final child=_boundRuntimes[_assignedKey(binding,executionOptions,backendRole)];
+    return child!=null&&!child._closed&&child._sessions.values.any((s)=>s.exit==null);
+  }
+  Future<void> retireResidentModels()async {
+    if(_inferenceActive||_preparingRuntime)throw StateError('لا تفريغ أثناء الاستدلال أو فحص المحرك');
+    _retainBoundResidents=false;
+    await _closeBoundRuntimes();
+    final sessions=_sessions.values.toList();_sessions.clear();
+    await Future.wait(sessions.map(_closeSession));
+    if(_retiring.isNotEmpty)throw StateError('لم يؤكد خروج المحرك؛ لا تحميل بديل');
+  }
+  Future<T> withPrimaryBinding<T>(Future<T> Function() action)async {
+    if(_inferenceActive||_preparingRuntime)throw StateError('هناك تبديل نموذج جارٍ');
+    _retainBoundResidents=false;await _closeBoundRuntimes();return action();
+  }
+  Future<Map<String,Object?>> readyForAssignedRole(String role) =>_inference(()async=>_actual(await _session(role)));
+
   final _verifiedRelocatedRoles = <String>{};
   WeightHashControl? _weightCheck;
   WeightHashControl? _runtimeHash;
@@ -2082,6 +2188,8 @@ class LocalAiEngine
     try {
       if (_retiring.isNotEmpty) await _checkRetirement();
       if (_closed || epoch != _epoch || control.cancelled) throw AiCancelled();
+      await _closeBoundRuntimes();
+      _verifiedAssignedWeights.clear();
       // Never label a previously loaded process with a newly read executable.
       final sessions = _sessions.values.toList();
       _sessions.clear();
@@ -2095,7 +2203,7 @@ class LocalAiEngine
           : acceleration == 'gpu'
           ? ['vulkan']
           : ['vulkan', 'cpu'];
-      final roles = [
+      final roles = _runPreparationRoles??[
         'chat',
         if (includeRetrieval) 'embedding',
         if (includeReranker) 'reranker',
@@ -2181,6 +2289,7 @@ class LocalAiEngine
       throw AiCancelled();
     }
     await validateExecutionIdentity();
+    for(final child in _boundRuntimes.values){await child.validateExecutionIdentity();}
     for (final bundle in _runtimeBundles) {
       await bundle.assertUnchanged();
     }
@@ -2196,7 +2305,7 @@ class LocalAiEngine
   @override
   void releaseResearchRuntime() {
     _runtimeEpoch = null;
-    _executionIdentity=null; // No cross-run authority; retain resident-file guards until re-preparation.
+    _executionIdentity=null;_verifiedAssignedWeights.clear(); // No cross-run authority; retain resident-file guards until re-preparation.
     _runtimeBundles.clear();
     _runtimeMissing.clear();
     _releaseInferenceIfIdle();
@@ -2242,15 +2351,16 @@ class LocalAiEngine
   };
   @override Future<String> prepareExecutionIdentity({required bool retrieval,required bool reranker})async {
     if(_runtimeEpoch==null)throw StateError('يلزم حجز بيئة المحرك قبل توثيق هوية التنفيذ');
-    _executionIdentity=null;_executionWeightStats.clear();_actualWeightIds.clear();
-    for(final role in ['chat',if(retrieval)'embedding',if(reranker)'reranker']) {
+    _executionIdentity=null;_executionWeightStats.clear();_actualWeightIds.clear();_verifiedAssignedWeights.clear();
+    for(final role in _runPreparationRoles??['chat',if(retrieval)'embedding',if(reranker)'reranker']) {
       final model=role=='chat'?chatPath:role=='embedding'?embeddingPath:rerankerPath;
       await _verifyExecutionRole(role,model,force:true);
     }
+    for(final binding in _runModelBindings.values){await _verifyAssignedBinding(binding);}
     await validateExecutionIdentity();
     _executionIdentity='basair-execution-weights-v1:${researchRuntimeId(
       {for(final b in _runtimeBundles)b.executable:b},
-      {'weights':_actualWeightIds,'paths':_executionWeightStats.keys.toList()..sort(),'options':options.toJson()})}';
+      {'weights':_actualWeightIds,'assignedWeights':_verifiedAssignedWeights,'paths':_executionWeightStats.keys.toList()..sort(),'options':options.toJson()})}';
     return _executionIdentity!;
   }
   @override Future<void> validateExecutionIdentity()async {
@@ -2291,10 +2401,11 @@ class LocalAiEngine
   String get modelsDirectory => paths.models.isEmpty
       ? p.join(directory.path, 'models')
       : resolveAiPath(paths.models, applicationRoot);
-  String get embeddingPath => paths.embedding.isEmpty
+  String get embeddingPath => _runRoleBindings['embedding']?.firstPath??(paths.embedding.isEmpty
       ? p.join(modelsDirectory, 'embedding.gguf')
-      : resolveAiPath(paths.embedding, applicationRoot);
+      : resolveAiPath(paths.embedding, applicationRoot));
   String get chatPath {
+    final assigned=_runRoleBindings['chat'];if(assigned!=null)return assigned.firstPath;
     final generic = genericChatBinding;
     if (options.usesGeneric && generic != null) return generic.firstPath;
     if (options.usesGeneric) return p.join(modelsDirectory, 'generic-chat.gguf');
@@ -2309,10 +2420,11 @@ class LocalAiEngine
 
   String get legacySecondPath =>
       p.join(p.dirname(chatPath), 'chat-00002-of-00002.gguf');
-  String get rerankerPath => paths.reranker.isEmpty
+  String get rerankerPath => _runRoleBindings['reranker']?.firstPath??(paths.reranker.isEmpty
       ? p.join(modelsDirectory, 'reranker.gguf')
-      : resolveAiPath(paths.reranker, applicationRoot);
+      : resolveAiPath(paths.reranker, applicationRoot));
   bool modernRole(String role) =>
+      _runRoleBindings.containsKey(role)||
       role == 'reranker' ||
       (role == 'chat' && (options.usesJais || options.usesGeneric));
   String enginePath(String role, String mode) {
@@ -2413,10 +2525,10 @@ class LocalAiEngine
     if (plan.safe) '--no-repack',
     if (role == 'embedding') ...['--embeddings', '--pooling', 'last'],
     if (role == 'reranker') ...['--reranking', '--pooling', 'rank'],
-    if (role == 'chat' && (options.usesJais || options.usesGeneric)) '--jinja',
+    if (role == 'chat' && (options.usesJais || options.usesGeneric||_runRoleBindings.containsKey('chat'))) '--jinja',
     // Reasoning-budget flags are Jais-specific; a generic GGUF keeps its own
     // template and is never told to emit/withhold reasoning we did not review.
-    if (role == 'chat' && options.usesJais) ...[
+    if (role == 'chat' && options.usesJais&&!_runRoleBindings.containsKey('chat')) ...[
       '--reasoning-budget',
       '256',
       '--reasoning-format',
@@ -2489,6 +2601,11 @@ class LocalAiEngine
     Future<void> verifyPinned(File file,{required int bytes,required String hash})async {
       await _verifyRoleFile(file,bytes:bytes,hash:hash);
       parts.add(WeightPart(bytes,hash));_executionWeightStats[file.path]=await file.stat();
+    }
+    final assigned=_runRoleBindings[role];
+    if(assigned!=null) {
+      if(!assigned.matchesFirstPath(model))throw StateError('مسار الدور لا يطابق ربطه');
+      await _verifyAssignedBinding(assigned);_actualWeightIds[role]=assigned.identity.id;return;
     }
     final explicitModel = role == 'embedding'
         ? paths.embedding
@@ -3083,6 +3200,7 @@ class LocalAiEngine
   void cancel() {
     _runtimeHash?.cancel();
     _weightCheck?.cancel();
+    for(final child in _boundRuntimes.values){child.cancel();}
     _verifiedRelocatedRoles.clear();
     _epoch++;
     final sessions = {..._sessions.values, ..._retiring};
@@ -3145,6 +3263,8 @@ class LocalAiEngine
   }
   @override
   Future<void> stop() async {
+    _closed=true;_epoch++;
+    await _closeBoundRuntimes();
     _runtimeHash?.cancel();
     releaseResearchRuntime();
     _weightCheck?.cancel();

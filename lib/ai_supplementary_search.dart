@@ -349,7 +349,7 @@ GapQueryParse parseGapQueries(String raw, {required int max, required int gapCou
 /// the IA-23 question plan: assigned, local, with a registered adapter that can generate.
 ({EngineAdapter? adapter, String reason}) resolveGapModel(OperationPlan? operation, Map<String, EngineAdapter> adapters) {
   if (operation == null) return (adapter: null, reason: 'لا خطة تشغيل');
-  final a = operation.of(ModelTask.classify);
+  final a = operation.of(ModelTask.query);
   if (!a.ok) return (adapter: null, reason: a.reason);
   if (a.entry!.external) return (adapter: null, reason: 'مزوّد خارجي: لا يُرسل السؤال بلا إذن لكل إرسال');
   final adapter = adapters[a.entry!.engine];
@@ -608,7 +608,7 @@ Future<SupplementaryResult> runSupplementarySearch({
         modelCalls++;
         try {
           final raw = (await model.adapter!.generate(GenerationRequest(
-            buildGapQueryMessages(plan.question, assessment.gaps, search.queries, limit),
+            buildGapQueryMessages(plan.question, assessment.gaps, search.queries, limit),task:ModelTask.query,
             kind: GenerationKind.chat,
             maxTokens: config.modelMaxTokens,
           )))

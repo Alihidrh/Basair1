@@ -1,3 +1,4 @@
+import 'ai_rerank_cache.dart';
 import 'ai_candidate_pool.dart';
 import 'local_ai_engine.dart' show AiBackend, AiCancelled, AiRerankBackend, parseAiRanks;
 
@@ -21,10 +22,12 @@ class RerankReport {
     required this.partialDocuments,
     required this.errors,
     this.unsupported = false,
+    this.restoredScores=0,this.newScores=0,this.cacheHits=0,this.elapsedMs=0,this.inferenceMs=0,
   });
 
   /// Candidates the run tried to score (the whole pool).
   final int attempted;
+  final int restoredScores,newScores,cacheHits,elapsedMs,inferenceMs;
   final int scored, unscored, batches, failedBatches;
 
   /// Scored candidates whose paragraph was longer than the document budget, so the
@@ -39,6 +42,8 @@ class RerankReport {
   bool get ok => !unsupported && failedBatches == 0 && unscored == 0;
   Map<String, Object?> toJson() => {
         'attempted': attempted,
+        'restoredScores':restoredScores,'newScores':newScores,'cacheHits':cacheHits,
+        'elapsedMs':elapsedMs,'inferenceMs':inferenceMs,'reuseContract':'identical_ordered_batches_only',
         'scored': scored,
         'unscored': unscored,
         'batches': batches,
@@ -68,13 +73,16 @@ Future<RerankReport> applyRerankHints(
   bool Function()? cancelled,
 }) async {
   if (maxDocumentChars < 64) throw ArgumentError('حد نص المرتّب صغير جدًا');
-  final all = pool.ranked();
+  final watch=Stopwatch()..start();
+  // Stable batch structure independent of earlier advisory scores.
+  final all = pool.candidates.toList()..sort((a,b)=>a.segmentId.compareTo(b.segmentId));
   for (final c in all) {
     c.hint = null;
   }
   if (all.isEmpty) {
     return RerankReport(attempted: 0, scored: 0, unscored: 0, batches: 0, failedBatches: 0, partialDocuments: 0, errors: const []);
   }
+  if(backend is RerankCacheBackend&&!(backend as RerankCacheBackend).rerankAllowed){(backend as RerankCacheBackend).recordRerankCache({'bypassed':true,'scored':0,'candidatesPreserved':all.length});return RerankReport(attempted:0,scored:0,unscored:all.length,batches:0,failedBatches:0,partialDocuments:0,errors:const [],unsupported:true);}
   if (backend is! AiRerankBackend) {
     pool.notes.add('المحرك لا يدعم إعادة الترتيب؛ لا تلميحات (المسار لم يتأثر)');
     return RerankReport(
@@ -84,7 +92,14 @@ Future<RerankReport> applyRerankHints(
   final scores = <int, double>{};
   final partial = <int>{};
   final errors = <String>[];
-  var batches = 0, failed = 0;
+  var batches = 0, failed = 0, restored=0, fresh=0, hits=0, inferenceMs=0;
+  final authority=backend is RerankCacheBackend?backend as RerankCacheBackend:null;
+  Map<String,Object?>? identity;
+  if(authority!=null) {
+    try {final observed=await authority.prepareRerankCacheIdentity();if(RerankBatchCache.authoritative(observed))identity=observed;}
+    on AiCancelled {rethrow;}
+    catch(e){errors.add('تعذرت سلطة cache؛ لا إعادة استعمال لدرجات قديمة: $e');}
+  }
   for (var start = 0; start < all.length; start += size) {
     if (cancelled?.call() == true) throw AiCancelled();
     final batch = all.skip(start).take(size).toList();
@@ -96,11 +111,21 @@ Future<RerankReport> applyRerankHints(
       documents.add(doc);
     }
     try {
-      final result = await (backend as AiRerankBackend).rerank(query, documents);
+      final cacheKey=identity==null?null:authority!.rerankBatchCache.key(identity:identity,query:query,
+        fullBodies:[for(final c in batch)c.body],modelInputs:documents,
+        policy:{'batchSize':size,'maxDocumentChars':maxDocumentChars,'order':'segmentId','headVersion':1});
+      final cached=cacheKey==null?null:await authority!.rerankBatchCache.read(cacheKey,batch.length);
+      final timer=Stopwatch()..start();
+      final result = cached??await (backend as AiRerankBackend).rerank(query, documents);
+      if(cached==null)inferenceMs+=timer.elapsedMilliseconds;
       if (cancelled?.call() == true) throw AiCancelled();
       final checked = parseAiRanks({
         'results': [for (final r in result) {'index': r.index, 'relevance_score': r.score}]
       }, batch.length);
+      if(cached!=null){restored+=checked.length;hits++;}else {
+        fresh+=checked.length;
+        if(cacheKey!=null)await authority!.rerankBatchCache.save(cacheKey,checked,batch.length);
+      }
       for (final r in checked) {
         scores[batch[r.index].segmentId] = r.score;
       }
@@ -126,7 +151,11 @@ Future<RerankReport> applyRerankHints(
   if (failed > 0) {
     pool.notes.add('فشلت $failed من $batches دفعة إعادة ترتيب؛ مرشحوها بلا تلميح وبقوا في المجمّع');
   }
+  authority?.recordRerankCache({'restoredScores':restored,'newScores':fresh,'cacheHits':hits,
+    'batches':batches,'failedBatches':failed,'elapsedMs':watch.elapsedMilliseconds,'inferenceMs':inferenceMs,
+    'batchIndependenceProven':false,'cacheIdentityProven':identity!=null});
   return RerankReport(
+    restoredScores:restored,newScores:fresh,cacheHits:hits,elapsedMs:watch.elapsedMilliseconds,inferenceMs:inferenceMs,
     attempted: all.length,
     scored: order.length,
     unscored: all.length - order.length,

@@ -1,3 +1,4 @@
+import 'ai_rerank_cache.dart';
 import 'dart:math' as math;
 import 'dart:isolate';
 import 'reader_store.dart' show normalizeArabic;
@@ -101,13 +102,14 @@ List<({AiSource source,double rank})> _scorePage(List<Map<String,Object?>> rows,
 Future<List<AiSource>> rerankEvidence(AiBackend backend, String query,
   List<AiSource> candidates, {int batchSize=32, bool Function()? cancelled}) async {
   if (candidates.isEmpty) return [];
+  if(backend is RerankCacheBackend&&!(backend as RerankCacheBackend).rerankAllowed)return candidates;
   if (backend is! AiRerankBackend) throw StateError('المحرك لا يدعم إعادة الترتيب');
   final scores=<int,double>{};
   for(var start=0;start<candidates.length;start+=batchSize.clamp(1,64)) {
     if(cancelled?.call()==true) throw AiCancelled();
     final batch=candidates.skip(start).take(batchSize.clamp(1,64)).toList();
     final documents=[for(final s in batch)
-      '${String.fromCharCodes(s.title.runes.take(140))}\n${searchExcerpt(s.body,retrievalTerms(query).join(' '),mode:'any',maxLength:1000)}'];
+      searchExcerpt(s.body,retrievalTerms(query).join(' '),mode:'any',maxLength:1000)];
     final result=await (backend as AiRerankBackend).rerank(query,documents);
     if(cancelled?.call()==true) throw AiCancelled();
     final checked=parseAiRanks({'results':[for(final r in result){'index':r.index,'relevance_score':r.score}]},batch.length);

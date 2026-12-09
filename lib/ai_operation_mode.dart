@@ -20,13 +20,7 @@ const operationModeMetaKey = 'ai_operation_mode_v1';
 enum AiOperationMode { auto, single, manual }
 
 /// Language-model tasks (the ones a "single model" mode must serve alone).
-const generativeTasks = <ModelTask>{
-  ModelTask.chat,
-  ModelTask.read,
-  ModelTask.analyze,
-  ModelTask.classify,
-  ModelTask.review,
-};
+const generativeTasks = languageTasks;
 
 class OperationSettings {
   OperationSettings({
@@ -101,7 +95,7 @@ class OperationSettings {
   }
 }
 
-enum AssignmentSource { registryDefault, inferredSole, singleChoice, manualChoice }
+enum AssignmentSource { registryDefault, inferredSole, singleChoice, manualChoice, evaluated, compatibleResources }
 
 enum AssignmentFailure {
   noDefault,
@@ -138,7 +132,7 @@ class OperationPlan {
     : assignments = Map.unmodifiable(assignments);
   final AiOperationMode mode;
   final Map<ModelTask, TaskAssignment> assignments;
-  TaskAssignment of(ModelTask task) => assignments[task]!;
+  TaskAssignment of(ModelTask task) => assignments[task]??assignments[legacyTask(task)]??TaskAssignment.failed(task,AssignmentFailure.notAssigned,'لا إسناد لهذا الدور');
 
   /// Distinct registry ids of language models used by this plan.
   Set<String> get languageModelIds => {
@@ -180,7 +174,7 @@ AssignmentFailure? _check(
   ModelTask task,
   String? activeIndexId,
 ) {
-  if (!entry.tasks.contains(task)) return AssignmentFailure.taskNotSupported;
+  if (!entry.supports(task)) return AssignmentFailure.taskNotSupported;
   if (!registry.eligibleFor(entry, task)) return AssignmentFailure.ineligible;
   if (task == ModelTask.embedding &&
       activeIndexId != null &&
@@ -203,15 +197,21 @@ OperationPlan resolveOperation(
   ModelRegistry registry,
   OperationSettings settings, {
   String? activeIndexId,
+  RoutingContext? routing,
 }) {
   final out = <ModelTask, TaskAssignment>{};
 
   TaskAssignment viaAuto(ModelTask task) {
-    final d = registry.defaults[task];
+    if(routing!=null&&task!=ModelTask.embedding) {
+      final proven=[for(final e in registry.entries)if(!e.external&&_check(registry,e,task,activeIndexId)==null&&routing.incompatible(e,task)==null)e];
+      if(proven.any((e)=>routing.score(e,task)!=null))return routing.choose(task,proven);
+    }
+    final d = registry.defaults[task]??registry.defaults[legacyTask(task)];
     if (d != null) {
       final e = registry.byId(d);
       if (e == null) return _fail(task, AssignmentFailure.unknownModel);
       final f = _check(registry, e, task, activeIndexId);
+      if(f==null&&routing?.incompatible(e,task)!=null)return TaskAssignment.failed(task,AssignmentFailure.ineligible,routing!.incompatible(e,task)!);
       return f == null
           ? TaskAssignment.ok(task, e, AssignmentSource.registryDefault)
           : _fail(task, f);
@@ -223,6 +223,7 @@ OperationPlan resolveOperation(
       for (final e in registry.entries)
         if (!e.external && _check(registry, e, task, activeIndexId) == null) e,
     ];
+    if(routing!=null&&candidates.isNotEmpty) {return routing.choose(task,candidates);}
     if (candidates.length == 1) {
       return TaskAssignment.ok(task, candidates.single, AssignmentSource.inferredSole);
     }
@@ -252,13 +253,17 @@ OperationPlan resolveOperation(
         } else if (e.kind != ModelKind.llm) {
           out[task] = _fail(task, AssignmentFailure.notALanguageModel);
         } else {
-          final f = _check(registry, e, task, activeIndexId);
+          var f = _check(registry, e, task, activeIndexId);
+          // In operational single mode the owner's one language-model choice
+          // authorizes all linguistic calls supported by the real adapter.
+          // Task declarations remain strict for manual mode and legacy API use.
+          if(routing!=null&&generativeTasks.contains(task)&&e.tasks.any(generativeTasks.contains)&&e.enabled&&e.state!=ModelState.problem&&!e.external)f=null;
           out[task] = f == null
               ? TaskAssignment.ok(task, e, AssignmentSource.singleChoice)
               : _fail(task, f);
         }
       case AiOperationMode.manual:
-        final id = settings.manual[task];
+        final id = settings.manual[task]??settings.manual[legacyTask(task)];
         if (id == null) {
           out[task] = _fail(task, AssignmentFailure.notAssigned);
           break;
@@ -273,6 +278,9 @@ OperationPlan resolveOperation(
               : _fail(task, f);
         }
     }
+  }
+  if(routing!=null) {
+    for(final task in out.keys.toList()) {final a=out[task]!;if(a.entry!=null) {final why=routing.incompatible(a.entry!,task);if(why!=null)out[task]=TaskAssignment.failed(task,AssignmentFailure.ineligible,why);}}
   }
   return OperationPlan(settings.mode, out);
 }
@@ -303,5 +311,38 @@ class OperationSettingsStore {
         'value': encoded,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
+  }
+}
+
+/// IA-22 consumes existing registry test records (IA-01/17 bridge), not a new
+/// evaluator. A score has no routing authority without exact runtime provenance
+/// and a human-reviewed real-library question set.
+class RoutingContext {
+  const RoutingContext({required this.questionKind,required this.configurationIdentity,
+    this.engineIdentities=const {},this.compatibility=const {},this.availableRamBytes});
+  final String questionKind,configurationIdentity;
+  final Map<String,String> engineIdentities,compatibility;
+  final int? availableRamBytes;
+  String? incompatible(ModelEntry entry,ModelTask task)=>compatibility[entry.id];
+  double? score(ModelEntry entry,ModelTask task) {
+    final records=entry.tests.where((t)=>t.passed&&t.humanReviewed&&t.task==task&&t.qualityScore!=null&&
+      t.weightsIdentity==entry.weightId&&t.weightsIdentity!=null&&
+      t.engineIdentity==engineIdentities[entry.engine]&&t.engineIdentity!=null&&
+      t.configurationIdentity==configurationIdentity&&t.questionKind==questionKind&&
+      t.questionSetId!=null&&t.questionSetId!.isNotEmpty&&
+      {EvidenceLevel.realLibrary,EvidenceLevel.windows}.contains(t.level)).toList()..sort((a,b)=>b.at.compareTo(a.at));
+    return records.firstOrNull?.qualityScore;
+  }
+  TaskAssignment choose(ModelTask task,List<ModelEntry> entries) {
+    final viable=entries.where((e)=>incompatible(e,task)==null).toList();
+    if(viable.isEmpty)return TaskAssignment.failed(task,AssignmentFailure.ineligible,'لا نموذج متوافق مع ملفات التشغيل الحالية');
+    final graded={for(final e in viable)if(score(e,task)!=null)e.id:score(e,task)!};
+    viable.sort((a,b){
+      if(graded.isNotEmpty){final cmp=(graded[b.id]??-1).compareTo(graded[a.id]??-1);if(cmp!=0)return cmp;}
+      int fit(ModelEntry e)=>availableRamBytes!=null&&e.need.ramBytes!=null&&e.need.ramBytes!>availableRamBytes!?1:0;
+      final fitOrder=fit(a).compareTo(fit(b));if(fitOrder!=0)return fitOrder;
+      final bytes=(a.bytes??(1<<62)).compareTo(b.bytes??(1<<62));return bytes!=0?bytes:a.id.compareTo(b.id);
+    });
+    return TaskAssignment.ok(task,viable.first,graded.containsKey(viable.first.id)?AssignmentSource.evaluated:AssignmentSource.compatibleResources);
   }
 }

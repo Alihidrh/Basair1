@@ -10,6 +10,7 @@ on:
       - plan/integrated-ai-two-track-plan
       - fix/ia27-windows-verification
       - feat/x4-ia11-ia32
+      - feat/x4-model-runtime
     paths:
       - lib/**
       - test/**

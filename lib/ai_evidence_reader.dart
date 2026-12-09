@@ -758,7 +758,7 @@ Future<EvidenceReading> readEvidence({
     String failure = '';
     report.modelCalls++;
     try {
-      final out = await adapter.generate(GenerationRequest(msgs, kind: GenerationKind.research, maxTokens: outputTokens(items.length)));
+      final out = await adapter.generate(GenerationRequest(msgs, kind: GenerationKind.research,task:ModelTask.read, maxTokens: outputTokens(items.length)));
       raw = out.text;
     } on AiCancelled {
       rethrow;

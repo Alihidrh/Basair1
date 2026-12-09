@@ -26,6 +26,7 @@ class AiOptions {
     this.cacheMegabytes = 64,
     this.singleModel = true,
     this.memorySafety = true,
+    this.runtimeContext,this.runtimeOutputTokens,this.runtimeThreads,
   });
   final String profile, grounding, retrieval, chatModel;
   final bool reranking;
@@ -45,12 +46,13 @@ class AiOptions {
       prefillSeconds,
       cacheMegabytes;
   final bool singleModel, memorySafety;
-  int get context => switch (profile) {
+  final int? runtimeContext,runtimeOutputTokens,runtimeThreads;
+  int get context => runtimeContext??switch (profile) {
     'thorough' => 16384,
     'balanced' => 8192,
     _ => 4096,
   };
-  int get outputTokens => switch (profile) {
+  int get outputTokens => runtimeOutputTokens??switch (profile) {
     'thorough' => 768,
     'balanced' => 384,
     _ => 160,
@@ -70,10 +72,11 @@ class AiOptions {
   };
   int get evidenceCharacters => profile == 'fast' ? 400 : 650;
   int get historyCharacters => profile == 'fast' ? 600 : 1600;
-  int get effectiveThreads => threads == 0
+  int get effectiveThreads => runtimeThreads??(threads == 0
       ? math.max(1, math.min(8, Platform.numberOfProcessors))
-      : threads.clamp(1, 32);
+      : threads.clamp(1, 32));
   Map<String, dynamic> toJson() => {
+    'runtimeContext':runtimeContext,'runtimeOutputTokens':runtimeOutputTokens,'runtimeThreads':runtimeThreads,
     'grounding': grounding,
     'fidelity': fidelity.wire,
     'retrieval': retrieval,
@@ -100,6 +103,9 @@ class AiOptions {
         ((json[key] as num?)?.toInt() ?? fallback).clamp(low, high);
     final profile = json['profile'];
     return AiOptions(
+      runtimeContext:json['runtimeContext']==null?null:number('runtimeContext',4096,256,131072),
+      runtimeOutputTokens:json['runtimeOutputTokens']==null?null:number('runtimeOutputTokens',1024,64,32768),
+      runtimeThreads:json['runtimeThreads']==null?null:number('runtimeThreads',1,1,256),
       chatModel: json['chatModel'] == 'jais3'
           ? 'jais3'
           : json['chatModel'] == 'generic'

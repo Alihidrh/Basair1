@@ -88,13 +88,17 @@ class LocalAiService {
     await coordinator?.flush();return ExecutionStore(store.db).export(id,includeArtifacts:includeArtifacts);
   }
   Future<T> _stage<T>(StageId stage,{required Object? input,required Future<T> Function() action,
-    required Object? Function(T) encode,required T Function(Object?) decode,bool model=false,bool partial=false,StageState Function(T)? outcome,String? checkpoint,Object? componentInput}) =>
-    coordinator!.run(stage,input:input,action:action,encode:encode,decode:decode,
+    required Object? Function(T) encode,required T Function(Object?) decode,bool model=false,bool partial=false,StageState Function(T)? outcome,String? checkpoint,Object? componentInput}) async {
+    final role=ExecutionPlan.roleOf(stage,mode:coordinator!.plan.mode);
+    if(role!=null&&backend is AiAssignedTaskBackend)await (backend as AiAssignedTaskBackend).selectTask(role);
+    return coordinator!.run(stage,input:input,action:action,encode:encode,decode:decode,
       cacheable:!model||_executionIdentity!=null,reusePartial:partial,outcome:outcome,checkpoint:checkpoint,componentInput:componentInput);
+  }
 
   /// The latest reply this service returned (the page reads it after the chat turn is saved).
   AiReply? lastReply;
-  Future<String> _generate(List<Map<String,String>> messages,{int maxTokens=320,bool analysis=false,void Function(String)? onText}) async {
+  Future<String> _generate(List<Map<String,String>> messages,{int maxTokens=320,bool analysis=false,void Function(String)? onText,ModelTask? task}) async {
+    if(task!=null&&backend is AiAssignedTaskBackend)await (backend as AiAssignedTaskBackend).selectTask(task);
     if(analysis&&backend is AiAnalysisBackend)return (backend as AiAnalysisBackend).completeAnalysis(messages,maxTokens:maxTokens,onText:onText);
     if(backend is AiStreamingBackend)return (backend as AiStreamingBackend).completeStreaming(messages,maxTokens:maxTokens,onText:onText);
     final result=await backend.complete(messages,maxTokens:maxTokens);onText?.call(result);return result;
@@ -491,11 +495,14 @@ class LocalAiService {
       return search;});
       final pool=search.pool;
       progress?.metric(StageId.search,{'candidates':pool.length,'retrieval':options.retrieval,'searchRuns':pool.runs.length});
-      Future<EvidenceReading> readAll(String? runId)=>readEvidence(store:store,pool:pool,question:query,plan:plan,operation:setup?.operation,adapters:adapters,
+      Future<EvidenceReading> readAll(String? runId)async {
+        if(backend is AiAssignedTaskBackend)await (backend as AiAssignedTaskBackend).selectTask(ModelTask.read);
+        return readEvidence(store:store,pool:pool,question:query,plan:plan,operation:setup?.operation,adapters:adapters,
         tokens:backend is AiTokenBudgetBackend?backend as AiTokenBudgetBackend:null,
         config:(setup?.config??const EvidenceReaderConfig()).copyWith(fallbackContext:options.context),fidelity:fidelity,documentIds:documentIds,
         resumeRunId:runId,classify:setup!=null&&setup.operation!=null&&setup.classifyModes.contains(mode),
         cancelled:()=>epoch!=_epoch,onStatus:_say);
+      }
       progress?.begin(StageId.read);
       reading=await _stage<EvidenceReading>(StageId.read,input:{'pool':poolCheckpoint(pool),'plan':plan.toJson(),'identity':_executionIdentity,'assignment':_assignmentSnapshot(setup)},model:true,componentInput:{'plan':plan.toJson(),'assignment':_assignmentSnapshot(setup),'identity':_executionIdentity,'options':options.toJson()},
         encode:readingCheckpoint,decode:restoreReading,outcome:(v)=>_readState(v.report),action:()async {final value=await readAll(coordinator!.componentReusable(StageId.read)||(!coordinator!.resumed&&_executionIdentity==null)?resumeReadingRun:null);lastReading=value;await coordinator?.readingCheckpoint(value.runId);return value;});
@@ -554,6 +561,7 @@ class LocalAiService {
           progress?.begin(StageId.synthesis);
           final current=reading!;
           try {
+            if(backend is AiAssignedTaskBackend)await (backend as AiAssignedTaskBackend).selectTask(ModelTask.analyze);
             final m=await prepareAnswerMeasure(backend,[for(final e in current.ledger.entries)e.candidate.body],fallbackContext:options.context);
             synthMeasure=m;
             final b=backend;
@@ -587,6 +595,7 @@ class LocalAiService {
       external=await _stage<String>(StageId.read,checkpoint:'attached_input',input:{'text':analysisInput.trim(),'identity':_executionIdentity,'options':options.toJson()},model:true,
         encode:(v)=>v,decode:(v)=>v as String,action:()=>_summarizeInput(analysisInput.trim(),epoch));
     }
+    if(backend is AiAssignedTaskBackend)await (backend as AiAssignedTaskBackend).selectTask(mode=='chat'||mode=='free'?ModelTask.chat:ModelTask.write);
     progress?.begin(StageId.answer,'إعداد سياق الإجابة من الأدلة المحفوظة');
     _check(epoch);
     // IA-24: what the answer prompt carries is chosen by the REAL context budget over the
@@ -763,7 +772,7 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
           correct: (messages) => _generate(
             messages,
             maxTokens: options.analysisTokens,
-            analysis: true,
+            analysis: true,task:ModelTask.correct,
           ),
           libraryUnchanged: () async =>
               (await EvidenceCheckpoints(store.db).revision()) == revision,
