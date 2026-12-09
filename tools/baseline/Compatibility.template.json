@@ -1,0 +1,11 @@
+{
+  "weightsSha256": "",
+  "engineSha256": "",
+  "humanReviewer": "",
+  "catalogueArchitectureSupported": null,
+  "templateChecked": null,
+  "tokenizationPassed": null,
+  "shortGenerationPassed": null,
+  "diagnosticEvidence": "",
+  "notes": "Copy to the test folder as LFM-compatibility.json only after real local probe. GGUF magic, filename or catalogue detection alone do not prove inference compatibility."
+}

@@ -1,0 +1,12 @@
+questionId,repetition,stage,operatorObservedStartUtc,operatorObservedEndUtc,actualWeightsSha256,engineVersion,quantizationActual,contextActual,settingsEvidence,diagnosticEvidence,note
+,,understand,,,,,,,,,not measured
+,,search,,,,,,,,,not measured
+,,read,,,,,,,,,not measured
+,,gaps,,,,,,,,,not measured
+,,supplementary,,,,,,,,,not measured
+,,synthesis,,,,,,,,,not measured
+,,answer,,,,,,,,,not measured
+,,review,,,,,,,,,not measured
+,,correct,,,,,,,,,not measured
+,,verify,,,,,,,,,not measured
+,,result,,,,,,,,,not measured

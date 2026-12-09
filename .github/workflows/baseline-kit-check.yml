@@ -1,0 +1,39 @@
+name: Baseline kit checks
+on:
+  push:
+    paths:
+      - 'tools/baseline/**'
+      - 'tools/build_baseline_kit.py'
+      - 'tests/check_baseline_kit*'
+      - '.github/workflows/baseline-kit-check.yml'
+  pull_request:
+    paths:
+      - 'tools/baseline/**'
+      - 'tools/build_baseline_kit.py'
+      - 'tests/check_baseline_kit*'
+      - '.github/workflows/baseline-kit-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-collector:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate collection and safety under Windows PowerShell 5.1
+        run: ./tests/check_baseline_kit.ps1
+  draft-and-builder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate IA-01 selection and offline kit builder
+        run: python3 -m unittest discover -s tests -p 'check_baseline_kit.py' -v

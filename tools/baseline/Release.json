@@ -1,0 +1,11 @@
+{
+  "binaryCommit": "b220fa8e1fb952fd01fdad71ed168a50086cadad",
+  "approvedPlanCommit": "906f68b0d17792e855865eabe9629592a09b06f1",
+  "workflowRun": 48200028775,
+  "artifactId": 16236321868,
+  "githubArtifactSha256": "18a671f8a1548bdd99b06bb08dbb7c9a57b109be482ac1551e54804924d985c5",
+  "windowsPackageSha256": "2e9f7f0c28471cebd6e5b294b1ef5936f86c472c24f3f5e4a7b58c0ee570d56d",
+  "sourceEquivalence": "b220fa8 to 906f68b differs only in four documentation files; the baseline kit changes no application code",
+  "applicationSmokeTestCompleted": false,
+  "realModelQualityCertified": false
+}
