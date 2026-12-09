@@ -9,6 +9,7 @@ on:
     branches:
       - plan/integrated-ai-two-track-plan
       - fix/ia27-windows-verification
+      - feat/x4-ia11-ia32
     paths:
       - lib/**
       - test/**
@@ -56,6 +57,13 @@ jobs:
           flutter-version: '3.47.9'
           channel: stable
           cache: false
+
+      - name: Check baseline tools on native Windows PowerShell 5.1
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./tests/check_baseline_kit.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline tool checks failed' }
+          python -X utf8 tests/check_baseline_kit.py
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline builder checks failed' }
 
       - name: Test and build using the existing Windows script
         run: |

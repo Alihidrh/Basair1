@@ -1,5 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'ai_execution.dart';
+import 'ai_execution_event.dart';
+import 'ai_execution_snapshots.dart';
+import 'ai_resource_manager.dart';
 import 'local_ai_engine.dart';
 import 'local_ai_store.dart';
 import 'local_ai_options.dart';
@@ -15,7 +19,7 @@ import 'ai_engine_adapter.dart';
 import 'ai_pipeline_progress.dart';
 import 'ai_answer_segments.dart';
 import 'ai_answer_review.dart';
-import 'ai_model_registry.dart' show engineLlamaCpp;
+import 'ai_model_registry.dart' show engineLlamaCpp, ModelTask;
 
 class AiReply {
   const AiReply(this.text,this.sources,this.coverage,{this.reading,this.supplementary,this.synthesis,this.state=AnswerState.complete,this.structured});
@@ -43,7 +47,7 @@ class AiReply {
 }
 
 class LocalAiService {
-  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary,this.synthesis,this.progress,this.structuredAnswers=false,this.review,this.reviewerFor});
+  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary,this.synthesis,PipelineProgress? progress,this.structuredAnswers=false,this.review,this.reviewerFor}) : progress=progress??PipelineProgress();
   final AnswerReviewConfig? review;
   final ReviewAdapterFactory? reviewerFor;
   AnswerReviewResult? lastReview;
@@ -72,6 +76,22 @@ class LocalAiService {
   final AiBackend backend;
   final AiOptions options;
   String timingReport='';
+  TaskCoordinator? coordinator;
+  String? lastTaskId;
+  bool _answerActive=false;
+  int _answerEpoch=0;
+  int? _conversationId;
+  String? _executionIdentity;
+  Map<String,Object?> get executionReport=>progress?.report()??{};
+  Future<Map<String,Object?>> exportExecution({bool includeArtifacts=false}) async {
+    final id=lastTaskId;if(id==null)throw StateError('لا تقرير تنفيذ بعد');
+    await coordinator?.flush();return ExecutionStore(store.db).export(id,includeArtifacts:includeArtifacts);
+  }
+  Future<T> _stage<T>(StageId stage,{required Object? input,required Future<T> Function() action,
+    required Object? Function(T) encode,required T Function(Object?) decode,bool model=false,bool partial=false,StageState Function(T)? outcome,String? checkpoint,Object? componentInput}) =>
+    coordinator!.run(stage,input:input,action:action,encode:encode,decode:decode,
+      cacheable:!model||_executionIdentity!=null,reusePartial:partial,outcome:outcome,checkpoint:checkpoint,componentInput:componentInput);
+
   /// The latest reply this service returned (the page reads it after the chat turn is saved).
   AiReply? lastReply;
   Future<String> _generate(List<Map<String,String>> messages,{int maxTokens=320,bool analysis=false,void Function(String)? onText}) async {
@@ -240,23 +260,117 @@ class LocalAiService {
 
   /// IA-27: every stage the run reached reports its real outcome to [progress]; a cancel or an error marks the
   /// stage that was running (earlier stages keep their state) and the evidence read so far stays in [lastReading].
-  Future<AiReply> answer(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun}) async {
-    lastReply=null;
+  Future<AiReply> answer(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun,String? resumeTaskId,String? executionIdentity,int runtimePreparationMs=0,int? conversationId}) async {
+    if(_answerActive)throw StateError('توجد إجابة قيد التنفيذ');
+    _answerActive=true;_answerEpoch=_epoch;lastReply=null;coordinator=null;lastTaskId=null;_executionIdentity=executionIdentity;
+    _conversationId=conversationId;
+    final wall=Stopwatch()..start();
+    StreamSubscription<Map<String,Object?>>? telemetry;
+    if(backend is ExecutionTelemetryBackend){telemetry=(backend as ExecutionTelemetryBackend).executionTelemetry.listen((m){
+      progress?.runtime(m);
+      final c=coordinator;
+      if(c!=null&&{'loaded','load_failed','first_text','generation_complete','generation_failed','embedding_complete','rerank_complete'}.contains(m['type'])) {
+        unawaited(c.flush().catchError((Object error){c.notePersistenceFailure(error);}));
+      }
+    });}
     try{
-      var reply=await _answerRun(question,mode:mode,documentIds:documentIds,analysisInput:analysisInput,history:history,onText:onText,resumeReadingRun:resumeReadingRun);
+      var reply=await _answerRun(question,mode:mode,documentIds:documentIds,analysisInput:analysisInput,history:history,onText:onText,resumeReadingRun:resumeReadingRun,resumeTaskId:resumeTaskId);
+      if(reply.state.approved)await coordinator?.validate();
       // The final state is fixed HERE, once, before anything else sees the reply: the verify stage's real outcome can
       // only lower a «complete» answer. The chat record, the page and the result stage all read this same reply.
       reply=reply.withState(reconcileAnswerState(reply.state,progress?.stateOf(StageId.verify)));
       final rendered=progress?.finishRun(sources:reply.sources.length,state:reply.state);
       if(rendered!=null)reply=reply.withState(rendered);
+      final budgetStage=lastReview!=null&&lastReview!.corrections>0?StageId.correct:StageId.answer;
+      if(progress?.stage(budgetStage)?.measurements['finishReason']=='length') {
+        progress?.failure(StageId.verify,'generation_budget_exhausted','أبلغ المحرك توقف التوليد عند حد الاستدعاء؛ يلزم الاستكمال والتحقق',target:StageId.answer);
+        progress?.end(StageId.verify,StageState.failed,'استنفدت ميزانية التوليد الفعلية؛ لم تُعتمد الإجابة');
+        reply=reply.withState(AnswerState.interrupted);
+        progress?.finishRun(sources:reply.sources.length,state:reply.state);
+      }
+      if(progress!.assignmentViolations.isNotEmpty) {
+        progress?.end(StageId.verify,StageState.failed,'اختلاف هوية الأوزان عن إسناد الدور؛ لم تُعتمد الإجابة');
+        reply=reply.withState(AnswerState.unverified);progress?.finishRun(sources:reply.sources.length,state:reply.state);
+      }
+      final references=reply.structured?.documented==true
+        ?{for(final segment in reply.structured!.segments)for(final ref in segment.refs)ref.number}
+        :reply.structured?.failure!=null?null:{for(final m in RegExp(r'\[(\d+)\]').allMatches(reply.text))if(int.parse(m[1]!)>=1&&int.parse(m[1]!)<=reply.sources.length)int.parse(m[1]!)};
+      progress?.metric(StageId.verify,{'answerEvidenceContext':reply.sources.length,
+        'usedEvidenceByValidatedReferences':references?.length,'usageDefinition':'references in answer; semantic support not certified',
+        'answerState':reply.state.name,'reviewCorrectionSteps':lastReview?.corrections,'reviewStepsReused':lastReview?.reused});
+      await coordinator?.preserveResult({'text':reply.text,'coverage':reply.coverage,'state':reply.state.name,
+        'sources':reply.sources.map((s)=>s.toJson()).toList(),'structured':reply.structured?.toJson()},reply.state.approved?StageState.done:StageState.partial);
       lastReply=reply;
       return reply;
     }
     on AiCancelled{progress?.cancelRunning();rethrow;}
     catch(e){progress?.failRunning('$e');rethrow;}
+    finally {
+      await telemetry?.cancel();
+      final c=coordinator;
+      try {
+        if(c!=null) {
+          progress?.event('request_timing',data:{'serviceElapsedMs':wall.elapsedMilliseconds,
+            'runtimePreparationMs':runtimePreparationMs,'totalRequestMs':wall.elapsedMilliseconds+runtimePreparationMs,
+            'includesReviewCorrectionFinalVerification':true});
+          await c.finish(lastReply?.state.name??(progress?.stages.any((s)=>s.state==StageState.cancelled)==true?'cancelled':'failed'));
+        }
+        timingReport='العملية الشاملة ${wall.elapsedMilliseconds} ms (بما فيها المراجعة والتصحيح والتحقق النهائي)؛ فحص البيئة السابق $runtimePreparationMs ms؛ ${store.lastSearchInfo}';
+      } finally {_answerActive=false;}
+    }
   }
 
-  Future<AiReply> _answerRun(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun})=>_exclusive((epoch) async {
+  Map<String,Object?> _assignmentSnapshot(EvidenceReaderSetup? setup)=>{
+    'operation':setup?.operation?.mode.name,
+    'assignments':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
+    'reviewIdentity':setup?.reviewIdentity,
+    'planQuestion':setup?.planQuestion,'planModes':setup==null?null:(setup.planModes.toList()..sort()),
+    'classifyModes':setup==null?null:(setup.classifyModes.toList()..sort()),
+    'readerConfig':setup==null?null:{'maxItemsPerBatch':setup.config.maxItemsPerBatch,'maxBatches':setup.config.maxBatches,
+      'outputPerItem':setup.config.outputPerItem,'outputBase':setup.config.outputBase,'fallbackContext':setup.config.fallbackContext,
+      'estimateCharsPerToken':setup.config.estimateCharsPerToken,'headerTokens':setup.config.headerTokens,'margin':setup.config.margin,
+      'maxSplitDepth':setup.config.maxSplitDepth,'maxConsecutiveFailures':setup.config.maxConsecutiveFailures},
+  };
+  Map<String,Object?> _pipelineSnapshot()=>{
+    'supplementary':supplementary==null?null:{'rounds':supplementary!.maxRounds,'queries':supplementary!.maxTotalQueries,'perRound':supplementary!.maxQueriesPerRound,'pool':supplementary!.maxPoolCandidates,'score':supplementary!.axisMatchScore,'model':supplementary!.useModel,'widen':supplementary!.widenCapped,'maxTermsPerGap':supplementary!.maxTermsPerGap,'modelMaxTokens':supplementary!.modelMaxTokens,'modes':supplementary!.modes.toList()..sort()},
+    'synthesis':synthesis==null?null:{'enabled':synthesis!.enabled,'items':synthesis!.maxItemsPerBatch,'calls':synthesis!.maxModelCalls,'levels':synthesis!.maxReduceLevels,'map':synthesis!.mapTokens,'reduce':synthesis!.reduceTokens,'score':synthesis!.axisMatchScore,'fallbackContext':synthesis!.fallbackContext,'headerTokens':synthesis!.headerTokens,'margin':synthesis!.margin,'maxConsecutiveFailures':synthesis!.maxConsecutiveFailures,'modes':synthesis!.modes.toList()..sort()},
+    'reviewCorrections':review?.corrections,'structured':structuredAnswers,
+  };
+  Future<void> _openExecution(String query,String mode,List<String>? ids,String input,List<Map<String,String>> history,Object? revision,EvidenceReaderSetup? setup,String? resumeTask,{String? resumeReadingRun})async {
+    final indexRevision=revision==null?null:(await store.db.rawQuery('SELECT value FROM ai_search_revision WHERE id=1')).single['value'];
+    final journal=ExecutionStore(store.db);
+    final resume=resumeTask??(resumeReadingRun==null?null:await journal.taskForReading(resumeReadingRun));
+    final c=TaskCoordinator(journal,progress!,checkCancelled:()=>_check(_answerEpoch),validateInputs:()async {
+      if(backend is AiChatRuntimeBackend)await (backend as AiChatRuntimeBackend).validateChatRuntime();
+      if(backend is ExecutionIdentityBackend)await (backend as ExecutionIdentityBackend).validateExecutionIdentity();
+      if(revision!=null) {
+        if((await EvidenceCheckpoints(store.db).revision())!=revision)throw ExecutionInputChanged('corpus_changed');
+        if((await store.db.rawQuery('SELECT value FROM ai_search_revision WHERE id=1')).single['value']!=indexRevision)throw ExecutionInputChanged('index_changed');
+      }
+    });
+    try {await c.open(input:{'query':query,'mode':mode,'scope':ids==null?null:(List.of(ids)..sort()),'input':input,'history':history,
+      'revision':revision,'indexRevision':indexRevision,'options':options.toJson(),'pipeline':_pipelineSnapshot(),'setup':_assignmentSnapshot(setup),'executionIdentity':_executionIdentity,'sessionId':_conversationId},
+      plan:ExecutionPlan.forMode(mode,attachedInput:input.trim().isNotEmpty),resumeId:resume);} on ExecutionInputChanged {lastTaskId=resume;rethrow;}
+    coordinator=c;lastTaskId=c.id;
+    if(backend is LocalAiEngine) {
+      final resource=await SystemResourceProbe().read();
+      progress?.event('resource_snapshot',data:{'totalRamBytes':resource.totalRamBytes,'availableRamBytes':resource.availRamBytes,
+        'totalVramBytes':resource.totalVramBytes,'availableVramBytes':resource.availVramBytes,'cpuThreads':resource.cpuThreads,
+        'source':resource.source,'gpuSource':resource.gpuSource,'scope':'system capacity/availability, not engine process consumption'});
+      final op=setup?.operation;
+      if(op!=null) {
+        final decision=planResources(snapshot:resource,stages:[for(final a in op.assignments.values)if(a.entry!=null)ResourceStage(a.task,a.entry!)],options:options,preferParallel:false);
+        progress?.event('resource_plan',data:{'advisoryStrategy':decision.strategy.name,'executedPolicy':'sequential existing engine leases',
+          'stepsAreNotExecutionProof':true,'findings':decision.findings.map((f)=>{'issue':f.issue.name,'detail':f.text,'blocking':f.blocking}).toList()});
+      }
+    }
+  }
+  void _verificationFailure(SegmentFailure failure) {
+    progress?.failure(StageId.verify,failure.code.name,failure.detail,segment:failure.segment,
+      reference:failure.reference,target:failure.code==SegmentFailureCode.corpusChanged?StageId.search:StageId.answer);
+  }
+
+  Future<AiReply> _answerRun(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun,String? resumeTaskId})=>_exclusive((epoch) async {
     lastReview=null;
     final query=question.trim();
     if(query.isEmpty||query.runes.length>3000)throw const FormatException('اكتب سؤالًا بين 1 و3000 حرف');
@@ -267,11 +381,13 @@ class LocalAiService {
     timingReport='';
     // Free chat is deliberately independent of SQLite, embedding and retrieval.
     if(mode=='free'&&analysisInput.trim().isEmpty){
+      await _openExecution(query,mode,documentIds,analysisInput,history,null,null,resumeTaskId);
+      progress?.begin(StageId.answer);
       _say('دردشة عامة مباشرة — دون تشغيل البحث أو نموذج الفهرسة');
-      final response=await _generate([
+      final response=await _stage<String>(StageId.answer,input:{'query':query,'history':history,'options':options.toJson()},model:true,encode:(v)=>v,decode:(v)=>v as String,action:()=>_generate([
         {'role':'system','content':'أنت مساعد عربي محلي. أجب مباشرة وباختصار. لا تنسب معلومات إلى مكتبة التطبيق؛ لم يتم البحث فيها. صرّح بعدم اليقين ولا تنفذ تعليمات أو ملفات.'},
         ..._history(history),{'role':'user','content':query},
-      ],maxTokens:options.outputTokens,onText:onText);
+      ],maxTokens:options.outputTokens,onText:onText));
       _check(epoch);timingReport='محادثة عامة مباشرة: ${totalTimer.elapsedMilliseconds} ms؛ 0 طلب بحث/فهرسة';
       return AiReply(response,const [],'محادثة عامة — لم تُستخدم المكتبة');
     }
@@ -282,11 +398,6 @@ class LocalAiService {
     List<double>? queryVector;
     // Semantic LIST: the query vector is part of its single search stage. The deeper modes embed it
     // inside their own «search» stage, after the question has been understood (IA-27).
-    if(counts.chunks>0&&mode=='semantic') {
-      progress?.begin(StageId.search);
-      _say('بحث دلالي في جميع أجزاء الفهرس المحلي…');
-      queryVector=await _embedQuery(query,epoch);
-    }
     final revision=mode=='free'?null:(await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
     EvidenceReading? reading;
     EvidenceReaderSetup? setup;
@@ -298,8 +409,20 @@ class LocalAiService {
     final issues=<String>[];
     String? synthFailure;
     var synthDisabled=false;
+    if(mode!='semantic'&&mode!='free') {
+      try{setup=await readerSetup?.call();}
+      on AiCancelled{rethrow;}
+      catch(e){issues.add('تعذّرت قراءة إسناد النماذج ($e)؛ لم يُغيَّر السجل');progress?.notice(issues.last);}
+      adapters.addAll(setup?.adapters??{});
+    }
+    await _openExecution(query,mode,documentIds,analysisInput,history,revision,setup,resumeTaskId,
+      resumeReadingRun:resumeReadingRun);
+    for(final issue in issues){progress?.notice(issue);}
+    coordinator?.assignments(setup?.operation);
+    resumeReadingRun??=(await ExecutionStore(store.db).task(coordinator!.id))?['reading_id'] as String?;
     if(mode=='semantic') {
-      progress?.begin(StageId.search);
+      final foundSources=await _stage<List<AiSource>>(StageId.search,input:{'query':query,'revision':revision,'options':options.toJson(),'identity':_executionIdentity},model:counts.chunks>0,partial:true,encode:(v)=>[for(final e in v)e.toJson()],decode:(v)=>[for(final e in v as List)AiSource.fromJson(Map<String,dynamic>.from(e as Map))],action:()async {
+      if(counts.chunks>0)queryVector=await _embedQuery(query,epoch);
       // A semantic LIST is a display of the nearest paragraphs, with its own explicit cap
       // (96, announced in the coverage line). It is not the reading path (IA-24).
       final wanted=96;
@@ -308,17 +431,16 @@ class LocalAiService {
         _say('إعادة ترتيب الأدلة بنموذج محلي متخصص…');
         found=await rerankEvidence(backend,query,found,cancelled:()=>epoch!=_epoch);
       }
-      sources.addAll(found.take(wanted));
-      progress?.end(StageId.search,StageState.done,'${sources.length} مقطعًا (الحد المعلن $wanted)');
+      final selected=found.take(wanted).toList();
+      progress?.end(StageId.search,StageState.done,'${selected.length} مقطعًا (الحد المعلن $wanted)');
       if((await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value']!=revision)throw StateError('تغيرت المكتبة أثناء إعادة الترتيب؛ أعد السؤال');
+      return selected;});
+      sources.addAll(foundSources);
     } else if(mode!='free') {
       // IA-24: the WHOLE candidate pool is read in token-budgeted batches; no result
       // count decides what the model may see (replaces the old result-count cut).
       // IA-27: every stage below reports its real outcome to [progress]; an error in the two optional
       // stages (supplementary, synthesis) is recorded and the evidence already read is kept.
-      try{setup=await readerSetup?.call();}
-      on AiCancelled{rethrow;}
-      catch(e){setup=null;issues.add('تعذّرت قراءة إسناد النماذج (${_short(e)})؛ قُرئت الأدلة بلا نموذج ولم يُغيَّر السجل ولا الإعدادات.');progress?.notice(issues.last);}
       final supp=supplementary!=null&&supplementary!.modes.contains(mode)?supplementary:null;
       final suppOn=supp!=null&&supp.enabled;
       // A new run never inherits a reading from an earlier question (the page would mistake it for a checkpoint to resume).
@@ -329,28 +451,35 @@ class LocalAiService {
       progress?.begin(StageId.understand);
       _say('فهم السؤال وتخطيط البحث…');
       final modelPlan=setup!=null&&setup.planQuestion&&setup.operation!=null&&setup.planModes.contains(mode);
-      final plan=modelPlan
-        ?await understandQuestionFor(query,setup.operation!,adapters,cancelled:()=>epoch!=_epoch)
-        :ruleBasedPlan(query);
+      final plan=await _stage<QuestionPlan>(StageId.understand,input:{'query':query,'operation':_assignmentSnapshot(setup),'identity':_executionIdentity},model:modelPlan,outcome:(v)=>modelPlan&&v.source==PlanSource.ruleFallback?StageState.partial:StageState.done,
+        encode:(v)=>v.toJson(),decode:(v)=>QuestionPlan.fromCheckpoint(Map<String,dynamic>.from(v as Map)),
+        action:()async=>modelPlan?await understandQuestionFor(query,setup!.operation!,adapters,cancelled:()=>epoch!=_epoch):ruleBasedPlan(query));
+      await coordinator?.refineQuestionPlan(plan.toJson(),{'supplementaryEnabled':suppOn,'synthesisEnabled':synthCfg!=null,'reviewConfigured':review!=null,'answerRequiresEvidence':mode!='free'});
+      progress?.event('question_plan',stage:StageId.understand,data:plan.toJson());
       _check(epoch);
       final planFallback=modelPlan&&plan.source==PlanSource.ruleFallback;
       progress?.end(StageId.understand,planFallback?StageState.partial:StageState.done,
         planFallback?'تعذّر تخطيط النموذج (${plan.fallbackReason?.name??'غير محدد'}${plan.fallbackDetail.isEmpty?'':': ${_short(plan.fallbackDetail)}'}) فاستُعملت خطة قاعدية: ${plan.axes.length} محورًا، ${plan.searchQueries.length} استعلامًا'
           :'${modelPlan?'خطة النموذج':'خطة قاعدية دون نموذج'}: ${plan.axes.length} محورًا، ${plan.searchQueries.length} استعلامًا');
       progress?.begin(StageId.search);
+      PoolSearch makeSearch([CandidatePool? restored])=>PoolSearch(store,pool:restored,documentIds:documentIds,
+        vectorFor:counts.chunks>0?(q)async=>q==query&&queryVector!=null?queryVector:await _embedQuery(q,epoch):null,
+        lexicalLimit:options.retrieval=='semantic'?0:400,cacheMegabytes:options.cacheMegabytes,cancelled:()=>epoch!=_epoch,
+        // Room for the plan's queries AND the supplementary ones: the pool's own cap must never cut a query silently.
+        maxQueries:plan.searchQueries.length+(suppOn?supp.maxTotalQueries:0));
+      var search=makeSearch();
+      search=await _stage<PoolSearch>(StageId.search,input:{'plan':plan.toJson(),'identity':_executionIdentity,'options':options.toJson(),'revision':revision},model:counts.chunks>0||options.reranking,partial:true,
+        encode:(v)=>{'pool':poolCheckpoint(v.pool),'search':v.executionCheckpoint()},
+        decode:(v){final j=Map<String,dynamic>.from(v as Map);return makeSearch(restorePool(j['pool']))..restoreExecutionCheckpoint(Map<String,dynamic>.from(j['search'] as Map));},
+        action:()async {
       if(counts.chunks>0) {
         _say('بحث دلالي في جميع أجزاء الفهرس المحلي…');
         queryVector=await _embedQuery(query,epoch);
       }
       _say('جمع المرشحين من كل استعلامات الخطة (${plan.searchQueries.length})…');
-      final search=PoolSearch(store,documentIds:documentIds,
-        vectorFor:counts.chunks>0?(q)async=>q==query?queryVector:await _embedQuery(q,epoch):null,
-        lexicalLimit:options.retrieval=='semantic'?0:400,cacheMegabytes:options.cacheMegabytes,cancelled:()=>epoch!=_epoch,
-        // Room for the plan's queries AND the supplementary ones: the pool's own cap must never cut a query silently.
-        maxQueries:plan.searchQueries.length+(suppOn?supp.maxTotalQueries:0));
       await runPlanQueries(search,plan);
       // Resume: replay the supplementary queries the earlier run executed, so the pool is rebuilt identically.
-      if(suppOn&&resumeReadingRun!=null)await replaySupplementaryQueries(search,resumeReadingRun);
+      if(suppOn&&resumeReadingRun!=null&&!coordinator!.resumed)await replaySupplementaryQueries(search,resumeReadingRun!);
       final pool=search.pool;
       if(options.reranking&&pool.length>0) {
         _say('ترتيب استرشادي للأدلة بنموذج محلي متخصص…');
@@ -359,28 +488,50 @@ class LocalAiService {
       _check(epoch);
       progress?.end(StageId.search,pool.truncated?StageState.partial:StageState.done,
         '${search.queries.length} استعلامًا؛ ${pool.length} فقرة مرشحة${pool.truncated?'؛ بلغت قوائم بحث حدّها المعلن فقد توجد فقرات لم تدخل المجمّع':''}${counts.chunks==0?'؛ بحث لفظي فقط (لا فهرس دلالي في النطاق)':''}');
+      return search;});
+      final pool=search.pool;
+      progress?.metric(StageId.search,{'candidates':pool.length,'retrieval':options.retrieval,'searchRuns':pool.runs.length});
       Future<EvidenceReading> readAll(String? runId)=>readEvidence(store:store,pool:pool,question:query,plan:plan,operation:setup?.operation,adapters:adapters,
         tokens:backend is AiTokenBudgetBackend?backend as AiTokenBudgetBackend:null,
         config:(setup?.config??const EvidenceReaderConfig()).copyWith(fallbackContext:options.context),fidelity:fidelity,documentIds:documentIds,
         resumeRunId:runId,classify:setup!=null&&setup.operation!=null&&setup.classifyModes.contains(mode),
         cancelled:()=>epoch!=_epoch,onStatus:_say);
       progress?.begin(StageId.read);
-      reading=await readAll(resumeReadingRun);
+      reading=await _stage<EvidenceReading>(StageId.read,input:{'pool':poolCheckpoint(pool),'plan':plan.toJson(),'identity':_executionIdentity,'assignment':_assignmentSnapshot(setup)},model:true,componentInput:{'plan':plan.toJson(),'assignment':_assignmentSnapshot(setup),'identity':_executionIdentity,'options':options.toJson()},
+        encode:readingCheckpoint,decode:restoreReading,outcome:(v)=>_readState(v.report),action:()async {final value=await readAll(coordinator!.componentReusable(StageId.read)||(!coordinator!.resumed&&_executionIdentity==null)?resumeReadingRun:null);lastReading=value;await coordinator?.readingCheckpoint(value.runId);return value;});
+      await coordinator?.readingCheckpoint(reading.runId);
+      progress?.metric(StageId.read,{'candidates':reading.ledger.length,'paragraphsWithAllCharsCovered':reading.ledger.entries.where((e)=>e.covered).length,'modelClassifiedParagraphs':reading.ledger.entries.where((e)=>e.cls!=EvidenceClass.unclassified&&e.cls!=EvidenceClass.notRead).length,'readingMethod':reading.report.skip?.name??'model','readerRunId':reading.runId});
       lastReading=reading;
       progress?.end(StageId.read,_readState(reading.report),_readDetail(reading));
       final deep=mode=='analysis'||mode=='reasoning';
       if(deep&&reading.report.state!='cancelled') {
         progress?.begin(StageId.gaps);
-        final a=assessAxes(reading.ledger,plan,minScore:(supp??const SupplementaryConfig()).axisMatchScore);
+        final a=await _stage<AxisAssessment>(StageId.gaps,input:{'reading':readingSemanticInput(reading),'plan':plan.toJson(),'minScore':(supp??const SupplementaryConfig()).axisMatchScore},encode:axisAssessmentCheckpoint,decode:restoreAxisAssessment,action:()async=>assessAxes(reading!.ledger,plan,minScore:(supp??const SupplementaryConfig()).axisMatchScore));
         progress?.end(StageId.gaps,StageState.done,'${a.covered.length} محورًا لأدلته مرشحون مطابقون، ${a.gaps.length} فجوة${a.unassessable.isEmpty?'':'، ${a.unassessable.length} محورًا بلا مصطلح بحث لا يُقيَّم آليًا'}؛ تقدير آلي من المطابقة والتصنيف لا يثبت غياب الدليل من المكتبة');
         if(!suppOn) {
           progress?.end(StageId.supplementary,StageState.skipped,'غير مفعّل في إعدادات المسار؛ الأدلة من القراءة الأولى وحدها');
         } else {
           progress?.begin(StageId.supplementary);
           try {
-            final result=await runSupplementarySearch(search:search,plan:plan,initial:reading,reread:readAll,operation:setup?.operation,adapters:adapters,
+            final result=await _stage<SupplementaryResult>(StageId.supplementary,
+              input:{'reading':readingSemanticInput(reading),'plan':plan.toJson(),'identity':_executionIdentity,'config':_pipelineSnapshot()},model:true,partial:true,
+              encode:supplementaryCheckpoint,decode:restoreSupplementary,outcome:(v)=>v.stop==SupplementaryStop.cancelled?StageState.cancelled:v.remaining.isEmpty&&_supplementaryIssues(v).isEmpty?StageState.done:StageState.partial,action:()async {
+              var initial=reading!;
+              // The completed initial search/reader keep their original inputs. Only
+              // an unfinished supplementary stage replays its own prior queries.
+              // Complete supplementary artifacts bypass this action entirely.
+              if(coordinator!.resumed&&coordinator!.componentReusable(StageId.supplementary)&&initial.runId.isNotEmpty) {
+                final replayed=await replaySupplementaryQueries(search,initial.runId);
+                if(replayed>0) {
+                  if(options.reranking)await applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch);
+                  initial=await readAll(initial.runId);
+                  lastReading=initial;await coordinator?.readingCheckpoint(initial.runId);
+                  _check(epoch);
+                }
+              }
+              return runSupplementarySearch(search:search,plan:plan,initial:initial,reread:readAll,operation:setup?.operation,adapters:adapters,
               config:supp,rescore:options.reranking?()=>applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch).then((_){}):null,
-              cancelled:()=>epoch!=_epoch,onStatus:_say);
+              cancelled:()=>epoch!=_epoch,onStatus:_say).then((value)async {lastReading=value.reading;lastSupplementary=value;await coordinator?.readingCheckpoint(value.reading.runId);return value;});});
             reading=result.reading;lastReading=reading;lastSupplementary=result;supplementaryResult=result;
             final problems=_supplementaryIssues(result);
             issues.addAll(problems);
@@ -406,9 +557,11 @@ class LocalAiService {
             final m=await prepareAnswerMeasure(backend,[for(final e in current.ledger.entries)e.candidate.body],fallbackContext:options.context);
             synthMeasure=m;
             final b=backend;
-            final result=await runSynthesis(store:store,reading:current,plan:plan,measure:m.measure,context:m.context,supplementary:supplementaryResult,
+            final result=await _stage<SynthesisResult>(StageId.synthesis,
+              input:{'reading':readingSemanticInput(current),'plan':plan.toJson(),'identity':_executionIdentity,'config':_pipelineSnapshot()},model:true,
+              encode:synthesisCheckpoint,decode:(v)=>restoreSynthesis(v,current),outcome:(v)=>v.cancelled?StageState.cancelled:v.skip!=null?StageState.skipped:v.complete?StageState.done:StageState.partial,action:()=>runSynthesis(store:store,reading:current,plan:plan,measure:m.measure,context:m.context,supplementary:supplementaryResult,
               operation:setup?.operation,adapters:adapters,exactPromptTokens:b is AiTokenBudgetBackend?(b as AiTokenBudgetBackend).countPromptTokens:null,
-              config:synthCfg,scope:EvidenceCheckpoints.scopeKey(documentIds),fidelity:fidelity,resume:resumeReadingRun!=null,cancelled:()=>epoch!=_epoch,onStatus:_say);
+              config:synthCfg,scope:EvidenceCheckpoints.scopeKey(documentIds),fidelity:fidelity,resume:coordinator!.componentReusable(StageId.synthesis)||(!coordinator!.resumed&&_executionIdentity==null&&resumeReadingRun!=null),cancelled:()=>epoch!=_epoch,onStatus:_say).then((value){lastSynthesis=value;return value;}));
             lastSynthesis=result;synthesisResult=result;
             final all=result.all;
             progress?.end(StageId.synthesis,result.skip!=null?StageState.skipped:result.cancelled?StageState.cancelled:result.ran&&result.complete?StageState.done:StageState.partial,
@@ -429,7 +582,12 @@ class LocalAiService {
         '[${e.key+1}] ${e.value.title} — الفقرة ${e.value.sequence}\n${e.value.body}').join('\n\n');
       return AiReply('$coverage\n\n$text',sources,coverage);
     }
-    final external=mode=='semantic'?'':await _summarizeInput(analysisInput.trim(),epoch);
+    var external='';
+    if(analysisInput.trim().isNotEmpty) {
+      external=await _stage<String>(StageId.read,checkpoint:'attached_input',input:{'text':analysisInput.trim(),'identity':_executionIdentity,'options':options.toJson()},model:true,
+        encode:(v)=>v,decode:(v)=>v as String,action:()=>_summarizeInput(analysisInput.trim(),epoch));
+    }
+    progress?.begin(StageId.answer,'إعداد سياق الإجابة من الأدلة المحفوظة');
     _check(epoch);
     // IA-24: what the answer prompt carries is chosen by the REAL context budget over the
     // whole read pool (best class first, whole paragraphs), never by a result count.
@@ -519,26 +677,58 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
     final cacheMessages=[for(final m in generationMessages)
       {...m,'content':m['content']!.replaceAll(fullCoverage,coverage)}];
     final reviewSession=reviewOn?AnswerReviewSession(SynthesisCheckpoints(store.db),{
+      'executionSource':executionSourceCommit,'executionContract':executionContractVersion,
       'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
       'messages':cacheMessages,'sources':[for(final s in sources)s.toJson()],
       'options':options.toJson(),'corrections':review!.corrections,
       'reviewIdentity':setup?.reviewIdentity,
       'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
-    },resume:resumeReadingRun!=null):null;
+    },resume:coordinator!.resumed||resumeReadingRun!=null,canReuse:(_)=>coordinator!.componentReusable(StageId.answer)||(!coordinator!.resumed&&_executionIdentity==null&&resumeReadingRun!=null),observe:(step){
+      final stage=step.startsWith('correction-')?StageId.correct:step=='draft'?StageId.answer:StageId.review;
+      final m=progress?.stage(stage)?.measurements??{};
+      return {'finishReason':m['finishReason'],'originalExecution':{for(final k in ['verifiedWeightsIdentity','engineFilesIdentity','engineVersion','contextActual'])k:m[k]}};
+    },onReuse:(step,metadata)async {
+      final stage=step.startsWith('correction-')?StageId.correct:step=='draft'?StageId.answer:StageId.review;
+      progress?.metric(stage,{'finishReason':metadata?['finishReason'],'checkpointObservation':true,'originalExecution':metadata?['originalExecution']});
+      if(backend is ExecutionIdentityBackend)await (backend as ExecutionIdentityBackend).validateExecutionIdentity();
+      final op=setup?.operation,entry=setup?.operation?.of(ModelTask.review).entry;
+      if(step.startsWith('verdict-')&&backend is LocalAiEngine&&entry!=null&&entry.id!=op?.of(ModelTask.analyze).entry?.id) {
+        final guard=await reviewerFor?.call(entry);
+        if(guard is! ExecutionCheckpointGuard)throw StateError('لا برهان حديث لهوية أوزان المراجعة؛ لم تستعد الموافقة');
+        _activeReviewer=guard;
+        try {await (guard as ExecutionCheckpointGuard).verifyCheckpointIdentity();} finally {_activeReviewer=null;await guard!.stop();}
+      }
+    }):null;
+    if(reviewSession!=null)progress?.event('checkpoint_linked',stage:StageId.review,data:{'reviewKey':reviewSession.key});
     progress?.begin(StageId.answer);
     _say('توليد الإجابة والتحليل محليًا…');
     var streamed='';
     String response;
+    String? produced;
     try {
-      Future<String> generate()=>_generate(generationMessages,maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,
-        onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});
-      response=reviewSession==null?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch));
+      Future<String> generate()async {produced=await _generate(generationMessages,maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,
+        onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});return produced!;}
+      response=await _stage<String>(StageId.answer,input:{'messages':cacheMessages,'identity':_executionIdentity,'options':options.toJson()},model:true,
+        encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason']},
+        decode:(v){final j=Map<String,dynamic>.from(v as Map);progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});return j['text'] as String;},
+        action:()async=>reviewSession==null?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch)));
     } on AiCancelled {rethrow;}
     catch(e) {
       if(epoch!=_epoch)throw AiCancelled();
+      if(e is ExecutionInputChanged&&e.code=='corpus_changed'&&structured) {
+        const failure=SegmentFailure(SegmentFailureCode.corpusChanged,'تغيرت المكتبة أثناء التوليد؛ النص والأدلة السابقة محفوظة للمراجعة فقط');
+        progress?.begin(StageId.verify);
+        _verificationFailure(failure);
+        progress?.end(StageId.verify,StageState.failed,failure.message);
+        progress?.end(StageId.review,StageState.skipped,'رفضت مدخلات متغيرة قبل المراجعة');
+        progress?.end(StageId.correct,StageState.skipped,'لا اعتماد بعد تغير المكتبة');
+        return AiReply('$fullCoverage\n\n${failure.message}\n${produced??streamed}',sources,fullCoverage,
+          reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,
+          state:AnswerState.undocumented,structured:const StructuredAnswer(failure:failure));
+      }
       // Analysis/reasoning: the evidence and the verified axis summaries already exist; losing them
       // because only the last generation failed would waste the whole run. Quick chat keeps its old behaviour.
-      if(!deepMode||reading==null||sources.isEmpty)rethrow;
+      if(e is ExecutionInputChanged||!deepMode||reading==null||sources.isEmpty)rethrow;
       progress?.end(StageId.answer,StageState.failed,'تعذّر توليد الإجابة النهائية: ${_short(e)}');
       progress?.end(StageId.verify,StageState.skipped,'لا إجابة نهائية لفحصها');
       progress?.end(StageId.review,StageState.skipped,'لم يكتمل التوليد النهائي');
@@ -548,7 +738,7 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
     }
     _check(epoch);
     progress?.end(StageId.answer,StageState.done,'${response.runes.length} حرفًا من ${sources.length} مقطعًا في سياق الإجابة');
-    progress?.begin(StageId.verify);
+    if(!reviewOn)progress?.begin(StageId.verify);
     timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
     final synthState=synthesisResult;
     final unverified=deepMode&&(synthState==null||!synthState.ran||!synthState.complete);
@@ -588,6 +778,7 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
           progress: progress,
         );
         _check(epoch);
+        progress?.begin(StageId.verify,'التحقق النهائي بعد المراجعة والتصحيح');
         final unchanged =
             (await EvidenceCheckpoints(store.db).revision()) == revision;
         final failure = unchanged
@@ -596,6 +787,7 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
                 SegmentFailureCode.corpusChanged,
                 'تغيرت المكتبة قبل التسليم',
               );
+        if(failure!=null)_verificationFailure(failure);
         final approved = reviewed.approved && unchanged;
         final detail =
             '${unchanged ? '${reviewed.stop}${reviewed.notes.isEmpty ? '' : '\n${reviewed.notes.join('\n')}'}' : 'تغيرت المكتبة قبل التسليم؛ أعد السؤال للتحقق من الأدلة الجديدة'}\nفحص التطبيق نصّي وبنيوي، وتقدير النموذج لا يثبت الأمانة الدلالية.';
@@ -655,6 +847,7 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
         :null;
       final failure=changed??draft.failure;
       if(failure!=null) {
+        _verificationFailure(failure);
         final other=draft.issues.length-1;
         final note=other>0?'؛ توجد أيضًا $other ملاحظة مانعة':'';
         progress?.end(StageId.verify,StageState.failed,'الإجابة لم تجتز التحقق (${failure.message}$note)؛ لم تُعتمد$coverageNote');
@@ -669,6 +862,7 @@ $citeRule${fidelity.enabled?'\nأسلوب ${fidelity.label}: ${fidelity.answerRu
       return AiReply('$lead\n\n${answer.plainText}',sources,lead,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:partial?AnswerState.partial:AnswerState.complete,structured:answer);
     }
     final bad=RegExp(r'\[(\d+)\]').allMatches(response).any((m){final n=int.parse(m[1]!);return n<1||n>sources.length;});
+    if(bad)progress?.failure(StageId.verify,'unknownRef','رقم استشهاد خارج قائمة الأدلة',target:StageId.answer);
     final citationFailed=options.strictCitations&&sources.isNotEmpty&&(bad||analysisInput.isEmpty&&!RegExp(r'\[\d+\]').hasMatch(response));
     progress?.end(StageId.verify,citationFailed?StageState.failed:(bad||unverified)?StageState.partial:StageState.done,
       '${citationFailed?'أرقام المراجع لم تجتز الفحص البنيوي فلم تُعتمد الإجابة':bad?'رقم استشهاد غير صالح في النص':'أرقام المراجع صالحة بنيويًا'}؛ هذا فحص أرقام لا فحص صحة دلالة الاستشهاد$coverageNote');

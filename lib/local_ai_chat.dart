@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'ai_execution_event.dart';
 import 'ai_runtime_identity.dart';
 import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
@@ -34,6 +35,7 @@ class LocalAiChat {
     FutureOr<void> Function(int session)? onAccepted,
     void Function(String)? onText,
     String? resumeReadingRun,
+    String? resumeTaskId,
   }) async {
     if (_busy) throw StateError('هناك طلب محادثة قيد التنفيذ');
     final query = question.trim();
@@ -50,6 +52,9 @@ class LocalAiChat {
       );
     }
     _busy = true;
+    service.lastTaskId=null;
+    final preparation=Stopwatch()..start();
+    String? executionIdentity;
     final epoch = _epoch;
     final backend = service.backend;
     final runtime = backend is AiChatRuntimeBackend
@@ -93,6 +98,12 @@ class LocalAiChat {
         await runtime.validateChatRuntime();
       }
       _check(epoch);
+      if(backend is ExecutionIdentityBackend) {
+        final indexed=mode=='free'?0:(await store.counts(documentIds:documentIds)).chunks;
+        executionIdentity=await (backend as ExecutionIdentityBackend).prepareExecutionIdentity(
+          retrieval:indexed>0,reranker:service.options.reranking&&mode!='free');
+        _check(epoch);
+      }
       pending = await store.beginChatTurn(
         snapshot,
         title: String.fromCharCodes(query.runes.take(70)),
@@ -109,10 +120,11 @@ class LocalAiChat {
       // A cancelled turn already stored this user input. Resume uses the same
       // preceding context, so completed review checkpoints still match.
       final content = analysisInput.isEmpty ? query : '$query\n\n[نص/محادثة للتحليل]\n$analysisInput';
-      while (resumeReadingRun != null && previous.isNotEmpty &&
+      while ((resumeReadingRun != null||resumeTaskId!=null) && previous.isNotEmpty &&
           previous.last['role'] == 'user' && previous.last['content'] == content) {
         previous.removeLast();
       }
+      preparation.stop();
       final reply = await service.answer(
         query,
         mode: mode,
@@ -130,7 +142,8 @@ class LocalAiChat {
           partial = text;
           onText?.call(text);
         },
-        resumeReadingRun: resumeReadingRun,
+        resumeReadingRun: resumeReadingRun,resumeTaskId:resumeTaskId,
+        executionIdentity:executionIdentity,runtimePreparationMs:preparation.elapsedMilliseconds,conversationId:pending.session,
       );
       _check(epoch);
       if (runtime != null) await runtime.validateChatRuntime();

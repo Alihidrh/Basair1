@@ -25,7 +25,9 @@ if (-not (Test-Path (Join-Path $root 'windows\runner\main.cpp'))) {
 Invoke-Flutter -Arguments @('pub', 'get', '--enforce-lockfile')
 Invoke-Flutter -Arguments @('analyze', 'lib', 'test', '--no-pub')
 Invoke-Flutter -Arguments @('test', '--no-pub', '--concurrency=1')
-Invoke-Flutter -Arguments @('build', 'windows', '--release', '--no-pub')
+$sourceCommit = ((& git rev-parse HEAD) -join '').Trim()
+if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot bind binary to source commit' }
+Invoke-Flutter -Arguments @('build', 'windows', '--release', '--no-pub', "--dart-define=BASAIR_SOURCE_COMMIT=$sourceCommit")
 $release = Join-Path $root 'build\windows\x64\runner\Release'
 foreach ($required in @('Basair.exe', 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat', 'data\flutter_assets\assets\initial_data\bootstrap.sqlite.gz')) {
     if (-not (Test-Path (Join-Path $release $required))) { throw "Missing release component: $required" }

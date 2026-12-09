@@ -139,12 +139,13 @@ enum SegmentFailureCode {
 }
 
 class SegmentFailure {
-  const SegmentFailure(this.code, this.detail, {this.segment});
+  const SegmentFailure(this.code, this.detail, {this.segment,this.reference});
   final SegmentFailureCode code;
   final String detail;
 
   /// 0-based index of the offending segment, when the failure belongs to one.
   final int? segment;
+  final int? reference;
 
   String get message {
     final head = switch (code) {
@@ -171,11 +172,11 @@ class SegmentFailure {
     return '$head${segment == null ? '' : ' (المقطع ${segment! + 1})'}: $detail';
   }
 
-  Map<String, dynamic> toJson() => {'code': code.name, 'detail': detail, 'segment': segment};
+  Map<String, dynamic> toJson() => {'code': code.name, 'detail': detail, 'segment': segment,if(reference!=null)'reference':reference};
   factory SegmentFailure.fromJson(Map<String, dynamic> j) => SegmentFailure(
         SegmentFailureCode.values.byName(j['code'] as String),
         j['detail'] as String,
-        segment: j['segment'] as int?,
+        segment: j['segment'] as int?,reference:j['reference'] as int?,
       );
 }
 
@@ -244,7 +245,7 @@ class SegmentParseResult {
 /// a paraphrase at least one; bridge / inference may have none. When [requireCitation] is true at least one segment must
 /// cite a source. Anything else → a [SegmentFailure]; there is no repair and no partial acceptance.
 SegmentParseResult parseAnswerSegments(String raw, List<AiSource> sources, {bool requireCitation = false, String lead = ''}) {
-  SegmentParseResult fail(SegmentFailureCode c, String d, {int? segment}) => SegmentParseResult.failed(SegmentFailure(c, d, segment: segment));
+  SegmentParseResult fail(SegmentFailureCode c, String d, {int? segment,int? reference}) => SegmentParseResult.failed(SegmentFailure(c, d, segment: segment,reference:reference));
   var text = raw.trim();
   if (text.isEmpty) return fail(SegmentFailureCode.empty, 'لم يُولَّد أي نص');
   final fence = RegExp(r'^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$').firstMatch(text);
@@ -285,7 +286,7 @@ SegmentParseResult parseAnswerSegments(String raw, List<AiSource> sources, {bool
     for (final r in (rawRefs as List? ?? const [])) {
       if (r is! int) return fail(SegmentFailureCode.badField, 'رقم مرجع غير صحيح: $r', segment: i);
       if (r < 1 || r > sources.length) {
-        return fail(SegmentFailureCode.unknownRef, 'المرجع [$r] خارج المقاطع المقدمة (1–${sources.length})', segment: i);
+        return fail(SegmentFailureCode.unknownRef, 'المرجع [$r] خارج المقاطع المقدمة (1–${sources.length})', segment: i,reference:r);
       }
       if (numbers.contains(r)) return fail(SegmentFailureCode.duplicateRef, 'المرجع [$r]', segment: i);
       numbers.add(r);

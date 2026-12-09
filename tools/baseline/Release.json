@@ -7,5 +7,6 @@
   "windowsPackageSha256": "2e9f7f0c28471cebd6e5b294b1ef5936f86c472c24f3f5e4a7b58c0ee570d56d",
   "sourceEquivalence": "b220fa8 to 906f68b differs only in four documentation files; the baseline kit changes no application code",
   "applicationSmokeTestCompleted": false,
-  "realModelQualityCertified": false
+  "realModelQualityCertified": false,
+  "packageFile": "Basair_Windows_b220fa8_x64.zip"
 }

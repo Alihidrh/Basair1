@@ -1,12 +1,14 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$script:BaselinePackageSha = '2e9f7f0c28471cebd6e5b294b1ef5936f86c472c24f3f5e4a7b58c0ee570d56d'
+$script:BaselineRelease = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Release.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$script:BaselinePackageSha = $script:BaselineRelease.windowsPackageSha256
+if ($script:BaselinePackageSha -notmatch '^[0-9a-f]{64}$' -or $script:BaselineRelease.binaryCommit -notmatch '^[0-9a-f]{40}$') { throw 'Invalid release receipt' }
 function Save-Json($Value, [string]$Path) {
     [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 80), [Text.UTF8Encoding]::new($false))
 }
 function Read-Json([string]$Path) { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
 function File-Identity([string]$Path) {
-    $f = Get-Item -LiteralPath $Path
+    $f = Get-Item -Force -LiteralPath $Path
     if ($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Choose a regular file, not a link' }
     $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     [ordered]@{ path=$f.FullName; bytes=$f.Length; sha256=$hash; modifiedUtc=$f.LastWriteTimeUtc.ToString('o') }
@@ -21,7 +23,7 @@ function Assert-SafeRoot([string]$Root, [string]$Source) {
     if ($src.StartsWith($full+'\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Original database must be outside the test folder' }
     $path=$full
     while ($path) {
-        if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Linked test roots are forbidden' }
+        if ((Test-Path -LiteralPath $path) -and ((Get-Item -Force -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Linked test roots are forbidden' }
         $parent=Split-Path $path -Parent
         if ($parent -eq $path) { break }; $path=$parent
     }
@@ -62,7 +64,7 @@ function New-Observation([string]$Question, [string]$Mode, [string]$Model) {
         performance=@{loadMs=$null;promptTokensPerSecond=$null;generationTokensPerSecond=$null;stageTimes=@();inferenceMs=$null;source='copy engine diagnostics or measured timestamps; never estimate tokens'}
         checks=@{inventedQuote=$null;missingCitation=$null;misattributedInference=$null;semanticHumanReview=$false}
         scores=@{completeness=$null;fidelity=$null;analysis=$null;citations=$null;language=$null;speed=$null;resources=$null}
-        failureReason=''; cancellationResume='not tested'; limitations=@('Process wall time includes user interaction','RAM is sampled working/private memory, not peak allocation','Stage attribution is not automatically recorded by b220fa8')
+        failureReason=''; cancellationResume='not tested'; limitations=@('Process wall time includes user interaction','RAM is sampled working/private memory, not peak allocation','Stage events depend on the source in Release.json; export the existing IA-32 report when available, unknown measurements stay null')
     }
 }
 function Assert-Compatibility($Proof,[string]$Weights,[string]$Engine) {

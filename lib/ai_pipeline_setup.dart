@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'ai_execution_event.dart';
+import 'ai_model_identity.dart';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -174,11 +176,19 @@ Future<EngineAdapter> createLocalReviewer(
   return _LocalReviewer(primary, binding);
 }
 
-class _LocalReviewer implements EngineAdapter {
+class _LocalReviewer implements EngineAdapter, ExecutionCheckpointGuard {
   _LocalReviewer(this.primary, this.binding);
   final LocalAiEngine primary;
   final AiGenericChatBinding binding;
   LocalAiEngine? active;
+  WeightHashControl? _checkpointHash;
+  @override Future<void> verifyCheckpointIdentity()async {
+    final control=WeightHashControl();_checkpointHash=control;
+    try {await verifyGenericChatBinding(binding,control:control);await primary.validateChatRuntime();}
+    on WeightCancelled {throw AiCancelled();}
+    finally {_checkpointHash=null;}
+  }
+
   @override
   String get engineId => engineLlamaCpp;
   @override
@@ -216,9 +226,9 @@ class _LocalReviewer implements EngineAdapter {
   Future<List<AiRank>> rerank(String query, List<String> documents) =>
       throw EngineUnsupported(EngineCapability.rerank, engineId);
   @override
-  void cancel() => active?.cancel();
+  void cancel() {_checkpointHash?.cancel();active?.cancel();}
   @override
   Future<void> stop() async {
-    await active?.stop();
+    _checkpointHash?.cancel();await active?.stop();
   }
 }

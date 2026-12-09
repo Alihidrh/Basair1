@@ -84,8 +84,8 @@ AnswerTextCheck verifyAnswerText(
   final low = <int>[];
   final verified = <AnswerSegment>[];
   for (final segment in answer.segments) {
-    void issue(SegmentFailureCode code, String detail) =>
-        issues.add(SegmentFailure(code, detail, segment: segment.index));
+    void issue(SegmentFailureCode code, String detail,{int? reference}) =>
+        issues.add(SegmentFailure(code, detail, segment: segment.index,reference:reference));
     final bodies = <String>[];
     var unresolved = false;
     for (final ref in segment.refs) {
@@ -99,7 +99,7 @@ AnswerTextCheck verifyAnswerText(
         unresolved = true;
         issue(
           SegmentFailureCode.unknownRef,
-          'لم يتاح متن الفقرة الأصلية للمرجع [$n] أو لم تتطابق هويته',
+          'لم يتاح متن الفقرة الأصلية للمرجع [$n] أو لم تتطابق هويته',reference:n,
         );
         continue;
       }
@@ -116,7 +116,7 @@ AnswerTextCheck verifyAnswerText(
         } else if (!unresolved) {
           issue(
             SegmentFailureCode.quoteMismatch,
-            'لم يطابق الاقتباس متن الفقرة المحددة حرفيًا',
+            'لم يطابق الاقتباس متن الفقرة المحددة حرفيًا',reference:segment.refs.length==1?segment.refs.single.number:null,
           );
         }
       case SegmentKind.paraphrase:

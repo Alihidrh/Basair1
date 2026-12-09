@@ -616,6 +616,18 @@ class PoolSearch {
   final _vectors = <String, List<double>>{};
   int? _revision;
 
+  /// Application-owned execution checkpoint metadata (not model input).
+  Map<String,Object?> executionCheckpoint() => {
+    'queries':_queries,'vectors':_vectors,'revision':_revision,
+  };
+  void restoreExecutionCheckpoint(Map<String,dynamic> j) {
+    if(_queries.isNotEmpty)throw StateError('لا تستبدل بحثًا جاريًا');
+    _queries.addAll(List<String>.from(j['queries'] as List));
+    for(final e in (j['vectors'] as Map).entries) {
+      _vectors[e.key as String]=[for(final n in e.value as List)(n as num).toDouble()];
+    }
+    _revision=j['revision'] as int?;
+  }
   /// Query texts that ran, in order.
   List<String> get queries => List.unmodifiable(_queries);
 

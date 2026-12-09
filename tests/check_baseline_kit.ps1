@@ -63,6 +63,14 @@ try {
         Assert-Compatibility $proof 'weights' 'engine'; Reject { Assert-Compatibility $proof 'different' 'engine' }
     }
     Check 'overlapping source and test folder refused' { Reject { Assert-SafeRoot $lab (Join-Path $lab 'original.sqlite') } }
+    Check 'hidden AppData ancestors remain inspectable without changing attributes' {
+        $hidden=Join-Path $lab 'AppData hidden';[void][IO.Directory]::CreateDirectory($hidden)
+        (Get-Item -Force -LiteralPath $hidden).Attributes=[IO.FileAttributes]::Directory -bor [IO.FileAttributes]::Hidden
+        $test=Join-Path $hidden 'NewTestProfile'
+        $resolved=Assert-SafeRoot $test (Join-Path $lab 'original.sqlite')
+        if($resolved -ne $test -or -not ((Get-Item -Force -LiteralPath $hidden).Attributes -band [IO.FileAttributes]::Hidden)) { throw 'Hidden source profile was changed or refused' }
+        (Get-Item -Force -LiteralPath $hidden).Attributes=[IO.FileAttributes]::Directory
+    }
     Check 'bad package hash refused before extraction' {
         $file=Join-Path $lab 'fake.zip'; [IO.File]::WriteAllText($file,'synthetic'); Reject { Assert-Package $file }
     }
@@ -109,5 +117,5 @@ public static class KitFixture {
 } finally {
     # Windows pins a P/Invoke DLL until process exit. Do not mask a real test
     # exception with an attempt to remove the loaded native fixture.
-    Get-ChildItem -LiteralPath $lab | Where-Object { $_.Name -ne 'sqlite3.dll' } | Remove-Item -Recurse -Force
+    Get-ChildItem -Force -LiteralPath $lab | Where-Object { $_.Name -ne 'sqlite3.dll' } | Remove-Item -Recurse -Force
 }

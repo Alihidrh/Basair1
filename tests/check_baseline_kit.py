@@ -73,6 +73,37 @@ class BaselineKitTests(unittest.TestCase):
                 self.assertIn('SqliteSnapshot.cs', archive.namelist())
                 self.assertFalse(any(n.endswith(('.gguf', '.sqlite')) for n in archive.namelist()))
 
+    def test_new_release_receipt_is_bound_to_verified_native_source_and_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            package = root / 'native.zip'
+            package.write_bytes(b'synthetic package for provenance contract only')
+            info = {'source_commit': 'a' * 40, 'workflow_run_id': 123,
+                    'build_and_tests_completed': True,
+                    'package_verification': {
+                        'archive_sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
+                        'zip_matches_release_every_file': True}}
+            record = root / 'info.json'
+            record.write_text(json.dumps(info))
+            out = kit.build(package, root / 'kit.zip', record)
+            with zipfile.ZipFile(out) as archive:
+                receipt = json.loads(archive.read('Release.json'))
+                self.assertEqual(receipt['binaryCommit'], info['source_commit'])
+                self.assertEqual(receipt['packageFile'], 'Basair_Windows_x64.zip')
+                self.assertEqual(receipt['windowsPackageSha256'], info['package_verification']['archive_sha256'])
+                self.assertFalse(receipt['realModelQualityCertified'])
+                self.assertFalse(receipt['applicationSmokeTestCompleted'])
+                self.assertEqual(archive.read('Basair_Windows_x64.zip'), package.read_bytes())
+            for field, value in [('build_and_tests_completed', False), ('source_commit', 'not a commit')]:
+                bad = dict(info, **{field: value})
+                record.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, 'provenance'):
+                    kit.build(package, root / 'refused.zip', record)
+            record.write_text(json.dumps(info))
+            package.write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'altered'):
+                kit.build(package, root / 'refused.zip', record)
+
     def test_approval_page_is_offline_and_data_escaped(self):
         template = (ROOT / 'tools/baseline/Approval.template.html').read_text()
         self.assertIn("connect-src 'none'", template)

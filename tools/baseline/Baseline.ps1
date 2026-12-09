@@ -1,8 +1,9 @@
 ﻿param([ValidateSet('Menu','Prepare','Run','Export')][string]$Action='Menu',
       [string]$Root=(Join-Path $env:LOCALAPPDATA 'BasairBaseline'), [string]$Database='',
-      [string]$Package=(Join-Path $PSScriptRoot 'Basair_Windows_b220fa8_x64.zip'),
+      [string]$Package='',
       [string]$Jais='', [string]$Lfm='', [string]$Engine='', [switch]$IncludePrivateResults)
 . (Join-Path $PSScriptRoot 'Common.ps1')
+if (-not $Package) { $Package=Join-Path $PSScriptRoot $script:BaselineRelease.packageFile }
 Add-Type -AssemblyName System.Windows.Forms
 function Pick-File([string]$Title, [string]$Filter) {
     $dialog=[Windows.Forms.OpenFileDialog]::new(); $dialog.Title=$Title; $dialog.Filter=$Filter
@@ -37,7 +38,7 @@ function Prepare-Test {
     # model bindings, is retained. Configure existing paths through the app UI.
     Save-Json ([ordered]@{
         schema='basair-ia01-baseline-environment/1'; createdUtc=[DateTime]::UtcNow.ToString('o')
-        planCommit='906f68b0d17792e855865eabe9629592a09b06f1'; binaryCommit='b220fa8e1fb952fd01fdad71ed168a50086cadad'
+        planCommit=$script:BaselineRelease.approvedPlanCommit; binaryCommit=$script:BaselineRelease.binaryCommit
         packageSha256=$script:BaselinePackageSha; appInventory=@(App-Inventory $app); original=$source; snapshot=File-Identity $db
         library=$identity; weights=$identities; engine=$engineIdentity
         compatibility='not tested; GGUF magic and hash do not prove architecture/template compatibility'
@@ -50,7 +51,7 @@ function Prepare-Test {
 function Capture-Private([string]$Out) {
     $db=Join-Path $Root 'profile/Basair/basair.sqlite'
     Initialize-Snapshot (Join-Path $Root 'app')
-    $allowed=@('ai_sessions','ai_messages','ai_reader_runs','ai_reader_marks','ai_synthesis_stages','ai_supplementary_queries')
+    $allowed=@('ai_sessions','ai_messages','ai_reader_runs','ai_reader_marks','ai_synthesis_stages','ai_supplementary_queries','ai_execution_tasks','ai_execution_events','ai_execution_artifacts','ai_execution_artifact_history')
     $tables=@([BasairSnapshot]::Query($db,"SELECT name FROM sqlite_master WHERE type='table'") | ForEach-Object { $_['name'] })
     $raw=[ordered]@{schema='basair-existing-checkpoints/1';scope='Entire isolated test profile; local private evidence, not just latest run';tables=@{};settings=@();originalReadBodies=@()}
     foreach ($table in $allowed) { if ($table -in $tables) { $raw.tables[$table]=@([BasairSnapshot]::Query($db,"SELECT * FROM $table")) } }
@@ -69,7 +70,7 @@ function Run-Test {
     Assert-App (Join-Path $Root 'app') $manifest.appInventory
     if (-not (Test-Path -LiteralPath (Join-Path $Root 'profile/Basair/basair.sqlite'))) { throw 'Missing isolated snapshot; launch refused to prevent legacy fallback' }
     foreach ($path in @('profile','profile/Basair','profile/Basair/basair.sqlite')) {
-        if ((Get-Item -LiteralPath (Join-Path $Root $path)).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked test profile refused' }
+        if ((Get-Item -Force -LiteralPath (Join-Path $Root $path)).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked test profile refused' }
     }
     if (Get-Process -Name Basair,albaynat_true_rebuild -ErrorAction SilentlyContinue) { throw 'Close all Basair windows before launching isolated test' }
     Write-Host 'Use Jais first. LFM is blocked until catalog inspection + engine probe + tokenization + short local generation pass.'

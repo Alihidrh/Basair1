@@ -955,12 +955,12 @@ void main() {
         return defaultMap(m, c);
       });
       service = svc(ai, supp: const SupplementaryConfig(), synth: const SynthesisConfig(maxItemsPerBatch: 1));
-      await expectLater(service.answer(qc, mode: 'analysis'), throwsA(isA<AiCancelled>()));
+      await expectLater(service.answer(qc, mode: 'analysis',executionIdentity:'simulated-pipe-v1'), throwsA(isA<AiCancelled>()));
       final first = service.lastReading!;
       final ai2 = PipeAi();
       final p2 = started('analysis');
       final reply = await svc(ai2, supp: const SupplementaryConfig(), synth: const SynthesisConfig(maxItemsPerBatch: 1), progress: p2)
-          .answer(qc, mode: 'analysis', resumeReadingRun: first.runId);
+          .answer(qc, mode: 'analysis', resumeReadingRun: first.runId,executionIdentity:'simulated-pipe-v1');
       expect(ai2.researchCalls, 0, reason: 'every batch was already read');
       expect(ai2.gapCalls, 0, reason: 'the earlier supplementary queries were replayed, not re-asked');
       expect(reply.synthesis!.reusedStages, greaterThanOrEqualTo(1));
@@ -988,6 +988,26 @@ void main() {
       expect(reply.sources, isNotEmpty);
     });
 
+    test('16c central resume rebuilds an interrupted supplementary pool without rereading completed paragraphs', () async {
+      final baseline=PipeAi();
+      await svc(baseline).answer(qc,mode:'analysis');
+      final initialCalls=baseline.researchCalls;
+      late LocalAiService service;
+      final first=PipeAi(onResearch:(call){if(call==initialCalls+1)service.cancel();});
+      service=svc(first,supp:const SupplementaryConfig());
+      await expectLater(service.answer(qc,mode:'analysis',executionIdentity:'supp-resume-fixture'),throwsA(isA<AiCancelled>()));
+      final task=service.lastTaskId!;
+      expect(service.lastReading!.pool.length,8);
+      final second=PipeAi();
+      final resumed=svc(second,supp:const SupplementaryConfig());
+      final result=await resumed.answer(qc,mode:'analysis',resumeTaskId:task,executionIdentity:'supp-resume-fixture');
+      expect(result.reading!.pool.length,8);
+      expect(result.reading!.ledger.length,8);
+      expect(second.researchCalls,lessThan(first.researchCalls));
+      expect(second.gapCalls,0,reason:'completed supplementary queries are replayed rather than proposed again');
+      expect(result.state,AnswerState.complete);
+    });
+
     test('17 the library changed after the cancel: the stale resume is refused with an error, nothing is silently reused', () async {
       late LocalAiService service;
       final ai = PipeAi(onResearch: (c) {
@@ -1000,7 +1020,8 @@ void main() {
       final ai2 = PipeAi();
       final p = started('analysis');
       await expectLater(svc(ai2, progress: p).answer(qc, mode: 'analysis', resumeReadingRun: runId), throwsStateError);
-      expect(p.stateOf(StageId.read), StageState.failed);
+      expect(p.stateOf(StageId.read), StageState.pending,reason:'IA-11 rejects the changed task before any reading executes');
+      expect(p.events.where((e)=>e.type=='resume_rejected'),hasLength(1));
       expect(p.stateOf(StageId.answer), StageState.pending);
       expect(ai2.finals, 0);
     });

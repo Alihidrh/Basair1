@@ -1,4 +1,7 @@
-/// IA-27: real stage progress of an answer run.
+import 'dart:convert';
+import 'ai_execution_event.dart';
+
+/// IA-27/IA-32: real stage progress of an answer run.
 ///
 /// Every state here is written by the code that actually did (or skipped, or failed) the
 /// work; nothing is derived from a timer or a guessed percentage. A stage that has not
@@ -100,6 +103,11 @@ class PipelineStage {
   final String label;
   StageState state = StageState.pending;
   String detail = '';
+  DateTime? startedAt, endedAt;
+  int invocation = 0, elapsedMs = 0;
+  int? lastInvocationMs;
+  final measurements = <String, Object?>{};
+  Map<String, Object?> requestedModel = {};
   bool get finished => state != StageState.pending && state != StageState.running;
 }
 
@@ -113,6 +121,66 @@ class PipelineProgress {
   /// Run-wide remarks (e.g. the model assignment could not be read).
   final notices = <String>[];
   String mode = '';
+  String? taskId;
+  int attempt = 0, _sequence = 0;
+  final _watch = Stopwatch();
+  final _starts = <StageId, int>{};
+  StageId? currentStage;
+  void Function(ExecutionEvent)? _onEvent;
+  final events = <ExecutionEvent>[];
+  final assignmentViolations=<Map<String,Object?>>[];
+  int get elapsedMilliseconds => _watch.elapsedMilliseconds;
+  int stageElapsed(StageId id)=>(stage(id)?.elapsedMs??0)+(_starts.containsKey(id)?elapsedMilliseconds-_starts[id]!:0);
+  void attachTask(String id, int attempt, {void Function(ExecutionEvent)? onEvent}) {
+    taskId=id;this.attempt=attempt;_sequence=0;events.clear();assignmentViolations.clear();_starts.clear();
+    _onEvent=onEvent;_watch..reset()..start();
+  }
+  void detachTask() { _watch.stop();_onEvent=null; }
+  void event(String type,{StageId? stage,Map<String,Object?> data=const {}}) {
+    if(taskId==null)return;
+    final id=stage??currentStage;final s=id==null?null:this.stage(id);
+    final e=ExecutionEvent(taskId:taskId!,attempt:attempt,sequence:++_sequence,
+      type:type,at:DateTime.now().toUtc(),attemptElapsedMs:elapsedMilliseconds,
+      stage:id?.name,invocation:s?.invocation,
+      stageElapsedMs:id==null?null:_starts.containsKey(id)?elapsedMilliseconds-_starts[id]!:s?.lastInvocationMs,
+      data:Map<String,Object?>.from(jsonDecode(jsonEncode(data)) as Map));
+    events.add(e);_onEvent?.call(e);
+  }
+  void requested(StageId id,Map<String,Object?> value) {
+    stage(id)?.requestedModel=value;
+    event('role_assigned',stage:id,data:{'requestedModel':value,'actualModel':null});
+  }
+  void metric(StageId id,Map<String,Object?> value) {
+    stage(id)?.measurements.addAll(value);event('stage_measurements',stage:id,data:value);
+  }
+  void runtime(Map<String,Object?> value) {
+    // The backend owns these observations. Assignment labels are never copied
+    // into the actual execution identity fields.
+    event('engine_${value['type']??'observation'}',data:value);
+    final id=currentStage;if(id!=null)stage(id)?.measurements.addAll(value);
+    final expected=id==null?null:stage(id)?.requestedModel['expectedWeightsIdentity'];
+    final actual=value['verifiedWeightsIdentity'];
+    if(expected is String&&expected.startsWith('basair-weights-v1:')&&actual is String&&expected!=actual&&id!=null) {
+      assignmentViolations.add({'stage':id.name,'expected':expected,'actual':actual});
+      failure(id,'assigned_weights_mismatch','هوية الأوزان المنفذة لا تطابق إسناد الدور',target:id);
+    }
+    if(value['type'].toString().endsWith('_failed')&&value['code'] is String&&id!=null) {
+      failure(id,value['code'] as String,value['detail']?.toString()??'',target:id);
+    }
+    onChange?.call();
+  }
+  void failure(StageId id,String code,String detail,{int? segment,int? reference,StageId? target}) {
+    final data=<String,Object?>{'code':code,'detail':detail,'segmentIndex':segment,
+      'reference':reference,'returnTarget':target?.name};
+    metric(id,{'failure':data});event('validation_failed',stage:id,data:data);
+  }
+  Map<String,Object?> report()=>{'schema':'basair-pipeline-progress/1','taskId':taskId,
+    'attempt':attempt,'attemptElapsedMs':elapsedMilliseconds,'mode':mode,
+    'stages':[for(final s in stages){'stage':s.id.name,'state':s.state.name,'detail':s.detail,
+      'startedAt':s.startedAt?.toIso8601String(),'endedAt':s.endedAt?.toIso8601String(),
+      'elapsedMs':s.elapsedMs,'invocations':s.invocation,'requestedModel':s.requestedModel,
+      'measurements':s.measurements}],'events':events.map((e)=>e.toJson()).toList(),
+    'semanticFidelityCertified':false};
   bool get active => stages.isNotEmpty;
 
   /// Which stages a mode has. Quick chat has no gap / supplementary / synthesis stage at all
@@ -120,16 +188,18 @@ class PipelineProgress {
   static List<StageId> stagesFor(String mode) => switch (mode) {
         'analysis' || 'reasoning' => StageId.values,
         'semantic' => const [StageId.search, StageId.result],
-        'free' => const [],
+        'free' => const [StageId.answer, StageId.result],
         _ => const [StageId.understand, StageId.search, StageId.read, StageId.answer, StageId.verify, StageId.result],
       };
 
-  void start(String mode) {
+  void start(String mode,{List<StageId>? stageOrder}) {
     this.mode = mode;
     stages
       ..clear()
-      ..addAll([for (final id in stagesFor(mode)) PipelineStage(id)]);
+      ..addAll([for (final id in stageOrder??stagesFor(mode)) PipelineStage(id)]);
     notices.clear();
+    currentStage=null;
+    event('plan_started',data:{'mode':mode});
     onChange?.call();
   }
 
@@ -152,8 +222,13 @@ class PipelineProgress {
   void begin(StageId id, [String detail = '']) {
     final s = stage(id);
     if (s == null) return;
-    s.state = StageState.running;
+    if(s.state!=StageState.running) {
+      s.measurements.clear();s.lastInvocationMs=null;s.invocation++;s.startedAt=DateTime.now().toUtc();s.endedAt=null;
+      _starts[id]=elapsedMilliseconds;
+    }
+    s.state = StageState.running;currentStage=id;
     s.detail = detail;
+    event('stage_started',stage:id,data:{'detail':detail,'requestedModel':s.requestedModel});
     onChange?.call();
   }
 
@@ -162,6 +237,7 @@ class PipelineProgress {
     for (final s in stages) {
       if (s.state == StageState.running) {
         s.detail = text;
+        event('stage_note',stage:s.id,data:{'detail':text});
         onChange?.call();
         return;
       }
@@ -171,23 +247,32 @@ class PipelineProgress {
   void end(StageId id, StageState state, [String detail = '']) {
     final s = stage(id);
     if (s == null) return;
+    if(s.finished&&s.state==state&&!_starts.containsKey(id)) {
+      s.detail=detail;event('stage_detail',stage:id,data:{'detail':detail});onChange?.call();return;
+    }
     s.state = state;
     s.detail = detail;
+    s.endedAt=DateTime.now().toUtc();
+    final started=_starts.remove(id);
+    if(started!=null){s.lastInvocationMs=elapsedMilliseconds-started;s.elapsedMs+=s.lastInvocationMs!;}
+    event('stage_finished',stage:id,data:{'state':state.name,'detail':detail,
+      'elapsedMs':started==null?null:elapsedMilliseconds-started,'measurements':s.measurements});
+    if(currentStage==id)currentStage=null;
     onChange?.call();
   }
 
   void notice(String text) {
     if (text.isEmpty || notices.contains(text)) return;
     notices.add(text);
+    event('notice',data:{'detail':text});
     onChange?.call();
   }
 
   /// A cancel reached the running stage: it is marked cancelled, finished stages stay as they were.
   void cancelRunning() {
-    for (final s in stages) {
+    for (final s in List.of(stages)) {
       if (s.state == StageState.running) {
-        s.state = StageState.cancelled;
-        s.detail = s.detail.isEmpty ? 'أُوقفت قبل الاكتمال؛ ما حُفظ من نقاط القراءة باقٍ' : '${s.detail} — أُوقفت قبل الاكتمال';
+        end(s.id,StageState.cancelled,s.detail.isEmpty ? 'أُوقفت قبل الاكتمال؛ نقاط الحفظ باقية' : '${s.detail} — أُوقفت قبل الاكتمال');
       }
     }
     onChange?.call();
@@ -196,8 +281,8 @@ class PipelineProgress {
   void failRunning(String error) {
     for (final s in stages) {
       if (s.state == StageState.running) {
-        s.state = StageState.failed;
-        s.detail = error.length > 220 ? '${error.substring(0, 220)}…' : error;
+        end(s.id,StageState.failed,error);
+        failure(s.id,'stage_exception',error);
       }
     }
     onChange?.call();
@@ -211,15 +296,15 @@ class PipelineProgress {
     final effective = reconcileAnswerState(state, stateOf(StageId.verify));
     final r = stage(StageId.result);
     if (r == null) return effective;
-    r.state = effective == AnswerState.complete ? StageState.done : StageState.partial;
-    r.detail = switch (effective) {
+    begin(StageId.result);
+    final detail = switch (effective) {
       AnswerState.complete => '$sources مقطعًا في قائمة المراجع',
       AnswerState.partial => 'إجابة جزئية غير مكتملة؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
       AnswerState.unverified => 'إجابة غير معتمدة: لم تجتز فحص أرقام المراجع؛ عُرضت المقاطع ($sources) للمراجعة',
       AnswerState.interrupted => 'لم يكتمل التوليد النهائي؛ عُرض ما اكتمل ($sources مقطعًا) وهو مُعلَّم غير مكتمل',
       AnswerState.undocumented => 'إجابة غير موثقة: فشل تحليل المقاطع المهيكلة أو التحقق من مراجعها؛ عُرضت الأدلة ($sources) للمراجعة',
     };
-    onChange?.call();
+    end(StageId.result,effective == AnswerState.complete ? StageState.done : StageState.partial,detail);
     return effective;
   }
 

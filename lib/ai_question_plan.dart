@@ -71,6 +71,16 @@ class PlanAxis {
 }
 
 class QuestionPlan {
+  /// Only for an application-owned, hash-checked execution checkpoint. Model
+  /// responses still go through the existing strict question-plan parser.
+  factory QuestionPlan.fromCheckpoint(Map<String,dynamic> j) => QuestionPlan._(
+    j['question'] as String,j['mainTopic'] as String,
+    List<String>.from(j['subTopics'] as List),
+    [for(final a in j['axes'] as List)PlanAxis(a['title'] as String,List<String>.from(a['queries'] as List))],
+    List<String>.from(j['concepts'] as List),List<String>.from(j['searchQueries'] as List),
+    PlanSource.values.byName(j['source'] as String),
+    j['fallbackReason']==null?null:PlanFallbackReason.values.byName(j['fallbackReason'] as String),
+    j['fallbackDetail'] as String,List<String>.from(j['notes'] as List));
   QuestionPlan._(
     this.question,
     this.mainTopic,

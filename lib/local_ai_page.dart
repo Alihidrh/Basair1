@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import 'ai_execution.dart';
 import 'local_ai_options.dart';
 import 'ai_generic_activation.dart';
 import 'ai_model_catalog.dart';
@@ -78,7 +79,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   bool stagesOpen=true;
   final stageScroll=ScrollController();
   /// A reading checkpoint left by a cancelled/interrupted run: only an IDENTICAL question, mode and scope may resume it.
-  ({String runId,String question,String mode,String scope})? resumable;
+  ({String? runId,String taskId,String question,String mode,String scope})? resumable;
   void showPartial(String text){
     partialText=text;
     if(mounted&&DateTime.now().difference(lastPaint)>const Duration(milliseconds:80)){
@@ -87,8 +88,40 @@ class _LocalAiPageState extends State<LocalAiPage> {
     }
   }
   Future<void> copyDiagnostic() async {
+    final report=service.executionReport;
     await Clipboard.setData(ClipboardData(text:[status,service.timingReport,store.lastSearchInfo,
+      jsonEncode({for(final e in report.entries)if(e.key!='events')e.key:e.value}),
       if(engine is LocalAiEngine)(engine as LocalAiEngine).diagnosticReport()].join('\n')));
+  }
+  Future<void> exportExecution()async {
+    try {
+      final id=service.lastTaskId;
+      if(id==null){updateStatus('لا سجل تنفيذ في هذه النافذة بعد');return;}
+      final path=await getSaveLocation(suggestedName:'Basair_execution_$id.json',acceptedTypeGroups:[const XTypeGroup(label:'JSON',extensions:['json'])]);
+      if(path==null)return;
+      final report=await service.exportExecution(includeArtifacts:true);
+      await File(path.path).writeAsString(const JsonEncoder.withIndent('  ').convert(report));
+      updateStatus('حُفظ سجل التنفيذ والأدلة والمسودات محليًا؛ يتضمن نصوصًا خاصة ولم يُرفع إلى الإنترنت.');
+    } catch(e){updateStatus('تعذر تصدير سجل التنفيذ: $e');}
+  }
+  Future<void> resumeStoredTask()async {
+    try {
+      final rows=await ExecutionStore(widget.library.db).pending();
+      final eligible=[for(final r in rows)if((jsonDecode(r['input_json'] as String) as Map)['sessionId'] is int)r];
+      if(eligible.isEmpty){updateStatus('لا مهمة متوقفة محفوظة قابلة للاستئناف');return;}
+      if(!mounted)return;
+      final selected=await showDialog<Map<String,Object?>>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('استئناف مهمة محفوظة'),children:[
+        for(final row in eligible)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,row),child:Text((jsonDecode(row['input_json'] as String) as Map)['query'] as String)),
+      ]));
+      if(selected==null)return;
+      final input=jsonDecode(selected['input_json'] as String) as Map;
+      await chooseSession(input['sessionId'] as int);
+      if(!mounted)return;
+      question.text=input['query'] as String;attachment.text=input['input'] as String;
+      resumable=(runId:selected['reading_id'] as String?,taskId:selected['id'] as String,
+        question:question.text,mode:input['mode'] as String,scope:EvidenceCheckpoints.scopeKey((input['scope'] as List?)?.cast<String>()));
+      updateStatus('أُعيد السؤال من المهمة المحفوظة. أرسله للاستئناف؛ أي تغير في الهوية أو المكتبة أو الإعدادات يرفض استخدام نتائج قديمة.');
+    }catch(e){updateStatus('تعذر استعادة المهمة: $e');}
   }
   @override void initState(){super.initState();unawaited(initialize());}
   void updateStatus(String text){if(mounted)setState(()=>status=text);}
@@ -167,24 +200,27 @@ class _LocalAiPageState extends State<LocalAiPage> {
     partialText='';
     final scopeKey=EvidenceCheckpoints.scopeKey(sourceIds);
     // Resume ONLY the same question, mode and scope as the interrupted run; the reader itself still refuses a changed library.
-    final resume=resumable!=null&&resumable!.question==text&&resumable!.mode==mode&&resumable!.scope==scopeKey?resumable!.runId:null;
+    final continuation=resumable!=null&&resumable!.question==text&&resumable!.mode==mode&&resumable!.scope==scopeKey?resumable:null;
+    final resume=continuation?.runId;
     resumable=null;
     progress.start(mode);
     stagesOpen=true;
-    if(resume!=null)progress.notice('استئناف من نقطة حفظ سابقة: الدفعات المقروءة لا تُعاد، وأي تغيّر في المكتبة يرفض الاستئناف.');
+    if(continuation!=null)progress.notice('استئناف من نقطة حفظ سابقة: الدفعات المقروءة لا تُعاد، وأي تغيّر في المكتبة يرفض الاستئناف.');
     try {
-      await chat.send(text,session:session,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,resumeReadingRun:resume,
+      await chat.send(text,session:session,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,resumeReadingRun:resume,resumeTaskId:continuation?.taskId,
         context:conversationContext(),onAccepted:(id) async {
           if(mounted)setState(()=>session=id);
           final current=await store.messages(id),saved=await store.sessionContext(id);
           if(mounted)setState((){messages=current;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);});
         },onText:showPartial);
       if(mounted){setState((){question.clear();attachment.clear();stagesOpen=false;
-        status=(service.lastReply?.state??AnswerState.complete).pageStatus;});}
+        status=(service.lastReply?.state??AnswerState.complete).pageStatus;
+        if(service.lastReply?.incomplete==true) {final failure=progress.events.where((e)=>e.type=='validation_failed'&&e.data['code']!='stage_exception').lastOrNull;
+          if(failure!=null)status='$status\n[${failure.data['code']}] ${failure.data['detail']}';}});}
     } catch(_) {
       // Keep the checkpoint of an interrupted reading so the same question can continue from it.
       final r=service.lastReading;
-      if(r!=null&&r.runId.isNotEmpty)resumable=(runId:r.runId,question:text,mode:mode,scope:scopeKey);
+      if(service.lastTaskId!=null)resumable=(runId:r?.runId.isNotEmpty==true?r!.runId:null,taskId:service.lastTaskId!,question:text,mode:mode,scope:scopeKey);
       rethrow;
     } finally {
       // Rejected fingerprints add no question. Interrupted turns retain only
@@ -605,6 +641,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
             Expanded(child:Text.rich(TextSpan(children:[
               TextSpan(text:st.label,style:const TextStyle(color:Colors.white,fontSize:12,fontWeight:FontWeight.w600)),
               TextSpan(text:' — ${st.state.label}',style:const TextStyle(color:basairMuted,fontSize:12)),
+              if(st.startedAt!=null)TextSpan(text:' • ${(progress.stageElapsed(st.id)/1000).toStringAsFixed(1)} ث',style:const TextStyle(color:basairMuted,fontSize:11)),
+              if(st.requestedModel['modelId']!=null)TextSpan(text:'\nالمطلوب: ${st.requestedModel['modelId']}',style:const TextStyle(color:basairMuted,fontSize:11)),
+              if(st.measurements['modelPath'] is String)TextSpan(text:'\nآخر نموذج منفّذ: ${(st.measurements['modelPath'] as String).replaceAll(r'\','/').split('/').last}',style:const TextStyle(color:basairMuted,fontSize:11)),
               if(st.detail.isNotEmpty)TextSpan(text:'\n${st.detail}',style:const TextStyle(color:basairMuted,fontSize:11,height:1.35)),
             ]))),
           ])),
@@ -663,6 +702,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
         const Expanded(child:Text('مساعد بصائر',style:TextStyle(fontSize:19,fontWeight:FontWeight.w600))),
       ]),actions:[
         IconButton(key:const Key('ai-research'),tooltip:'بحث مطول ومراجعة كل المكتبة',onPressed:busy||!ready?null:researchPage,icon:const Icon(Icons.auto_stories_outlined)),
+        IconButton(key:const Key('ai-execution-export'),tooltip:'تصدير سجل التنفيذ والأدلة محليًا',onPressed:ready&&!busy?exportExecution:null,icon:const Icon(Icons.file_download_outlined)),
+        IconButton(key:const Key('ai-execution-resume'),tooltip:'استئناف مهمة محفوظة',onPressed:ready&&!busy?resumeStoredTask:null,icon:const Icon(Icons.restore)),
         IconButton(tooltip:'نسخ تشخيص الأداء',onPressed:ready?copyDiagnostic:null,icon:const Icon(Icons.speed)),
         IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
       ]),

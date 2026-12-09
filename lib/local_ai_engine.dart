@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'ai_execution_event.dart';
 import 'ai_generic_activation.dart';
 import 'ai_model_identity.dart';
 import 'ai_runtime_identity.dart';
@@ -1634,6 +1635,7 @@ Future<String> readAiSse(
   Duration totalTimeout = const Duration(minutes: 30),
   void Function(String)? onText,
   void Function(Map<String, dynamic>)? onTimings,
+  void Function(String)? onFinish,
   void Function()? abort,
 }) {
   final done = Completer<String>();
@@ -1697,7 +1699,7 @@ Future<String> readAiSse(
           arm(idleTimeout, 'توقف توليد الإجابة');
           onText?.call(text.toString());
         }
-        if (choice['finish_reason'] != null) finished = true;
+        if (choice['finish_reason'] != null) {finished = true;onFinish?.call(choice['finish_reason'].toString());}
       }
     } catch (e, stack) {
       fail(e, stack);
@@ -1816,6 +1818,9 @@ class _EngineSession {
   String hardware = '';
   final safeLog = <String>[];
   int? exit;
+  String? version;
+  int? reportedContext;
+  Map<String,Object?> execution={};
   void capture(String text) {
     log = '$log$text';
     if (log.length > 4000) log = log.substring(log.length - 4000);
@@ -1826,8 +1831,12 @@ class _EngineSession {
       lineTail = lineTail.substring(lineTail.length - 8192);
     }
     for (final line in lines) {
+      final build=RegExp(r'(?:build:|version:)\s*(.{1,180})',caseSensitive:false).firstMatch(line);
+      if(build!=null)version=build[1]?.replaceAll(token,'[secret]');
+      final ctx=RegExp(r'\bn_ctx(?:_per_seq)?\s*=\s*(\d+)').firstMatch(line);
+      if(ctx!=null)reportedContext=int.tryParse(ctx[1]!);
       if (RegExp(
-        r'ggml_vulkan:|offloaded \d+/\d+|loaded CPU backend|model buffer size|KV buffer size',
+        r'ggml_vulkan:|offloaded \d+/\d+|loaded CPU backend|model buffer size|KV buffer size|build:|version:|n_ctx|error:|failed|unsupported|unknown|invalid|GGUF|out of.*memory',
       ).hasMatch(line)) {
         safeLog.add(line.replaceAll(token, '[secret]'));
         if (safeLog.length > 16) safeLog.removeAt(0);
@@ -1931,7 +1940,9 @@ class LocalAiEngine
         AiTokenBudgetBackend,
         AiAnalysisBackend,
         AiResearchRuntimeBackend,
-        AiChatRuntimeBackend {
+        AiChatRuntimeBackend,
+        ExecutionTelemetryBackend,
+        ExecutionIdentityBackend {
   LocalAiEngine({
     Directory? directory,
     this.acceleration = 'auto',
@@ -2015,8 +2026,10 @@ class LocalAiEngine
 
   Future<void> _closeSession(_EngineSession session) async {
     _retiring.add(session);
+    final watch=Stopwatch()..start();_observed('unload_started',_actual(session));
     try {
       await session.close();
+      _observed(session.exit==null?'unload_unconfirmed':'unloaded',{..._actual(session),'elapsedMs':watch.elapsedMilliseconds,'exitCode':session.exit});
     } finally {
       if (session.exit != null) _retiring.remove(session);
       _releaseInferenceIfIdle();
@@ -2063,6 +2076,7 @@ class LocalAiEngine
       _sessions.clear();
       _workingPlans.clear();
       _verifiedRelocatedRoles.clear();
+      _executionIdentity=null;_executionWeightStats.clear();_actualWeightIds.clear();
       _weightCheck?.cancel();
       await Future.wait(sessions.map(_closeSession));
       final modes = acceleration == 'cpu' || options.gpuLayers == 0
@@ -2155,6 +2169,7 @@ class LocalAiEngine
     if (_runtimeEpoch != null && (_closed || _runtimeEpoch != _epoch)) {
       throw AiCancelled();
     }
+    await validateExecutionIdentity();
     for (final bundle in _runtimeBundles) {
       await bundle.assertUnchanged();
     }
@@ -2170,6 +2185,7 @@ class LocalAiEngine
   @override
   void releaseResearchRuntime() {
     _runtimeEpoch = null;
+    _executionIdentity=null; // No cross-run authority; retain resident-file guards until re-preparation.
     _runtimeBundles.clear();
     _runtimeMissing.clear();
     _releaseInferenceIfIdle();
@@ -2199,6 +2215,41 @@ class LocalAiEngine
   final void Function()? onMemoryPressure;
   final failedLoads = <String>[];
   final _workingPlans = <String, AiLoadAttempt>{};
+  final _executionEvents=StreamController<Map<String,Object?>>.broadcast(sync:true);
+  @override Stream<Map<String,Object?>> get executionTelemetry=>_executionEvents.stream;
+  void _observed(String type,Map<String,Object?> data) {
+    if(!_executionEvents.isClosed)_executionEvents.add({'type':type,...data});
+  }
+  String? _executionIdentity;
+  final _executionWeightStats=<String,FileStat>{};
+  final _actualWeightIds=<String,String>{};
+  Map<String,Object?> _actual(_EngineSession session)=>{
+    ...session.execution,'engineVersion':session.version,
+    'contextActual':session.reportedContext,'contextConfigured':session.context,
+    'resourceSnapshot':{'frontendRssBytes':ProcessInfo.currentRss,'scope':'Dart application process only; engine child not included','cpuPercent':null,'vramBytes':null},
+    'verifiedWeightsIdentity':_actualWeightIds[session.execution['backendRole']]??session.execution['verifiedWeightsIdentity'],
+  };
+  @override Future<String> prepareExecutionIdentity({required bool retrieval,required bool reranker})async {
+    if(_runtimeEpoch==null)throw StateError('يلزم حجز بيئة المحرك قبل توثيق هوية التنفيذ');
+    _executionIdentity=null;_executionWeightStats.clear();_actualWeightIds.clear();
+    for(final role in ['chat',if(retrieval)'embedding',if(reranker)'reranker']) {
+      final model=role=='chat'?chatPath:role=='embedding'?embeddingPath:rerankerPath;
+      await _verifyExecutionRole(role,model,force:true);
+    }
+    await validateExecutionIdentity();
+    _executionIdentity='basair-execution-weights-v1:${researchRuntimeId(
+      {for(final b in _runtimeBundles)b.executable:b},
+      {'weights':_actualWeightIds,'paths':_executionWeightStats.keys.toList()..sort(),'options':options.toJson()})}';
+    return _executionIdentity!;
+  }
+  @override Future<void> validateExecutionIdentity()async {
+    for(final e in _executionWeightStats.entries) {
+      final now=await File(e.key).stat(),old=e.value;
+      if(now.type!=FileSystemEntityType.file||now.size!=old.size||now.modified!=old.modified||now.changed!=old.changed) {
+        throw StateError('تغيرت أوزان أثناء المهمة؛ أوقف التنفيذ وأعد التحقق الكامل قبل الاستئناف');
+      }
+    }
+  }
   String lastTiming = '';
   final stages = <String>[];
   String diagnosticReport() => [
@@ -2418,36 +2469,16 @@ class LocalAiEngine
     }
   }
 
-  Future<_EngineSession> _session(String role) async {
-    if (_closed) throw AiCancelled();
-    final epoch = _epoch;
-    await validateResearchRuntime();
-    if (_closed || epoch != _epoch) throw AiCancelled();
-    final existing = _sessions[role];
-    if (existing != null && existing.exit == null) return existing;
-    if (existing != null) {
-      _sessions.remove(role);
-      await _closeSession(existing);
+  Future<void> _verifyExecutionRole(String role,String model,{bool force=false})async {
+    final epoch=_epoch;
+    if(!force&&_executionIdentity!=null&&_actualWeightIds.containsKey(role)) {
+      await validateExecutionIdentity();return;
     }
-    if (options.singleModel) {
-      for (final key in _sessions.keys.where((k) => k != role).toList()) {
-        await _closeSession(_sessions.remove(key)!);
-        _verifiedRelocatedRoles.remove(key);
-      }
+    final timer=Stopwatch()..start();final parts=<WeightPart>[];
+    Future<void> verifyPinned(File file,{required int bytes,required String hash})async {
+      await _verifyRoleFile(file,bytes:bytes,hash:hash);
+      parts.add(WeightPart(bytes,hash));_executionWeightStats[file.path]=await file.stat();
     }
-    if (_closed || epoch != _epoch) throw AiCancelled();
-    final model = role == 'embedding'
-        ? embeddingPath
-        : role == 'reranker'
-        ? rerankerPath
-        : chatPath;
-    if (!await File(model).exists()) {
-      throw const AiEngineLoadFailure(
-        'ملف النموذج المختار غير موجود. افتح «المحركات والنماذج ومسارات التخزين» لتصحيح المسار. لا يجري التحول إلى نموذج آخر أو تنزيله سرًا.',
-      );
-    }
-    // Relinking is not model import: preserve index and research identities.
-    // Hash streams avoid loading multi-GB weights into Dart memory.
     final explicitModel = role == 'embedding'
         ? paths.embedding
         : role == 'reranker'
@@ -2470,7 +2501,7 @@ class LocalAiEngine
           'مسار النموذج النشط لا يطابق ربط الأوزان العام المحفوظ؛ أعد التفعيل من سجل النماذج.',
         );
       }
-      if (!_verifiedRelocatedRoles.contains(role)) {
+      if (force || !_verifiedRelocatedRoles.contains(role)) {
         stage(
           'فحص SHA256 لأوزان النموذج العام (${binding.paths.length} ملف، ${binding.totalBytes ~/ 1048576} MiB)؛ لا تُنسخ الأوزان…',
         );
@@ -2478,6 +2509,8 @@ class LocalAiEngine
         _weightCheck = token;
         try {
           await verifyGenericChatBinding(binding, control: token);
+          _actualWeightIds[role]=binding.identity.id;
+          for(final path in binding.paths){_executionWeightStats[path]=await File(path).stat();}
         } on WeightCancelled {
           throw AiCancelled();
         } finally {
@@ -2486,37 +2519,37 @@ class LocalAiEngine
         if (_closed || epoch != _epoch) throw AiCancelled();
         _verifiedRelocatedRoles.add(role);
       }
-    } else if ((paths.models.isNotEmpty || explicitModel.isNotEmpty) &&
-        !_verifiedRelocatedRoles.contains(role)) {
+    } else if ((force || paths.models.isNotEmpty || explicitModel.isNotEmpty) &&
+        (force || !_verifiedRelocatedRoles.contains(role))) {
       stage('فحص SHA256 لهوية $role المعاد ربطه؛ لا تُنسخ الأوزان…');
       if (role == 'embedding') {
-        await _verifyRoleFile(
+        await verifyPinned(
           File(model),
           bytes: 639150592,
           hash:
               '06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439',
         );
       } else if (role == 'reranker') {
-        await _verifyRoleFile(
+        await verifyPinned(
           File(model),
           bytes: 639153184,
           hash:
               '22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48',
         );
       } else if (options.usesJais) {
-        await _verifyRoleFile(
+        await verifyPinned(
           File(model),
           bytes: jaisModelBytes,
           hash: jaisModelSha256,
         );
       } else {
-        await _verifyRoleFile(
+        await verifyPinned(
           File(model),
           bytes: 1703690816,
           hash:
               '0a149e64caa2dc036e43ad36867c8a31e303b58540c3fc45e65f759cc514bb52',
         );
-        await _verifyRoleFile(
+        await verifyPinned(
           File(legacySecondPath),
           bytes: 793590496,
           hash:
@@ -2526,6 +2559,42 @@ class LocalAiEngine
       if (_closed || epoch != _epoch) throw AiCancelled();
       _verifiedRelocatedRoles.add(role);
     }
+    if(parts.isNotEmpty)_actualWeightIds[role]=WeightIdentity(parts,DateTime.now().toUtc()).id;
+    _observed('weights_verified',{'backendRole':role,'verifiedWeightsIdentity':_actualWeightIds[role],
+      'verificationMs':timer.elapsedMilliseconds,'freshHash':force||parts.isNotEmpty});
+  }
+
+  Future<_EngineSession> _session(String role) async {
+    if (_closed) throw AiCancelled();
+    final epoch = _epoch;
+    await validateResearchRuntime();
+    if (_closed || epoch != _epoch) throw AiCancelled();
+    final existing = _sessions[role];
+    if (existing != null && existing.exit == null) {
+      _observed('session_reused',_actual(existing));return existing;
+    }
+    if (existing != null) {
+      _sessions.remove(role);
+      await _closeSession(existing);
+    }
+    if (options.singleModel) {
+      for (final key in _sessions.keys.where((k) => k != role).toList()) {
+        await _closeSession(_sessions.remove(key)!);
+        _verifiedRelocatedRoles.remove(key);
+      }
+    }
+    if (_closed || epoch != _epoch) throw AiCancelled();
+    final model = role == 'embedding'
+        ? embeddingPath
+        : role == 'reranker'
+        ? rerankerPath
+        : chatPath;
+    if (!await File(model).exists()) {
+      throw const AiEngineLoadFailure(
+        'ملف النموذج المختار غير موجود. افتح «المحركات والنماذج ومسارات التخزين» لتصحيح المسار. لا يجري التحول إلى نموذج آخر أو تنزيله سرًا.',
+      );
+    }
+    await _verifyExecutionRole(role,model);
     final modes = acceleration == 'cpu' || options.gpuLayers == 0
         ? ['cpu']
         : acceleration == 'gpu'
@@ -2568,6 +2637,7 @@ class LocalAiEngine
           stage(
             'تحميل $role عبر $mode؛ سياق فعلي ${plan.context}${plan.safe ? '؛ ذاكرة آمنة دون CPU_REPACK' : ''}. طول البحث مستقل عن حجم السياق.',
           );
+          final loadWatch=Stopwatch()..start();
           final process = await launchProcess(
             executable,
             arguments(role, port, model, mode == 'vulkan', plan: plan),
@@ -2575,6 +2645,12 @@ class LocalAiEngine
             {'LLAMA_API_KEY': token, 'LLAMA_LOG_COLORS': '0'},
           );
           session = _EngineSession(process, port, token, plan.context);
+          session.execution={'backendRole':role,'modelPath':model,'enginePath':executable,'verifiedWeightsIdentity':_actualWeightIds[role],
+            'engineFilesIdentity':_runtimeBundles.where((b)=>b.executable==executable).firstOrNull?.id,
+            'contextRequested':options.context,'contextActual':plan.context,
+            'settingsActual':{'threads':options.effectiveThreads,'context':plan.context,
+              'safeLoad':plan.safe,'accelerationAttempt':mode,'gpuAllocation':null}};
+          _observed('load_started',_actual(session));
           _sessions[role] = session;
           process.stdout
               .transform(utf8.decoder)
@@ -2610,6 +2686,7 @@ class LocalAiEngine
               stage(
                 'جاهز: $role عبر $mode؛ سياق ${plan.context}؛ ${session.hardware.isEmpty ? 'تخصيص GPU غير مؤكد — راجع التشخيص' : session.hardware}',
               );
+              _observed('loaded',{..._actual(session),'loadMs':loadWatch.elapsedMilliseconds,'gpuEvidence':session.hardware.isEmpty?null:session.hardware});
               return session;
             } on AiCancelled {
               rethrow;
@@ -2625,6 +2702,9 @@ class LocalAiEngine
           if (e is AiCancelled || epoch != _epoch || _closed) {
             throw AiCancelled();
           }
+          _observed('load_failed',{'backendRole':role,'modelPath':model,'enginePath':executable,
+            'exitCode':session?.exit,'code':e is TimeoutException?'load_timeout':'load_failed','detail':e.toString(),
+            'diagnosticLines':session?.safeLog.toList(),'rootCauseConfirmed':false});
           final memory = aiMemoryFailure(session?.log ?? '');
           memoryFailed |= memory;
           final lines = (session?.log ?? '')
@@ -2711,6 +2791,7 @@ class LocalAiEngine
     );
     if (epoch != _epoch || _closed) throw AiCancelled();
     final ranks = parseAiRanks(result, documents.length);
+    _observed('rerank_complete',{..._actual(session),'documents':documents.length,'requestMs':timer.elapsedMilliseconds});
     stage(
       'أعيد ترتيب ${documents.length} مقطعًا محليًا في ${timer.elapsedMilliseconds} ms؛ الدرجة ليست احتمال صحة',
     );
@@ -2770,6 +2851,7 @@ class LocalAiEngine
     }
     lastTiming =
         'آخر دفعة: ${texts.length} جزء في ${timer.elapsedMilliseconds} ms';
+    _observed('embedding_complete',{..._actual(session),'inputs':texts.length,'requestMs':timer.elapsedMilliseconds,'dimensions':vectors.firstOrNull?.length});
     return vectors;
   }
 
@@ -2863,7 +2945,7 @@ class LocalAiEngine
     final promptTokens = await _promptTokenCount(session, messages);
     final available = session.context - promptTokens - 32;
     if (available < 64) {
-      throw AiEngineLoadFailure(
+      throw ExecutionBudgetFailure(
         'الطلب أكبر من السياق الفعلي (${session.context} رمزًا، والمطالبة $promptTokens). لم يُحذف نصك. اختصر الطلب/المرفقات أو استخدم سياقًا أكبر فقط إن كانت الذاكرة تكفي. البحث الطويل يُكتب على دفعات.',
       );
     }
@@ -2892,9 +2974,12 @@ class LocalAiEngine
     final epoch = _epoch;
     final session = await _session('chat');
     final timer = Stopwatch()..start();
+    int? firstTextMs;String? finishReason;Map<String,dynamic> measuredTimings={};
     HttpClientRequest? request;
     try {
       final budget = await _outputBudget(session, messages, maxTokens);
+      _observed('generation_started',{..._actual(session),'maxTokensRequested':maxTokens,
+        'maxTokensActual':budget,'settingsActual':{'temperature':options.temperature,'topP':0.8,'cachePrompt':true}});
       if (epoch != _epoch || _closed) throw AiCancelled();
       request = await session.client.postUrl(
         Uri(
@@ -2940,7 +3025,9 @@ class LocalAiEngine
         firstTokenTimeout: Duration(seconds: options.prefillSeconds),
         idleTimeout: Duration(seconds: options.idleSeconds),
         abort: () => request?.abort(),
+        onFinish:(reason){finishReason=reason;},
         onTimings: (timings) {
+          measuredTimings=timings;
           final speed = timings['predicted_per_second'];
           if (speed is num) {
             lastTiming =
@@ -2950,7 +3037,8 @@ class LocalAiEngine
         onText: (text) {
           if (epoch != _epoch || _closed) throw AiCancelled();
           if (first) {
-            first = false;
+            first = false;firstTextMs=timer.elapsedMilliseconds;
+            _observed('first_text',{..._actual(session),'firstTextMs':firstTextMs});
             lastTiming =
                 'أول نص بعد ${(timer.elapsedMilliseconds / 1000).toStringAsFixed(1)} ثانية';
             stage(lastTiming);
@@ -2962,8 +3050,15 @@ class LocalAiEngine
       if (content.trim().isEmpty) {
         throw const FormatException('أعاد المحرك إجابة فارغة');
       }
+      _observed('generation_complete',{..._actual(session),'firstTextMs':firstTextMs,
+        'requestMs':timer.elapsedMilliseconds,'finishReason':finishReason,
+        'promptMs':measuredTimings['prompt_ms'],'generationMs':measuredTimings['predicted_ms'],
+        'promptTokens':measuredTimings['prompt_n'],'generatedTokens':measuredTimings['predicted_n'],
+        'promptTokensPerSecond':measuredTimings['prompt_per_second'],
+        'generationTokensPerSecond':measuredTimings['predicted_per_second']});
       return content.trim();
     } catch (e) {
+      _observed('generation_failed',{..._actual(session),'requestMs':timer.elapsedMilliseconds,'firstTextMs':firstTextMs,'code':e is ExecutionBudgetFailure?'context_budget_exhausted':e is TimeoutException?'generation_timeout':'generation_failed','detail':e.toString()});
       request?.abort();
       // A cancelled/failed stream must not keep generating in the background.
       await _closeSession(session);
@@ -2999,6 +3094,7 @@ class LocalAiEngine
     final epoch = _epoch;
     _inferenceActive = true;
     LocalAiEngine? reviewer;
+    StreamSubscription<Map<String,Object?>>? reviewTelemetry;
     try {
       final sessions = {..._sessions.values, ..._retiring};
       _sessions.clear();
@@ -3021,12 +3117,14 @@ class LocalAiEngine
         launchProcess: launchProcess,
         inferenceCoordinator: inferenceCoordinator,
       );
+      reviewTelemetry=reviewer.executionTelemetry.listen((e)=>_observed(e['type'] as String,{...e,'reviewSpecialist':true}));
       final result = await action(reviewer);
       if (_closed || epoch != _epoch) throw AiCancelled();
       return result;
     } finally {
       try {
         await reviewer?.stop();
+        await reviewTelemetry?.cancel();
       } finally {
         _inferenceActive = false;
         if (!_closed && _runtimeEpoch != null) _reserveInference();

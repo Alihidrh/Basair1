@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an offline collection kit around the unchanged b220 Windows release.
+"""Build an offline collection kit around a SHA-verified native Windows release.
 
 Developer-only builder. Owner needs Windows PowerShell 5.1, not Python/Flutter.
 Keeps IA-01 question IDs/schema; no second evaluation/retrieval engine.
@@ -56,8 +56,14 @@ def sample():
     return data
 
 
-def build(package, output):
-    if hashlib.sha256(package.read_bytes()).hexdigest() != PACKAGE_SHA:
+def build(package, output, release_info=None):
+    info = json.loads(release_info.read_text()) if release_info else None
+    expected = info['package_verification']['archive_sha256'] if info else PACKAGE_SHA
+    if info:
+        import re
+        if not re.fullmatch(r'[0-9a-f]{40}', info.get('source_commit', '')) or not info.get('build_and_tests_completed') or not info['package_verification'].get('zip_matches_release_every_file'):
+            raise ValueError('Refuse unverified release provenance')
+    if hashlib.sha256(package.read_bytes()).hexdigest() != expected:
         raise ValueError('Refuse altered Windows package')
     data = sample()
     encoded = json.dumps(data, ensure_ascii=False).replace('<', '\\u003c').replace('&', '\\u0026')
@@ -70,7 +76,19 @@ def build(package, output):
     files = {name: (ROOT / 'tools/baseline' / name).read_bytes() for name in names}
     files['Approval.html'] = html.encode()
     files['basair_eval_questions_sample.json'] = (json.dumps(data, ensure_ascii=False, indent=2)+'\n').encode()
-    files['Basair_Windows_b220fa8_x64.zip'] = package.read_bytes()
+    package_name = 'Basair_Windows_x64.zip' if info else 'Basair_Windows_b220fa8_x64.zip'
+    files[package_name] = package.read_bytes()
+    if info:
+        receipt = json.loads(files['Release.json'])
+        receipt.update(binaryCommit=info['source_commit'], approvedPlanCommit=info['source_commit'],
+                       workflowRun=info['workflow_run_id'], windowsPackageSha256=expected,
+                       packageFile=package_name, applicationSmokeTestCompleted=False,
+                       realModelQualityCertified=False,
+                       sourceEquivalence='Application built from binaryCommit; documentation may subsequently advance')
+        receipt.pop('artifactId', None)
+        receipt.pop('githubArtifactSha256', None)
+        files['Release.json'] = (json.dumps(receipt, indent=2)+'\n').encode()
+        files['windows-build-info.json'] = release_info.read_bytes()
     files['README_AR.md'] = (ROOT / 'docs/Basair_AI_Real_Baseline_Runbook.md').read_bytes()
     files['manifest.sha256'] = ''.join(f'{hashlib.sha256(body).hexdigest()}  {name}\n' for name, body in sorted(files.items())).encode()
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -85,6 +103,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--package', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--release-info', type=Path, help='Verified native workflow build-info JSON for a newer release')
     args = parser.parse_args()
-    path = build(args.package, args.output)
+    path = build(args.package, args.output, args.release_info)
     print(path, hashlib.sha256(path.read_bytes()).hexdigest())

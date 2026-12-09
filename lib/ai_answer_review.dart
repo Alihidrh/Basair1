@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'ai_execution_event.dart';
 
 import 'package:crypto/crypto.dart';
 
@@ -138,12 +139,15 @@ typedef ReviewAdapterFactory = Future<EngineAdapter> Function(ModelEntry entry);
 /// A run-scoped namespace over the existing checkpoint store. Exact prompts,
 /// source bodies, model assignment, policy and limits participate in its identity.
 class AnswerReviewSession {
-  AnswerReviewSession(this.checkpoints, Object snapshot, {required this.resume})
+  AnswerReviewSession(this.checkpoints, Object snapshot, {required this.resume,this.onReuse,this.observe,this.canReuse})
     : key =
           'answer-review-v1:${sha256.convert(utf8.encode(jsonEncode(snapshot)))}';
   final SynthesisCheckpoints checkpoints;
   final String key;
   final bool resume;
+  final bool Function(String step)? canReuse;
+  final Future<void> Function(String stage,Map<String,dynamic>? metadata)? onReuse;
+  final Map<String,Object?> Function(String stage)? observe;
   int reused = 0;
 
   Future<String> step(
@@ -154,9 +158,11 @@ class AnswerReviewSession {
   ) async {
     checkCancelled();
     final hash = sha256.convert(utf8.encode(jsonEncode(input))).toString();
-    if (resume) {
+    if (resume&&(canReuse?.call(stage)??true)) {
       final saved = await checkpoints.load(key, stage, hash);
-      if (saved != null) {
+      final metadata=await checkpoints.load(key,'meta:$stage',hash);
+      if (saved != null&&(observe==null||metadata!=null)) {
+        await onReuse?.call(stage,metadata==null?null:Map<String,dynamic>.from(jsonDecode(metadata) as Map));
         checkCancelled();
         reused++;
         return saved;
@@ -165,6 +171,7 @@ class AnswerReviewSession {
     final output = await call();
     // Save a completed call even if cancellation arrived with its final bytes.
     await checkpoints.save(key, stage, hash, output);
+    if(observe!=null)await checkpoints.save(key,'meta:$stage',hash,jsonEncode(observe!(stage)));
     checkCancelled();
     return output;
   }
@@ -265,8 +272,8 @@ Future<AnswerReviewResult> reviewAnswer({
         : await tokenizer.contextTokens();
     checkCancelled();
     if (size + reserve + 64 > available) {
-      throw const FormatException(
-        'سياق النموذج لا يتسع للمراجعة الكاملة مع الأدلة؛ لم يُحذف نص',
+      throw ExecutionBudgetFailure(
+        'سياق النموذج لا يتسع للمراجعة الكاملة مع الأدلة؛ لم يُحذف نص',measured:tokenizer!=null,
       );
     }
   }
@@ -293,6 +300,7 @@ Future<AnswerReviewResult> reviewAnswer({
       synthesis: synthesis,
       checkAxes: true,
     );
+    if(checked.failure!=null) {final f=checked.failure!;progress?.failure(StageId.verify,f.code.name,f.detail,segment:f.segment,reference:f.reference,target:f.code==SegmentFailureCode.corpusChanged?StageId.search:StageId.answer);}
     progress?.end(
       StageId.verify,
       checked.passed && coveragePassed ? StageState.done : StageState.partial,
@@ -388,6 +396,7 @@ Future<AnswerReviewResult> reviewAnswer({
       rethrow;
     } catch (e) {
       checkCancelled();
+      progress?.failure(StageId.review,e is ExecutionBudgetFailure?(e.measured?'context_budget_exhausted':'context_budget_estimate'):e is FormatException?'review_invalid_json':'review_failed',e.toString(),target:StageId.review);
       notes.add('تعذرت مراجعة النموذج: $e');
       return finish(false, 'تعذرت مراجعة النموذج');
     }
@@ -458,6 +467,7 @@ Future<AnswerReviewResult> reviewAnswer({
         StageState.failed,
         'تعذر التصحيح؛ المسودة والأدلة محفوظة',
       );
+      progress?.failure(StageId.correct,e is ExecutionBudgetFailure?(e.measured?'context_budget_exhausted':'context_budget_estimate'):'correction_failed',e.toString(),target:StageId.correct);
       notes.add('تعذر التصحيح: $e');
       return finish(false, 'تعذر التصحيح');
     }
