@@ -1,0 +1,27 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>بصائر — اعتماد عينة IA-01 وتسجيل المراجعة البشرية</title>
+<style>body{font:18px/1.8 system-ui;max-width:1050px;margin:2em auto;padding:1em;color:#163347;background:#f6f7fa}details,section{background:white;padding:1em;margin:1em 0;border:1px solid #b7cbd3}textarea{width:96%;min-height:70px;font:16px/1.8 system-ui}button,input,select{font:inherit;margin:.4em;padding:.3em}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:16px/1.8 system-ui}label{display:block}small{color:#53616d}</style>
+<h1>عينة مراجعة IA-01 — غير معتمدة بعد</h1>
+<p>هذه ستة أسئلة من المسودة القائمة، مع متن فقرات bootstrap كاملًا وهويتها، وليست إجابات مرجعية مولدة. بدايات المتون أدناه مقترحات استخراجية لتحديد المضامين؛ عدّلها بعد القراءة. تعتمد العينة فقط بعد مطابقة الفقرات بالمكتبة الفعلية وتحديد المضامين المطلوبة واسم المراجع البشري. لا يثبت تطابق الألفاظ أمانة المعنى.</p>
+<label>اسم المراجع <input id="reviewer"></label><label><input id="matched" type="checkbox"> راجعت هوية الفقرات ومتونها في مكتبة الاختبار؛ عالجت أي تكرار أو اختلاف</label>
+<div id="questions"></div><button id="savegold">تنزيل ملف IA-01 بعد قرارات المراجعة</button>
+<section><h2>تسجيل نتيجة تجربة فعلية</h2><p>افتح observation.json الناتج عن المشغّل. لا تملأ قيمة مجهولة. تظل قياسات المراحل والنموذج والقراءة والمضامين في الملف؛ عدّلها بالدليل في المحرر أدناه. لا توجد درجة قبول آلية.</p>
+<input type="file" id="load" accept=".json"><label>الملاحظة كاملة (قيم null تعني غير مقاس)<textarea id="observation" style="min-height:260px;direction:ltr"></textarea></label>
+<p>تحقق من: actualModelByStage، settingsActual، evidence، concepts، performance، cancellationResume، failureReason. أضف مسار الدليل والوقت لكل قياس. لا تنسب اختيار القائمة إلى النموذج المنفذ دون سجل المحرك.</p>
+<button id="saveobs">تنزيل observation.json المعدل</button><p id="notice"></p></section>
+<script id="sample" type="application/json">__SAMPLE_JSON__</script>
+<script>
+'use strict';
+const sample=JSON.parse(document.getElementById('sample').textContent);
+function element(tag,text,parent){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(parent)parent.append(e);return e;}
+function save(name,value){const blob=new Blob([JSON.stringify(value,null,2)],{type:'application/json;charset=utf-8'});const a=element('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
+for(const q of sample.questions){const box=element('details',undefined,document.getElementById('questions'));element('summary',q.id+' — '+q.question,box);const label=element('label','القرار: ',box);const select=element('select',undefined,label);select.id=q.id+'-review';for(const [v,t] of [['needs_owner_review','يحتاج مراجعة'],['approved','اعتماد'],['revised','تعديل مطلوب'],['rejected','رفض']]){const o=element('option',t,select);o.value=v;}
+ element('p','الأدلة بنيوية من مسودة IA-01؛ قد توجد مضامين أو فقرات أخرى لازمة. أضفها في الملف عند الحاجة. لا تستخدم عنوانًا دليلًا.',box);
+ const concepts=element('textarea',undefined,box);concepts.id=q.id+'-concepts';concepts.value=q.conceptDraft.map(c=>c.evidence.documentId+'/'+c.evidence.sequence+': '+c.extractivePrompt).join('\n');
+ for(const p of q.supportingPassages){const d=element('details',undefined,box);element('summary',p.documentId+'/'+p.sequence+' · row '+p.segmentId,d);element('small','SHA256 '+p.bodySha256,d);element('pre',p.body,d);}
+}
+document.getElementById('savegold').onclick=()=>{const name=document.getElementById('reviewer').value.trim();const matched=document.getElementById('matched').checked;const result=JSON.parse(JSON.stringify(sample));for(const q of result.questions){q.review=document.getElementById(q.id+'-review').value;if(q.review==='approved'&&(!name||!matched)){alert('يلزم اسم مراجع ومطابقة مكتبة الاختبار قبل الاعتماد');return;}q.reviewedBy=name;q.ownerConcepts=document.getElementById(q.id+'-concepts').value;q.actualLibraryMatched=matched;}save('basair_eval_questions_owner.json',result);};
+document.getElementById('load').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;const value=JSON.parse(await file.text());if(value.schema!=='basair-ia01-baseline-observation/1')throw Error('اختر observation.json');document.getElementById('observation').value=JSON.stringify(value,null,2);}catch(err){alert(err.message);}};
+document.getElementById('saveobs').onclick=()=>{try{const value=JSON.parse(document.getElementById('observation').value);if(value.schema!=='basair-ia01-baseline-observation/1')throw Error('صيغة غير صحيحة');save('observation.json',value);document.getElementById('notice').textContent='انقل الملف المعدل إلى مجلد التجربة بدل نسخته السابقة، ثم صدّر من المشغّل. النتيجة لا تعتمد بمجرد تنزيل الملف.';}catch(err){alert(err.message);}};
+</script></html>
