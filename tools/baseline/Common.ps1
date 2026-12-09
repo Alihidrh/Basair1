@@ -82,7 +82,7 @@ function Score-Observation($Observation) {
     if ($Observation.status -ne 'completed' -or @($Observation.actualModelByStage).Count -eq 0 -or $null -eq $Observation.settingsActual) {
         return @{status='blocked';weightedScore=$null;reason='Completion and actual model/settings evidence required'}
     }
-    if (-not $Observation.humanReviewer -or -not $Observation.goldApprovedBy -or -not $Observation.checks.semanticHumanReview -or -not $Observation.concepts.referenceApproved) {
+    if (-not $Observation.humanReviewer.Trim() -or -not $Observation.goldApprovedBy.Trim() -or $Observation.checks.semanticHumanReview -isnot [bool] -or -not $Observation.checks.semanticHumanReview -or $Observation.concepts.referenceApproved -isnot [bool] -or -not $Observation.concepts.referenceApproved) {
         return @{ status='blocked'; weightedScore=$null; reason='Named human review and approved reference required' }
     }
     foreach ($k in @('inventedQuote','missingCitation','misattributedInference')) {

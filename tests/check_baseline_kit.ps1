@@ -101,4 +101,8 @@ public static class KitFixture {
         Check 'collection SQL cannot write even to test snapshot' { Reject { [BasairSnapshot]::Query($target,"DELETE FROM segments") } }
     } finally { [void][KitFixture]::sqlite3_close($handle) }
     Write-Host "Baseline kit: $passed synthetic checks passed. Real model baseline NOT executed."
-} finally { Remove-Item -LiteralPath $lab -Recurse -Force }
+} finally {
+    # Windows pins a P/Invoke DLL until process exit. Do not mask a real test
+    # exception with an attempt to remove the loaded native fixture.
+    Get-ChildItem -LiteralPath $lab | Where-Object { $_.Name -ne 'sqlite3.dll' } | Remove-Item -Recurse -Force
+}
