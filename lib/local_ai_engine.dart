@@ -1788,6 +1788,17 @@ class AiEngineLoadFailure implements Exception {
   String toString() => message;
 }
 
+/// Keep the established engine failure boundary while exposing an exact IA-32
+/// budget reason. Existing callers still catch AiEngineLoadFailure.
+class AiContextBudgetFailure extends AiEngineLoadFailure implements ExecutionBudgetFailure {
+  const AiContextBudgetFailure(super.message);
+  @override
+  String get detail=>message;
+  @override
+  bool get measured=>true;
+}
+
+
 typedef AiProcessLauncher =
     Future<Process> Function(
       String executable,
@@ -2945,7 +2956,7 @@ class LocalAiEngine
     final promptTokens = await _promptTokenCount(session, messages);
     final available = session.context - promptTokens - 32;
     if (available < 64) {
-      throw ExecutionBudgetFailure(
+      throw AiContextBudgetFailure(
         'الطلب أكبر من السياق الفعلي (${session.context} رمزًا، والمطالبة $promptTokens). لم يُحذف نصك. اختصر الطلب/المرفقات أو استخدم سياقًا أكبر فقط إن كانت الذاكرة تكفي. البحث الطويل يُكتب على دفعات.',
       );
     }
