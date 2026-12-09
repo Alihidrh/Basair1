@@ -1,6 +1,7 @@
 // Real engine adapter + fake loopback server/files. No real model quality claim.
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:albaynat_true_rebuild/ai_generic_activation.dart';
 import 'package:albaynat_true_rebuild/ai_model_identity.dart';
@@ -35,10 +36,10 @@ void main() {
       '.test-data',
     ).absolute.createTemp('execution_runtime_');
     weights = await File(
-      '${folder.path}/weights.gguf',
+      p.join(folder.path, 'weights.gguf'),
     ).writeAsString('GGUF synthetic only');
     exe = await File(
-      '${folder.path}/engine.exe',
+      p.join(folder.path, 'engine.exe'),
     ).writeAsString('synthetic engine');
     final identity = await hashModelWeights([
       weights.path,
@@ -144,9 +145,12 @@ void main() {
           expect(loaded['contextActual'], null);
           expect(loaded['contextConfigured'], 4096);
           expect(loaded['engineVersion'], null);
-          expect(e.diagnosticReport(),contains('السياق المهيأ chat: 4096'));
-          expect(e.diagnosticReport(),contains('السياق الذي أبلغه المحرك: غير متاح'));
-          expect(e.diagnosticReport(),isNot(contains('السياق الفعلي chat:')));
+          expect(e.diagnosticReport(), contains('السياق المهيأ chat: 4096'));
+          expect(
+            e.diagnosticReport(),
+            contains('السياق الذي أبلغه المحرك: غير متاح'),
+          );
+          expect(e.diagnosticReport(), isNot(contains('السياق الفعلي chat:')));
         } finally {
           await e.stop();
           await sub.cancel();
