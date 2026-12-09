@@ -9,6 +9,11 @@ $passed=0
 function Check([string]$Name,[scriptblock]$Body) { & $Body; $script:passed++; Write-Host "PASS $Name" }
 function Reject([scriptblock]$Body) { $rejected=$false; try { & $Body | Out-Null } catch { $rejected=$true }; if (-not $rejected) { throw 'Expected rejection' } }
 function Read-JsonTest($Value) { $Value | ConvertTo-Json -Depth 40 | ConvertFrom-Json }
+function Shared-Hash([string]$Path) {
+    $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($stream)) } finally { $sha.Dispose(); $stream.Dispose() }
+}
 try {
     Check 'PowerShell 5 parser validates every kit script' {
         foreach ($p in Get-ChildItem (Join-Path $root 'tools/baseline') -Filter '*.ps1') {
@@ -87,7 +92,7 @@ public static class KitFixture {
 '@
     $source=Join-Path $lab 'المكتبة الأصلية.sqlite'; $handle=[KitFixture]::Create($source)
     try {
-        $before=(Get-FileHash -LiteralPath $source).Hash; $walBefore=(Get-FileHash -LiteralPath "$source-wal").Hash
+        $before=Shared-Hash $source; $walBefore=Shared-Hash "$source-wal"
         $target=Join-Path $lab 'نسخة آمنة/basair.sqlite'
         Check 'consistent SQLite backup includes committed WAL, Arabic paths and body' {
             [BasairSnapshot]::Copy($source,$target)
@@ -95,7 +100,7 @@ public static class KitFixture {
             if ((Library-Identity $target).indexedModelIds[0] -ne 'qwen3-embedding-0.6b-q8_0-1024-chunk650-v1') { throw 'Index changed' }
         }
         Check 'snapshot leaves source database and WAL byte-identical' {
-            if ((Get-FileHash -LiteralPath $source).Hash -ne $before -or (Get-FileHash -LiteralPath "$source-wal").Hash -ne $walBefore) { throw 'Original modified' }
+            if ((Shared-Hash $source) -ne $before -or (Shared-Hash "$source-wal") -ne $walBefore) { throw 'Original modified' }
         }
         Check 'existing snapshot never overwritten' { Reject { [BasairSnapshot]::Copy($source,$target) } }
         Check 'collection SQL cannot write even to test snapshot' { Reject { [BasairSnapshot]::Query($target,"DELETE FROM segments") } }
