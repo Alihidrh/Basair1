@@ -2272,7 +2272,7 @@ class LocalAiEngine
     ...stages,
     ...failedLoads,
     for (final e in _sessions.entries)
-      'السياق الفعلي ${e.key}: ${e.value.context}',
+      'السياق المهيأ ${e.key}: ${e.value.context}؛ السياق الذي أبلغه المحرك: ${e.value.reportedContext??'غير متاح'}',
     for (final entry in _sessions.entries) ...[
       '${entry.key}: ${entry.value.exit == null ? 'عملية تعمل' : 'توقفت'}؛ ${entry.value.hardware.isEmpty ? 'لم يؤكد السجل عدد طبقات GPU' : entry.value.hardware}',
       ...entry.value.safeLog,
@@ -2646,7 +2646,7 @@ class LocalAiEngine
         _EngineSession? session;
         try {
           stage(
-            'تحميل $role عبر $mode؛ سياق فعلي ${plan.context}${plan.safe ? '؛ ذاكرة آمنة دون CPU_REPACK' : ''}. طول البحث مستقل عن حجم السياق.',
+            'تحميل $role عبر $mode؛ سياق مهيأ ${plan.context}${plan.safe ? '؛ ذاكرة آمنة دون CPU_REPACK' : ''}. طول البحث مستقل عن حجم السياق.',
           );
           final loadWatch=Stopwatch()..start();
           final process = await launchProcess(
@@ -2658,7 +2658,7 @@ class LocalAiEngine
           session = _EngineSession(process, port, token, plan.context);
           session.execution={'backendRole':role,'modelPath':model,'enginePath':executable,'verifiedWeightsIdentity':_actualWeightIds[role],
             'engineFilesIdentity':_runtimeBundles.where((b)=>b.executable==executable).firstOrNull?.id,
-            'contextRequested':options.context,'contextActual':plan.context,
+            'contextRequested':options.context,'contextConfigured':plan.context,
             'settingsActual':{'threads':options.effectiveThreads,'context':plan.context,
               'safeLoad':plan.safe,'accelerationAttempt':mode,'gpuAllocation':null}};
           _observed('load_started',_actual(session));

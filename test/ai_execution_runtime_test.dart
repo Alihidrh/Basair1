@@ -144,6 +144,9 @@ void main() {
           expect(loaded['contextActual'], null);
           expect(loaded['contextConfigured'], 4096);
           expect(loaded['engineVersion'], null);
+          expect(e.diagnosticReport(),contains('السياق المهيأ chat: 4096'));
+          expect(e.diagnosticReport(),contains('السياق الذي أبلغه المحرك: غير متاح'));
+          expect(e.diagnosticReport(),isNot(contains('السياق الفعلي chat:')));
         } finally {
           await e.stop();
           await sub.cancel();
