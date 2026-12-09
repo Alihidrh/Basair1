@@ -16,6 +16,7 @@ on:
       - pubspec.yaml
       - pubspec.lock
       - dart_test.yaml
+      - .gitattributes
       - tools/build_windows.ps1
       - tools/verify_windows_release.ps1
       - tests/check_windows_release.ps1
@@ -40,6 +41,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Validate original specification bytes before SDK setup
+        run: |
+          $originalHash = (Get-FileHash docs/Basair_Final_Development_Prompt_AR_v2.txt -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($originalHash -ne 'd3bb14f58b589b46e89590c134071ae593683a3e510e8c8c084ba07089aa1b8c') {
+            throw 'Original development specification hash changed before build'
+          }
+          Write-Host "Original specification SHA256: $originalHash"
 
       - name: Install the development SDK version
         uses: subosito/flutter-action@v2
