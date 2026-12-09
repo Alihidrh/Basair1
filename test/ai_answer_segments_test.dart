@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:albaynat_true_rebuild/ai_answer_review.dart';
 
 import 'package:albaynat_true_rebuild/ai_answer_segments.dart';
 import 'package:albaynat_true_rebuild/ai_fidelity_policy.dart';
@@ -367,7 +368,7 @@ void main() {
         supplementary: supp ?? const SupplementaryConfig(),
         synthesis: synth ? cfg2 : null,
         progress: progress,
-        structuredAnswers: structured);
+        structuredAnswers: structured,review:structured?const AnswerReviewConfig(maxCorrections:0):null);
 
     String answerJson() => json([
           {'kind': 'quote', 'text': 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة', 'refs': [1]},
@@ -380,7 +381,7 @@ void main() {
       final ai = PipeAi(finalText: answerJson());
       final p = PipelineProgress()..start('reasoning');
       final reply = await svc(ai, progress: p).answer(qc, mode: 'reasoning');
-      expect(reply.state, AnswerState.complete);
+      expect(reply.state, AnswerState.complete,reason:reply.text);
       expect(reply.structured!.documented, isTrue);
       expect(reply.structured!.segments.map((s) => s.kind), SegmentKind.values.length == 4 ? [SegmentKind.quote, SegmentKind.bridge, SegmentKind.paraphrase, SegmentKind.inference] : []);
       for (final s in reply.structured!.segments) {
@@ -459,7 +460,7 @@ void main() {
       final raw = answerJson();
       final organized = PipeAi(finalText: raw);
       final ok = await svc(organized, fidelity: FidelityPolicy.organized).answer(qc, mode: 'reasoning');
-      expect(ok.state, AnswerState.complete);
+      expect(ok.state, AnswerState.complete,reason:ok.text);
       final faithful = PipeAi(finalText: raw);
       final progress = PipelineProgress()..start('reasoning');
       final refused = await svc(faithful, fidelity: FidelityPolicy.faithful, progress: progress).answer(qc, mode: 'reasoning');
@@ -506,11 +507,11 @@ void main() {
       expect(sem.structured, isNull);
     });
 
-    test('14b analysis with the flag OFF (the default of the service) keeps the IA-27 free-text behaviour exactly', () async {
+    test('14b raw analysis preserves its text but remains partial without semantic review', () async {
       final ai = PipeAi(); // 'تحليل موثق [1]'
       final reply = await svc(ai, structured: false, synth: true, supp: const SupplementaryConfig()).answer(qc, mode: 'reasoning');
       expect(reply.structured, isNull);
-      expect(reply.state, AnswerState.complete);
+      expect(reply.state, AnswerState.partial,reason:'numeric checks alone do not approve research');
       expect(reply.text, contains('تحليل موثق [1]'));
       expect(ai.finalPrompts.single.first['content'], contains('استشهد فقط بأرقام'));
     });

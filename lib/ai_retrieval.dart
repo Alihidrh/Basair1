@@ -1,3 +1,4 @@
+import 'ai_source.dart' show paragraphDigest;
 import 'ai_rerank_cache.dart';
 import 'dart:math' as math;
 import 'dart:isolate';
@@ -24,7 +25,9 @@ double lexicalRelevance(String query,String title,String body) {
   final phrase=normalizeArabic(query).trim();
   return coverage*2+terms.where(titles.contains).length/terms.length+(phrase.length>3&&normalizeArabic(body).contains(phrase)?1:0);
 }
+// Historical IA-01 draft key only; never use it to resolve a citation.
 String sourceKey(AiSource s)=>'${s.documentId}\u0000${s.sequence}';
+String evidenceSourceKey(AiSource s)=>s.segmentId==null?'${sourceKey(s)}\u0000${paragraphDigest(s.body)}':'row:${s.segmentId}';
 
 /// Bounded lexical scan plus exact vector candidates, fused and reranked without
 /// extra model loads. Original cosine scores remain cosine, never probabilities.
@@ -51,19 +54,19 @@ Future<List<AiSource>> retrieveEvidence(LocalAiStore store,String query,{
   if((await store.db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value']!=revision)throw StateError('تغيرت المكتبة أثناء البحث؛ أعد المحاولة');
   final sources=<String,AiSource>{},scores=<String,double>{},cosines=<String,double>{};
   for(var i=0;i<semantic.length;i++) {
-    final s=semantic[i],key=sourceKey(s);cosines[key]=s.score;
+    final s=semantic[i],key=evidenceSourceKey(s);cosines[key]=s.score;
     if(s.score<options.minSimilarity&&lexicalRelevance(query,s.title,s.body)==0)continue;
     sources[key]=s;scores[key]=1/(60+i)+.015*lexicalRelevance(query,s.title,s.body)+.01*s.score;
   }
   for(var i=0;i<lexical.length;i++) {
-    final s=lexical[i].source,key=sourceKey(s);
+    final s=lexical[i].source,key=evidenceSourceKey(s);
     // Use the best lexical chunk when semantic retrieval picked another part.
-    if(!sources.containsKey(key)||lexicalRelevance(query,sources[key]!.title,sources[key]!.body)<lexical[i].rank)sources[key]=AiSource(documentId:s.documentId,sequence:s.sequence,title:s.title,body:s.body,date:s.date,score:sources[key]?.body==s.body?(cosines[key]??0):0);
+    if(!sources.containsKey(key)||lexicalRelevance(query,sources[key]!.title,sources[key]!.body)<lexical[i].rank)sources[key]=AiSource(segmentId:s.segmentId,documentId:s.documentId,sequence:s.sequence,title:s.title,body:s.body,date:s.date,score:sources[key]?.body==s.body?(cosines[key]??0):0);
     scores[key]=(scores[key]??0)+1/(60+i)+.015*lexical[i].rank;
   }
-  final ftsHits={for(final hit in await _scorePageInBackground(fts,query,budget))sourceKey(hit.source):hit.source};
+  final ftsHits={for(final hit in await _scorePageInBackground(fts,query,budget))evidenceSourceKey(hit.source):hit.source};
   for(var i=0;i<fts.length;i++) {
-    final key='${fts[i]['document_id']}\u0000${fts[i]['sequence']}';
+    final key='row:${fts[i]['id']}';
     final s=ftsHits[key];if(s==null)continue;
     sources.putIfAbsent(key,()=>s);
     scores[key]=(scores[key]??0)+1/(60+i);
@@ -86,12 +89,12 @@ List<({AiSource source,double rank})> _scorePage(List<Map<String,Object?>> rows,
   final lexical=<({AiSource source,double rank})>[];
     for(final r in rows) {
       final parts=semanticChunks(r['body'] as String);
-      double best=0;String bestBody='';
+      double best=0;
       for(final part in parts) {
         final score=lexicalRelevance(query,r['title'] as String,part);
-        if(score>best){best=score;bestBody=part;}
+        if(score>best){best=score;}
       }
-      if(best>0)lexical.add((source:AiSource(documentId:r['document_id'] as String,sequence:r['sequence'] as String,title:r['title'] as String,body:bestBody,date:r['date_text'] as String,score:0),rank:best));
+      if(best>0)lexical.add((source:AiSource(segmentId:r['id'] as int,documentId:r['document_id'] as String,sequence:r['sequence'] as String,title:r['title'] as String,body:r['body'] as String,date:r['date_text'] as String,score:0),rank:best));
     }
   lexical.sort((a,b)=>b.rank.compareTo(a.rank));
   return lexical.take(budget).toList();

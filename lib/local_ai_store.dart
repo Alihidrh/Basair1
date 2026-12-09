@@ -215,7 +215,7 @@ class LocalAiStore {
     var after=begin['after'] as int,loaded=0;
     if(begin['complete']!=true){while(true) {
       if(cancelled?.call()==true)throw StateError('أُوقف البحث الدلالي');
-      final rows=await db.rawQuery('''SELECT v.id,v.vector,s.document_id,s.sequence FROM ai_vectors v
+      final rows=await db.rawQuery('''SELECT v.id,v.vector,s.id AS segment_id,s.document_id,s.sequence FROM ai_vectors v
         JOIN ai_indexed a ON a.segment_id=v.segment_id JOIN segments s ON s.id=a.segment_id
         WHERE v.id>? AND a.model=? ORDER BY v.id LIMIT 512''',[after,semanticModelId]);
       if(rows.isEmpty)break;
@@ -223,7 +223,7 @@ class LocalAiStore {
       for(final row in rows){
         final data=row['vector'] as Uint8List;
         if(data.length!=4096)throw const FormatException('أبعاد الفهرس تالفة؛ أعد الفهرسة');
-        ids.add(row['id'] as int);keys.add(jsonEncode([row['document_id'],row['sequence']]));vectors.add(data);
+        ids.add(row['id'] as int);keys.add(jsonEncode([row['document_id'],row['sequence'],row['segment_id']]));vectors.add(data);
       }
       await _worker.request({'op':'page','ids':ids,'keys':keys,'vectors':TransferableTypedData.fromList([vectors.takeBytes()])});
       loaded+=rows.length;after=rows.last['id'] as int;
@@ -235,12 +235,12 @@ class LocalAiStore {
     final winners=(end['results'] as List).cast<Map>();
     lastSearchInfo='بحث متجهي ${timer.elapsedMilliseconds} ms؛ قرئت $loaded متجهات من SQLite؛ cache ${end['cachedBytes']} بايت';
     if(winners.isEmpty)return [];
-    final rows=await db.rawQuery('''SELECT v.id,v.body,s.document_id,s.sequence,d.title,d.date_text FROM ai_vectors v
+    final rows=await db.rawQuery('''SELECT v.id,s.id AS segment_id,s.body,s.document_id,s.sequence,d.title,d.date_text FROM ai_vectors v
       JOIN segments s ON s.id=v.segment_id JOIN documents d ON d.id=s.document_id
       WHERE v.id IN (${List.filled(winners.length,'?').join(',')})''',winners.map((w)=>w['id']).toList());
     final byId={for(final row in rows)row['id']:row};
     return [for(final winner in winners)if(byId.containsKey(winner['id']))
-      AiSource(documentId:byId[winner['id']]!['document_id'] as String,sequence:byId[winner['id']]!['sequence'] as String,
+      AiSource(segmentId:byId[winner['id']]!['segment_id'] as int,documentId:byId[winner['id']]!['document_id'] as String,sequence:byId[winner['id']]!['sequence'] as String,
         title:byId[winner['id']]!['title'] as String,body:byId[winner['id']]!['body'] as String,
         date:byId[winner['id']]!['date_text'] as String,score:(winner['score'] as num).toDouble())];
   }

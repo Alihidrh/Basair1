@@ -32,6 +32,7 @@ class AnswerSegmentsView extends StatelessWidget {
   Widget build(BuildContext context) {
     if (answer.failure != null || answer.segments.isEmpty) return undocumentedBanner(answer.failure);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, key: const Key('answer-segments'), children: [
+      if(answer.assessment!=null)Text('تقدير نموذج المراجعة — ليس شهادة قطعية للأمانة الدلالية. سياسة اللغة: ${answer.assessment!['languagePolicyVersion']??'غير محفوظة'}',key:const Key('semantic-review-not-certification')),
       for (final s in answer.segments) segment(s),
     ]);
   }
@@ -84,10 +85,10 @@ class AnswerSegmentsView extends StatelessWidget {
               ActionChip(
                 key: Key('seg-ref-${s.index}-${r.number}'),
                 visualDensity: VisualDensity.compact,
-                tooltip: 'فتح الفقرة الأصلية',
+                tooltip: r.segmentId==null?'مرجع قديم؛ تفحص الهوية قبل الفتح':'فحص وفتح صف الفقرة الأصلي وبصمته',
                 avatar: const Icon(Icons.menu_book_outlined, size: 15),
                 label: Text('[${r.number}] ${r.title} — فقرة ${r.sequence}', style: const TextStyle(fontSize: 12)),
-                onPressed: onOpen == null ? null : () => onOpen!(r.resolve(sources)),
+                onPressed: onOpen == null ? null : () {final target=r.resolve(sources);onOpen!(s.kind==SegmentKind.quote?AiSource.fromJson({...target.toJson(),'quoteText':s.text}):target);},
               ),
           ]),
         ],

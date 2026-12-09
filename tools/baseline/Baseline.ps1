@@ -51,7 +51,7 @@ function Prepare-Test {
 function Capture-Private([string]$Out) {
     $db=Join-Path $Root 'profile/Basair/basair.sqlite'
     Initialize-Snapshot (Join-Path $Root 'app')
-    $allowed=@('ai_sessions','ai_messages','ai_reader_runs','ai_reader_marks','ai_synthesis_stages','ai_supplementary_queries','ai_execution_tasks','ai_execution_events','ai_execution_artifacts','ai_execution_artifact_history','ai_rerank_batches')
+    $allowed=@('ai_sessions','ai_messages','ai_reader_runs','ai_reader_marks','ai_synthesis_stages','ai_supplementary_queries','ai_execution_tasks','ai_execution_events','ai_execution_artifacts','ai_execution_artifact_history','ai_rerank_batches','ai_language_policies','ai_term_candidates')
     $tables=@([BasairSnapshot]::Query($db,"SELECT name FROM sqlite_master WHERE type='table'") | ForEach-Object { $_['name'] })
     $raw=[ordered]@{schema='basair-existing-checkpoints/1';scope='Entire isolated test profile; local private evidence, not just latest run';tables=@{};settings=@();originalReadBodies=@()}
     foreach ($table in $allowed) { if ($table -in $tables) { $raw.tables[$table]=@([BasairSnapshot]::Query($db,"SELECT * FROM $table")) } }
@@ -59,7 +59,7 @@ function Capture-Private([string]$Out) {
     if ('local_meta' -in $tables) {
         # Explicit local configuration allowlist; avoid environment endpoints,
         # update credentials and unrelated original user preferences.
-        $raw.settings=@([BasairSnapshot]::Query($db,"SELECT key,value FROM local_meta WHERE key IN ('ai_performance','ai_acceleration','ai_jais_model','ai_local_paths_v1','ai_pipeline_v1','ai_operation_mode_v1','ai_model_registry_v1','ai_generic_chat_v1')"))
+        $raw.settings=@([BasairSnapshot]::Query($db,"SELECT key,value FROM local_meta WHERE key IN ('ai_performance','ai_acceleration','ai_jais_model','ai_local_paths_v1','ai_pipeline_v1','ai_operation_mode_v1','ai_model_registry_v1','ai_generic_chat_v1','ai_library_identity_v1','ai_library_language_active_v1','ai_term_candidate_cursor_v1','ai_run_profiles_x4_v1')"))
     }
     Save-Json $raw (Join-Path $Out 'private-existing-evidence.json')
     Save-Json (Library-Identity $db) (Join-Path $Out 'library-after.json')

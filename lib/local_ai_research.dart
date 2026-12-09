@@ -1,3 +1,5 @@
+import 'ai_candidate_pool.dart' show headingClassSql;
+import 'ai_evidence_identity.dart';
 import 'dart:convert';
 import 'ai_scope.dart';
 import 'ai_retrieval.dart';
@@ -229,7 +231,7 @@ class LocalAiResearch {
     final refs = await sources(job);
     final bibliography = [
       for (var i = 0; i < refs.length; i++)
-        '[${i + 1}] ${refs[i].title} — فقرة ${refs[i].sequence}',
+        '[${i + 1}] ${refs[i].referenceDescription}',
     ].join('\n');
     return ResearchResult(
       job,
@@ -440,13 +442,13 @@ class LocalAiResearch {
       for(final id in pool) {
         await _check(snapshot);
         final row=(await db.rawQuery('SELECT s.document_id,s.sequence,s.body,d.title,d.date_text FROM segments s JOIN documents d ON d.id=s.document_id WHERE s.id=?',[id])).single;
-        final source=AiSource(documentId:row['document_id'] as String,sequence:row['sequence'] as String,body:row['body'] as String,title:row['title'] as String,date:row['date_text'] as String,score:0);
-        evidence.add(source);idsByKey[sourceKey(source)]=id;
+        final source=AiSource(segmentId:id,documentId:row['document_id'] as String,sequence:row['sequence'] as String,body:row['body'] as String,title:row['title'] as String,date:row['date_text'] as String,score:0);
+        evidence.add(source);idsByKey[evidenceSourceKey(source)]=id;
       }
       onStatus?.call('إعادة ترتيب ${evidence.length} مرشحًا محليًا للبحث الموسع؛ ليس استقصاءً شاملًا');
       final ordered=await rerankEvidence(backend,topic,evidence,cancelled:(){checkCancelled?.call();return false;});
       await _check(snapshot);
-      sorted=[for(final source in ordered)idsByKey[sourceKey(source)]!];
+      sorted=[for(final source in ordered)idsByKey[evidenceSourceKey(source)]!];
     }
     // Round-robin documents: prevent one long material monopolizing the union.
     final groups = <String, List<int>>{};
@@ -540,7 +542,12 @@ class LocalAiResearch {
     String topic,
     int snapshot,
   ) async {
+    if((await db.rawQuery('SELECT 1 FROM segments s WHERE s.id=? AND ${headingClassSql('s','t')}',[row['id']])).isNotEmpty)return;
     final pieces = semanticChunks(row['body'] as String, size: 900, overlap: 0);
+    final original=(await EvidenceIdentityStore(db).capture([AiSource(
+        segmentId:row['id'] as int,documentId:row['document_id'] as String,sequence:row['sequence'] as String,
+        title:row['title'] as String,date:row['date_text'] as String,body:row['body'] as String,score:0)])).single;
+
     for (var part = 0; part < pieces.length; part++) {
       await _check(snapshot);
       if ((await db.query(
@@ -572,14 +579,7 @@ class LocalAiResearch {
       }
       // Citations are assigned by this application, never accepted from extraction.
       note = note.replaceAll(RegExp(r'\[\d+\]'), '');
-      final source = AiSource(
-        documentId: row['document_id'] as String,
-        sequence: row['sequence'] as String,
-        title: row['title'] as String,
-        body: pieces[part],
-        date: row['date_text'] as String,
-        score: 0,
-      );
+      final source=AiSource.fromJson({...original.toJson(),'body':pieces[part],'bodyIsExcerpt':pieces[part]!=original.body});
       await db.transaction((tx) async {
         checkCancelled?.call();
         if ((await tx.rawQuery(
@@ -904,7 +904,7 @@ class LocalAiResearch {
     final refs = await sources(job);
     final bibliography = [
       for (var i = 0; i < refs.length; i++)
-        '[${i + 1}] ${refs[i].title} — ${refs[i].date} — فقرة ${refs[i].sequence}',
+        '[${i + 1}] ${refs[i].referenceDescription}',
     ].join('\n');
     final body = sections.join('\n\n');
     final words = researchWordCount(body);

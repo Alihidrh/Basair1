@@ -1,3 +1,4 @@
+import 'support/semantic_review_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -143,7 +144,7 @@ class ReviewPipe extends PipeAi {
     if (text.contains('<answer_review_data>')) {
       reviews++;
       await onReview?.call();
-      return verdict;
+      return semanticReviewFixture(messages,verdict:verdict);
     }
     if (text.contains('<answer_correction_data>')) {
       repairs++;

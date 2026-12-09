@@ -98,7 +98,7 @@ class Candidate {
   String get key => '$documentId\u0000$sequence';
   bool foundBy(String method) => findings.any((f) => f.method == method);
 
-  AiSource toSource() => AiSource(documentId: documentId, sequence: sequence, title: title, body: body, score: cosine ?? 0, date: date);
+  AiSource toSource() => AiSource(segmentId:segmentId,documentId: documentId, sequence: sequence, title: title, body: body, score: cosine ?? 0, date: date);
   Map<String, Object?> toJson() => {
         'segmentId': segmentId,
         'documentId': documentId,
@@ -837,10 +837,9 @@ Future<PassageContext> passageContext(LocalAiStore store, Candidate candidate, {
       'FROM segments s WHERE s.document_id=? ORDER BY CAST(s.sequence AS INTEGER),s.id',
       [candidate.documentId]);
   final bodies = <Map<String, Object?>>[];
-  final seenSeq = <String>{};
+  final seenIds = <int>{};
   var heading = '', at = -1;
   for (final r in rows) {
-    final seq = r['sequence'] as String;
     if ((r['is_heading'] as int) == 1) {
       if (at < 0) {
         final h = headingText(r['body'] as String);
@@ -848,8 +847,8 @@ Future<PassageContext> passageContext(LocalAiStore store, Candidate candidate, {
       }
       continue;
     }
-    if (!seenSeq.add(seq)) continue;
-    if (seq == candidate.sequence) at = bodies.length;
+    if (!seenIds.add(r['id'] as int)) continue;
+    if (r['id'] == candidate.segmentId) at = bodies.length;
     bodies.add(r);
   }
   if (at < 0) return PassageContext(heading: heading, neighbors: const []);

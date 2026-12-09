@@ -1,3 +1,4 @@
+import 'ai_citation_view.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:file_selector/file_selector.dart';
@@ -68,7 +69,7 @@ class _LegacyHomeState extends State<LegacyHome> {
   }
   Future<void> openAi() async {
     final next=await Navigator.of(context).push<int>(MaterialPageRoute<int>(builder:(ctx)=>LocalAiPage(library:widget.store,
-      onNavigate:(index)=>Navigator.of(ctx).pop(index),onOpenSource:(source)=>openDocument(source.documentId,sequence:source.sequence))));
+      onNavigate:(index)=>Navigator.of(ctx).pop(index),onOpenSource:(source)=>openLibraryCitation(context,widget.store.db,source))));
     if(mounted&&next!=null&&next!=2)await navigate(BasairNavigation.pages[next]);
   }
   Future<void> openDocument(String id,{String sequence=''}) async {

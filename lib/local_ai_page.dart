@@ -1,3 +1,4 @@
+import 'ai_library_language_page.dart';
 import 'ai_role_runtime.dart';
 import 'dart:async';
 import 'dart:io';
@@ -416,6 +417,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       SimpleDialogOption(key:const Key('ai-environment-center'),onPressed:()=>Navigator.pop(ctx,'environment'),child:const Text('مركز النماذج والمحركات — البيئة وOllama الاختياري')),
       SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
       SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
+      SimpleDialogOption(key:const Key('ai-library-language'),onPressed:()=>Navigator.pop(ctx,'library-language'),child:const Text('هوية المكتبة ولغتها ومعجمها')),
       SimpleDialogOption(key:const Key('ai-operation-modes'),onPressed:()=>Navigator.pop(ctx,'operation'),child:const Text('أوضاع التشغيل وإسناد النماذج — دون تحميل أو تغيير الفهرس')),
       SimpleDialogOption(key:const Key('ai-pipeline-settings'),onPressed:()=>Navigator.pop(ctx,'pipeline'),child:const Text('مسار التحليل والمقارنة — البحث التكميلي والتركيب')),
       SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('هوية المحركات وإصداراتها الفعلية — فحص اختياري')),
@@ -441,6 +443,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(mounted)await checkRecovery();
       return;
     }
+    if(choice=='library-language'){await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LibraryLanguagePage(db:widget.library.db)));return;}
     if(choice=='operation') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiOperationPage(db:widget.library.db,activeIndexId:semanticModelId,backend:engine,options:options)));
       return;

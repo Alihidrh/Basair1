@@ -23,17 +23,14 @@ final _headingLine = RegExp(r'(?:^|\n)[\s\u200b-\u200f\ufeff]*#');
 final _wordStart = RegExp('^$_wordChar', unicode: true);
 final _wordEnd = RegExp('$_wordChar\$', unicode: true);
 
-bool _literalInParagraph(String quote, String body) {
-  if (!_hasWord.hasMatch(quote)) return false;
-  // Compare the original code points: no case folding, spelling replacement,
-  // diacritic stripping or whitespace normalization for a literal quotation.
-  final start = _wordStart.hasMatch(quote) ? r'(?:^|[^\p{L}\p{M}\p{N}])' : '';
-  final end = _wordEnd.hasMatch(quote) ? r'(?=$|[^\p{L}\p{M}\p{N}])' : '';
-  return RegExp(
-    '$start${RegExp.escape(quote)}$end',
-    unicode: true,
-  ).hasMatch(body);
+List<({int start,int end})> literalQuoteRanges(String quote,String body) {
+  if(!_hasWord.hasMatch(quote))return const [];
+  final start=_wordStart.hasMatch(quote)?r'(?:^|[^\p{L}\p{M}\p{N}])':'';
+  final end=_wordEnd.hasMatch(quote)?r'(?=$|[^\p{L}\p{M}\p{N}])':'';
+  return [for(final match in RegExp('$start${RegExp.escape(quote)}$end',unicode:true).allMatches(body))
+    (start:match.end-quote.length,end:match.end)];
 }
+({int start,int end})? literalQuoteRange(String quote,String body)=>literalQuoteRanges(quote,body).firstOrNull;
 
 String _searchForm(String text) => text
     .toLowerCase()
@@ -84,22 +81,29 @@ AnswerTextCheck verifyAnswerText(
   final low = <int>[];
   final verified = <AnswerSegment>[];
   for (final segment in answer.segments) {
-    void issue(SegmentFailureCode code, String detail,{int? reference}) =>
-        issues.add(SegmentFailure(code, detail, segment: segment.index,reference:reference));
+    void issue(SegmentFailureCode code, String detail, {int? reference}) =>
+        issues.add(
+          SegmentFailure(
+            code,
+            detail,
+            segment: segment.index,
+            reference: reference,
+          ),
+        );
     final bodies = <String>[];
     var unresolved = false;
     for (final ref in segment.refs) {
       final n = ref.number;
       final source = n >= 1 && n <= sources.length ? sources[n - 1] : null;
       if (source == null ||
-          source.documentId != ref.documentId ||
-          source.sequence != ref.sequence ||
+          !ref.matches(source) ||
           source.body.trim().isEmpty ||
           _headingLine.hasMatch(source.body)) {
         unresolved = true;
         issue(
           SegmentFailureCode.unknownRef,
-          'لم يتاح متن الفقرة الأصلية للمرجع [$n] أو لم تتطابق هويته',reference:n,
+          'لم يتاح متن الفقرة الأصلية للمرجع [$n] أو لم تتطابق هويته',
+          reference: n,
         );
         continue;
       }
@@ -107,16 +111,24 @@ AnswerTextCheck verifyAnswerText(
     }
 
     var quoteMatched = false;
+    var verifiedRefs = segment.refs;
     switch (segment.kind) {
       case SegmentKind.quote:
         if (!unresolved &&
             bodies.length == 1 &&
-            _literalInParagraph(segment.text, bodies.single)) {
+            literalQuoteRange(segment.text, bodies.single) != null) {
           quoteMatched = true;
+          final ranges=literalQuoteRanges(segment.text,bodies.single);
+          final ref=segment.refs.single;
+          if(ranges.length==1){final range=ranges.single;verifiedRefs=[ref.withRange(range.start,range.end)];}
+          else {final stored=ref.toJson()..remove('quoteStart')..remove('quoteEnd');verifiedRefs=[SegmentRef.fromJson(stored)];}
         } else if (!unresolved) {
           issue(
             SegmentFailureCode.quoteMismatch,
-            'لم يطابق الاقتباس متن الفقرة المحددة حرفيًا',reference:segment.refs.length==1?segment.refs.single.number:null,
+            'لم يطابق الاقتباس متن الفقرة المحددة حرفيًا',
+            reference: segment.refs.length == 1
+                ? segment.refs.single.number
+                : null,
           );
         }
       case SegmentKind.paraphrase:
@@ -163,7 +175,7 @@ AnswerTextCheck verifyAnswerText(
         index: segment.index,
         kind: segment.kind,
         text: segment.text,
-        refs: segment.refs,
+        refs: verifiedRefs,
         quoteMatched: quoteMatched,
       ),
     );
@@ -173,6 +185,7 @@ AnswerTextCheck verifyAnswerText(
       lead: answer.lead,
       segments: List.unmodifiable(verified),
       failure: answer.failure,
+      assessment: answer.assessment,
     ),
     failures: List.unmodifiable(issues),
     lowCoverage: List.unmodifiable(low),

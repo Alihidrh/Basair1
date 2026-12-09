@@ -1,3 +1,4 @@
+import 'support/semantic_review_fixture.dart';
 import 'dart:async';
 import 'package:albaynat_true_rebuild/ai_answer_review.dart';
 import 'dart:convert';
@@ -77,7 +78,7 @@ class PipeAi extends FakeAi implements AiResearchBackend, AiAnalysisBackend {
     allPrompts.add(messages);
     final user = messages.last['content']!;
     if (user.contains('<answer_review_data>')) {
-      return '{"approved":true,"issues":[],"missingAxes":[]}';
+      return semanticReviewFixture(messages);
     }
     if (user.contains('<passages>')) {
       mapCalls++;
@@ -213,7 +214,7 @@ class ScriptedLlama extends FakeProcess {
           r.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
           final String text;
           if (user.contains('<answer_review_data>')) {
-            text = '{"approved":true,"issues":[],"missingAxes":[]}';
+            text = semanticReviewFixture(msgs);
           } else if (user.contains('<answer_correction_data>')) {
             final data = jsonDecode(user.split('<answer_correction_data>\n').last.split('\n</answer_correction_data>').first) as Map;
             final sources = data['sources'] as List;
@@ -337,9 +338,10 @@ void main() {
       expect(reply.sources.any((x) => x.body.contains('ضوضاء')), isFalse);
       expect(reply.coverage, contains('«الصدقة»: مغطى'));
       expect(reply.coverage, contains('لا يعني شمول المكتبة'));
-      expect(reply.state, AnswerState.complete, reason: 'every check passed: this is the only approved state');
-      expect(p.stateOf(StageId.verify), StageState.done);
-      expect(p.stateOf(StageId.result), StageState.done);
+      expect(reply.state, AnswerState.partial, reason: 'raw research without semantic review is preserved but never approved');
+      expect(jsonEncode(p.report()),contains('semantic_review_missing'));
+      expect(p.stateOf(StageId.verify), StageState.partial);
+      expect(p.stateOf(StageId.result), StageState.partial);
     });
 
     // ------------------------------------------------------------------ 3
@@ -664,13 +666,14 @@ void main() {
         return (reply: service.lastReply!, p: p, rows: rows, id: id!, ai: ai);
       }
 
-      test('C1 complete: stored as «assistant», no marker, result done', () async {
+      test('C1 raw research without semantic review is stored as assistant_partial and cannot be approved', () async {
         final r = await run(PipeAi(), 'reasoning', supp: const SupplementaryConfig());
-        expect(r.reply.state, AnswerState.complete);
-        expect(r.rows.map((e) => e['role']), ['user', 'assistant']);
-        expect(r.rows.last['content'], isNot(contains('[إجابة')));
-        expect(r.p.stateOf(StageId.result), StageState.done);
-        expect(r.p.stateOf(StageId.verify), StageState.done);
+        expect(r.reply.state, AnswerState.partial);
+        expect(r.rows.map((e) => e['role']), ['user', 'assistant_partial']);
+        expect(r.rows.last['content'], startsWith(AnswerState.partial.chatPrefix!));
+        expect(jsonEncode(r.p.report()),contains('semantic_review_missing'));
+        expect(r.p.stateOf(StageId.result), StageState.partial);
+        expect(r.p.stateOf(StageId.verify), StageState.partial);
       });
 
       test('C2 synthesis disabled: stored as «assistant_partial» with the partial marker and its sources', () async {
@@ -816,7 +819,7 @@ void main() {
         expect(ai2.finalPrompts.single.any((m) => m['content']!.contains('MARKER_PARTIAL')), isFalse);
 
         // An approved turn is stored as «assistant» (the role the chat history reads); a partial one is not.
-        final ok = await run(PipeAi(finalText: 'MARKER_APPROVED [1]'), 'reasoning', supp: const SupplementaryConfig());
+        final ok = await run(PipeAi(finalText: 'MARKER_APPROVED [1]'), 'chat', supp: const SupplementaryConfig());
         expect(ok.rows.last['role'], 'assistant');
         final snap = await store.chatSnapshot(ok.id);
         expect([for (final m in snap.messages) if (m['role'] == 'user' || m['role'] == 'assistant') m['role']], ['user', 'assistant']);
@@ -967,7 +970,8 @@ void main() {
       expect(ai2.mapCalls, lessThan(8));
       expect(reply.synthesis!.cancelled, isFalse);
       expect(reply.reading!.ledger.length, 8);
-      expect(p2.stateOf(StageId.result), StageState.done);
+      expect(p2.stateOf(StageId.result), StageState.partial);
+      expect(jsonEncode(p2.report()),contains('semantic_review_missing'));
       expect(p2.stage(StageId.read)!.detail, contains('دون إعادة قراءتها'));
     });
 
@@ -1005,7 +1009,8 @@ void main() {
       expect(result.reading!.ledger.length,8);
       expect(second.researchCalls,lessThan(first.researchCalls));
       expect(second.gapCalls,0,reason:'completed supplementary queries are replayed rather than proposed again');
-      expect(result.state,AnswerState.complete);
+      expect(result.state,AnswerState.partial);
+      expect(jsonEncode(resumed.executionReport),contains('semantic_review_missing'));
     });
 
     test('17 the library changed after the cancel: the stale resume is refused with an error, nothing is silently reused', () async {
@@ -1219,7 +1224,9 @@ void main() {
             expect(reply.sources.length, 6);
             expect(p.stateOf(StageId.understand), StageState.partial);
             expect([for (final s in p.stages) s.state].where((s) => s == StageState.pending), isEmpty, reason: 'every stage reached an outcome');
-            expect(p.stateOf(StageId.result), StageState.done);
+            expect(p.stateOf(StageId.result), StageState.partial);
+            expect(p.stateOf(StageId.verify),StageState.partial);
+            expect(jsonEncode(p.report()),contains('semantic_review_missing'));
           } finally {
             store?.closeSearch();
             await db?.close();
