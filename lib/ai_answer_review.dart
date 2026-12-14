@@ -248,7 +248,7 @@ Future<AnswerReviewResult> reviewAnswer({
       approved ? StageState.done : StageState.partial,
       '$stop؛ $corrections تصحيحًا؛ ${session.reused} خطوة مستعادة',
     );
-    if (corrections == 0) {
+    if (corrections == 0 && progress?.stateOf(StageId.correct) != StageState.done) {
       progress?.end(
         StageId.correct,
         StageState.skipped,

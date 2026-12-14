@@ -763,16 +763,16 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       'reviewIdentity':setup?.reviewIdentity,
       'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
     },resume:coordinator!.resumed||resumeReadingRun!=null,canReuse:(step){
-      final stage=step.startsWith('correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
+      final stage=step.startsWith('correction-')||step.contains('-correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
       final target=coordinator!.returnTarget;
       if(target!=null&&coordinator!.plan.affectedBy(target).contains(stage))return false;
       return coordinator!.componentReusable(StageId.answer)||(!coordinator!.resumed&&_executionIdentity==null&&resumeReadingRun!=null);
     },observe:(step){
-      final stage=step.startsWith('correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
+      final stage=step.startsWith('correction-')||step.contains('-correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
       final m=progress?.stage(stage)?.measurements??{};
       return {'finishReason':m['finishReason'],'languagePolicyVersion':m['activeLanguagePolicyVersion'],'effectiveLanguageFingerprint':m['effectiveLanguageFingerprint'],'originalExecution':{for(final k in ['verifiedWeightsIdentity','engineFilesIdentity','engineVersion','contextActual'])k:m[k]}};
     },onReuse:(step,metadata)async {
-      final stage=step.startsWith('correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
+      final stage=step.startsWith('correction-')||step.contains('-correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
       progress?.metric(stage,{'finishReason':metadata?['finishReason'],'checkpointObservation':true,'checkpointPolicyVersion':metadata?['languagePolicyVersion'],'originalExecution':metadata?['originalExecution']});
       if(backend is ExecutionIdentityBackend)await (backend as ExecutionIdentityBackend).validateExecutionIdentity();
       final op=setup?.operation,entry=setup?.operation?.of(ModelTask.review).entry;
@@ -832,16 +832,51 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
               if(progress?.stage(StageId.answer)?.measurements['finishReason']=='length')throw AnswerBatchFailure(i,'نفدت ميزانية التوليد قبل اكتمال الدفعة');
               return raw;
             }
-            final raw=reviewSession==null?await call():await reviewSession.step(step,batchMessages,call,()=>_check(epoch));
-            // A malformed part is never promoted; its raw checkpoint survives.
-            assembleAnswerBatches([raw],[batch],sources);
-            final checked=checkAnswerDraft(raw,sources,requireCitation:true,fidelity:fidelity,
-              languagePolicy:language,question:query);
-            if(checked.failure!=null)throw AnswerBatchFailure(i,checked.failure!.message);
+            var raw=reviewSession==null?await call():await reviewSession.step(step,batchMessages,call,()=>_check(epoch));
+            final seen=<String>{raw};
+            var corrections=0;
+            while(true) {
+              _check(epoch);
+              String? problem;
+              try {
+                // Raw failures remain checkpointed; only a valid part is promoted.
+                assembleAnswerBatches([raw],[batch],sources);
+                final checked=checkAnswerDraft(raw,sources,requireCitation:true,fidelity:fidelity,
+                  languagePolicy:language,question:query);
+                problem=checked.failure?.message;
+              } on AnswerBatchFailure catch(e) {problem=e.detail;}
+              if(problem==null)break;
+              if(corrections>=(review?.corrections??0))throw AnswerBatchFailure(i,problem);
+              final correctionMessages=[
+                {'role':'system','content':'صحح JSON المقاطع المنظمة لهذه الدفعة فقط. لا تستخدم إلا متون الفقرات المرقمة المرفقة. حافظ على أنواع المقاطع والإحالات الصحيحة، ولا تقتبس إلا حرفيًا. ${fidelity.answerRule}'},
+                {'role':'user','content':jsonEncode({
+                  'question':query,'axis':batch.axis,'failure':problem,'draft':raw,
+                  'sources':[for(final n in batch.numbers){'number':n,'body':sources[n-1].body}],
+                })},
+              ];
+              final correctionSize=measured?await (backend as AiTokenBudgetBackend).countPromptTokens(correctionMessages)
+                :(correctionMessages.map((m)=>m['content']!.length).fold<int>(0,(a,b)=>a+b)/1.5).ceil()+32;
+              _check(epoch);
+              if(correctionSize+options.analysisTokens+64>contextSize) {
+                throw AnswerBatchFailure(i,'لا يتسع سياق النموذج لتصحيح الدفعة كاملة؛ $problem');
+              }
+              progress?.begin(StageId.correct,'تصحيح الدفعة ${i+1} — المحاولة ${corrections+1}');
+              final correctionStep='draft-batch-$i-correction-${corrections+1}';
+              Future<String> correct()async=>_generate(correctionMessages,maxTokens:options.analysisTokens,
+                analysis:true,task:ModelTask.correct);
+              final next=reviewSession==null?await correct():await reviewSession.step(
+                correctionStep,correctionMessages,correct,()=>_check(epoch));
+              corrections++;
+              progress?.event('answer_batch_corrected',stage:StageId.correct,data:{
+                'batch':i+1,'attempt':corrections,'failure':problem,'semanticCoverageCertified':false});
+              progress?.end(StageId.correct,StageState.done,'حُفظت محاولة التصحيح؛ يلزم إعادة فحصها');
+              if(!seen.add(next))throw AnswerBatchFailure(i,'تكرر نص مسودة سابقة دون تقدم؛ $problem');
+              raw=next;
+            }
             parts.add(raw);
             progress?.event('answer_batch_completed',stage:StageId.answer,data:{
               'batch':i+1,'count':answerBatches.length,'axis':batch.axis,
-              'sourceNumbers':batch.numbers,'reused':reviewSession?.reused,
+              'sourceNumbers':batch.numbers,'corrections':corrections,'reused':reviewSession?.reused,
               'semanticCoverageCertified':false});
           }
           produced=assembleAnswerBatches(parts,answerBatches,sources);

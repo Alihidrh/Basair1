@@ -67,6 +67,29 @@ class _BatchAnswerAi extends PipeAi {
   }
 }
 
+class _CorrectingBatchAi extends _BatchAnswerAi {
+  bool firstBroken = false;
+  int repairs = 0;
+  @override
+  Future<String> completeAnalysis(List<Map<String, String>> messages,
+      {int maxTokens = 1024, void Function(String)? onText}) async {
+    final user = messages.last['content']!;
+    if (user.contains('اكتب مضامين هذا المحور') && !firstBroken) {
+      firstBroken = true;
+      return '{"segments":[';
+    }
+    if (user.startsWith('{') && user.contains('"failure"') && user.contains('"sources"')) {
+      repairs++;
+      final data = jsonDecode(user) as Map<String, dynamic>;
+      return json([
+        for (final source in data['sources'] as List)
+          {'kind': 'paraphrase', 'text': source['body'] as String, 'refs': [source['number'] as int]},
+      ]);
+    }
+    return super.completeAnalysis(messages, maxTokens: maxTokens, onText: onText);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -380,13 +403,13 @@ void main() {
       await root.delete(recursive: true);
     });
 
-    LocalAiService svc(PipeAi ai, {bool structured = true, bool batches = false, AiOptions? options, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
+    LocalAiService svc(PipeAi ai, {bool structured = true, bool batches = false, int corrections = 0, AiOptions? options, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
         options: options ?? AiOptions(fidelity: fidelity),
         readerSetup: () async => EvidenceReaderSetup(operation: localOp(), planQuestion: false, config: small),
         supplementary: supp ?? const SupplementaryConfig(),
         synthesis: synth ? cfg2 : null,
         progress: progress,
-        structuredAnswers: structured,enableBatchedAnswers:batches,review:structured?const AnswerReviewConfig(maxCorrections:0):null);
+        structuredAnswers: structured,enableBatchedAnswers:batches,review:structured?AnswerReviewConfig(maxCorrections:corrections):null);
 
     String answerJson() => json([
           {'kind': 'quote', 'text': 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة', 'refs': [1]},
@@ -405,6 +428,26 @@ void main() {
       expect(reply.structured!.documented, isTrue);
       expect(reply.structured!.segments.length, greaterThan(4));
       expect(p.stateOf(StageId.answer), StageState.done);
+    });
+
+    test('IA-12 corrects one malformed batch and preserves the other batch outputs', () async {
+      final ai = _CorrectingBatchAi();
+      final p = PipelineProgress()..start('analysis');
+      final reply = await svc(ai, batches: true, corrections: 1, progress: p)
+          .answer(qc, mode: 'analysis');
+      expect(reply.state, AnswerState.complete, reason: reply.text);
+      expect(ai.repairs, 1);
+      expect(ai.batchCalls, greaterThanOrEqualTo(1));
+      expect(p.stateOf(StageId.correct), StageState.done);
+    });
+
+    test('IA-12 refuses a malformed batch when the correction budget is zero', () async {
+      final ai = _CorrectingBatchAi();
+      final reply = await svc(ai, batches: true, corrections: 0)
+          .answer(qc, mode: 'analysis');
+      expect(reply.state.approved, isFalse);
+      expect(ai.repairs, 0);
+      expect(reply.sources, isNotEmpty);
     });
 
     test('IA-12 preserves usable evidence outside a single prompt in the batch source list', () async {
