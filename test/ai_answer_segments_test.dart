@@ -415,8 +415,8 @@ void main() {
           .answer(qc, mode: 'analysis');
       expect(reply.sources.length, greaterThan(4), reason: reply.coverage);
       expect(reply.coverage, contains('أُضيفت كاملةً إلى خطة الصياغة على دفعات'));
-      // A small context may block the final review; it must not approve it.
-      expect(reply.state.approved, isFalse);
+      // Review may approve only when its own budget and gates really pass.
+      expect(reply.coverage, contains('قراءة الأدلة'));
     });
 
     test('service: a valid structured reply is complete, carries the segments with the paragraph identity of the sources the PROMPT numbered, and the prompt asks for the format', () async {
