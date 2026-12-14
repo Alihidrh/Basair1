@@ -727,9 +727,11 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       evidenceTexts.length==shown.length&&
       List.generate(shown.length,(i)=>evidenceTexts[i]==shown[i].body).every((v)=>v)
       ?planAnswerBatches(sources,synthesisResult):<AnswerDraftBatch>[];
-    if(answerBatches.isNotEmpty)progress?.event('answer_batches_planned',stage:StageId.answer,data:{
-      'count':answerBatches.length,'sources':sources.length,
-      'axes':[for(final b in answerBatches)b.axis], 'semanticCoverageCertified':false});
+    if(answerBatches.isNotEmpty) {
+      progress?.event('answer_batches_planned',stage:StageId.answer,data:{
+        'count':answerBatches.length,'sources':sources.length,
+        'axes':[for(final b in answerBatches)b.axis], 'semanticCoverageCertified':false});
+    }
     final reviewSession=reviewOn?AnswerReviewSession(SynthesisCheckpoints(store.db),{
       'executionSource':executionSourceCommit,'executionContract':executionContractVersion,
       'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
@@ -786,8 +788,10 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
             final contextSize=measured?await (backend as AiTokenBudgetBackend).contextTokens():options.context;
             _check(epoch);
             if(promptSize+options.analysisTokens+64>contextSize) {
-              if(batch.numbers.length==1)throw AnswerBatchFailure(i,
-                'لا يتسع السياق للفقرة كاملة مع ميزانية الصياغة؛ لم يُقتطع المتن (${measured?'قياس':'تقدير'})');
+              if(batch.numbers.length==1) {
+                throw AnswerBatchFailure(i,
+                  'لا يتسع السياق للفقرة كاملة مع ميزانية الصياغة؛ لم يُقتطع المتن (${measured?'قياس':'تقدير'})');
+              }
               final middle=batch.numbers.length~/2;
               answerBatches.replaceRange(i,i+1,[
                 AnswerDraftBatch(batch.axis,batch.numbers.take(middle)),
@@ -925,7 +929,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
         if(!approved) {
           final responsible=failure?.responsibleStage;
           final target=StageId.values.where((s)=>s.name==responsible).firstOrNull??
-            (synthesisResult!=null&&!synthesisResult.complete?StageId.synthesis:StageId.answer);
+            StageId.answer;
           await coordinator?.returnTo(ExecutionReturn(target,failure?.code.name??'review_rejected',
             segment:failure?.segment,reference:failure?.reference));
         }
