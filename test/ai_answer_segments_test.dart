@@ -380,8 +380,8 @@ void main() {
       await root.delete(recursive: true);
     });
 
-    LocalAiService svc(PipeAi ai, {bool structured = true, bool batches = false, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
-        options: AiOptions(fidelity: fidelity),
+    LocalAiService svc(PipeAi ai, {bool structured = true, bool batches = false, AiOptions? options, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
+        options: options ?? AiOptions(fidelity: fidelity),
         readerSetup: () async => EvidenceReaderSetup(operation: localOp(), planQuestion: false, config: small),
         supplementary: supp ?? const SupplementaryConfig(),
         synthesis: synth ? cfg2 : null,
@@ -405,6 +405,18 @@ void main() {
       expect(reply.structured!.documented, isTrue);
       expect(reply.structured!.segments.length, greaterThan(4));
       expect(p.stateOf(StageId.answer), StageState.done);
+    });
+
+    test('IA-12 preserves usable evidence outside a single prompt in the batch source list', () async {
+      final ai = _BatchAnswerAi();
+      final p = PipelineProgress()..start('analysis');
+      final reply = await svc(ai, batches: true, progress: p,
+          options: const AiOptions(profile: 'fast', runtimeContext: 1600, analysisTokens: 256))
+          .answer(qc, mode: 'analysis');
+      expect(reply.sources.length, greaterThan(4), reason: reply.coverage);
+      expect(reply.coverage, contains('أُضيفت كاملةً إلى خطة الصياغة على دفعات'));
+      // A small context may block the final review; it must not approve it.
+      expect(reply.state.approved, isFalse);
     });
 
     test('service: a valid structured reply is complete, carries the segments with the paragraph identity of the sources the PROMPT numbered, and the prompt asks for the format', () async {

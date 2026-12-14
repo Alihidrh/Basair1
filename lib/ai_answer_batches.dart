@@ -82,6 +82,7 @@ String assembleAnswerBatches(
     final parsed = parseAnswerSegments(raws[i], sources, requireCitation: true);
     if (!parsed.ok) throw AnswerBatchFailure(i, parsed.failure!.message);
     final allowed = batches[i].numbers.toSet();
+    final cited = <int>{};
     for (final segment in parsed.answer!.segments) {
       if (segment.refs.any((ref) => !allowed.contains(ref.number))) {
         throw AnswerBatchFailure(
@@ -89,11 +90,19 @@ String assembleAnswerBatches(
           'استشهدت المسودة بفقرة لم تُعرض لهذه الدفعة',
         );
       }
+      cited.addAll(segment.refs.map((ref) => ref.number));
       segments.add({
         'kind': segment.kind.wire,
         'text': segment.text,
         'refs': [for (final ref in segment.refs) ref.number],
       });
+    }
+    final missing = allowed.difference(cited);
+    if (missing.isNotEmpty) {
+      throw AnswerBatchFailure(
+        i,
+        'لم تُستعمل الفقرات المعروضة لهذه الدفعة: ${missing.toList()..sort()}؛ هذا فحص إحالات لا يثبت اكتمال المضامين',
+      );
     }
   }
   return jsonEncode({'segments': segments});

@@ -635,6 +635,7 @@ class LocalAiService {
     // whole read pool (best class first, whole paragraphs), never by a result count.
     var shown=<AiSource>[],evidenceTexts=<String>[],labels=<String>[],fullCoverage=coverage;
     var axisBlock='';
+    var batchScopeExpanded=false;
     if(reading!=null) {
       final synth=synthesisResult;
       var included=0,leftCount=0;
@@ -648,20 +649,36 @@ class LocalAiService {
         for(var i=0;i<comp.sources.length;i++){
           final e=comp.sources[i];
           shown.add(e.candidate.toSource());
-          evidenceTexts.add(comp.inPrompt[i]?e.candidate.body:'(لم يتسع نص هذا المقطع لسياق الإجابة؛ نصه الكامل محفوظ في قائمة المصادر)');
+          evidenceTexts.add(comp.inPrompt[i]||enableBatchedAnswers?e.candidate.body:'(لم يتسع نص هذا المقطع لسياق الإجابة؛ نصه الكامل محفوظ في قائمة المصادر)');
           final c=e.cls;labels.add(c==EvidenceClass.unclassified||c==EvidenceClass.notRead?'':c.label);
         }
         included=comp.sources.length;leftCount=comp.left.length;
+        if(enableBatchedAnswers&&(mode=='analysis'||mode=='reasoning')) {
+          for(final e in comp.left) {
+            shown.add(e.candidate.toSource());
+            evidenceTexts.add(e.candidate.body);
+            final c=e.cls;labels.add(c==EvidenceClass.unclassified||c==EvidenceClass.notRead?'':c.label);
+          }
+          batchScopeExpanded=comp.left.isNotEmpty||comp.inPrompt.any((v)=>!v);
+        }
         completeness=synth.completenessLabel(comp.extraReasons);
         reading.report.notes.add('تركيب IA-26: ${comp.citedCount} مقطعًا مستشهدًا به في ملخصات المحاور');
       } else {
         final sel=await _selectAnswerEvidence(reading,query,external,history,mode);
         for(final item in sel.included){
           shown.add(item.entry.candidate.toSource());
-          evidenceTexts.add(item.partial?'${item.text}\n[مقطع مقتطع: الفقرة أطول من ميزانية السياق كله؛ نصها الكامل محفوظ في المصدر]':item.text);
+          evidenceTexts.add(enableBatchedAnswers&&(mode=='analysis'||mode=='reasoning')?item.entry.candidate.body:item.partial?'${item.text}\n[مقطع مقتطع: الفقرة أطول من ميزانية السياق كله؛ نصها الكامل محفوظ في المصدر]':item.text);
           final c=item.entry.cls;labels.add(c==EvidenceClass.unclassified||c==EvidenceClass.notRead?'':c.label);
         }
         included=sel.included.length;leftCount=sel.left.length;
+        if(enableBatchedAnswers&&(mode=='analysis'||mode=='reasoning')) {
+          for(final item in sel.left) {
+            shown.add(item.candidate.toSource());
+            evidenceTexts.add(item.candidate.body);
+            final c=item.cls;labels.add(c==EvidenceClass.unclassified||c==EvidenceClass.notRead?'':c.label);
+          }
+          batchScopeExpanded=sel.left.isNotEmpty||sel.included.any((item)=>item.partial);
+        }
         if(synth!=null){completeness=synth.skip!=null?'لم تُجرَ مرحلة التركيب التحليلي (${synth.skipDetail}) فالإجابة من قراءة الأدلة مباشرة؛ فحص تغطية المحاور لم يُحسم':'${synth.completenessLabel()} جرى التركيب لكن لم تثبت أي ملاحظة بمراجع موثقة، فالإجابة من قراءة الأدلة مباشرة';}
         else if(synthDisabled){completeness='إجابة ناقصة التحقق — التركيب التحليلي غير مفعّل فلم يُفحص اكتمال تغطية المحاور؛ الإجابة من الأدلة المقروءة مباشرة';}
         else if(synthFailure!=null){completeness='إجابة ناقصة — لم يكتمل التركيب التحليلي ($synthFailure) فلم يُحسم فحص تغطية المحاور؛ الإجابة من الأدلة المقروءة مباشرة';}
@@ -669,6 +686,7 @@ class LocalAiService {
       sources..clear()..addAll(shown);
       final counts=reading.ledger.counts();
       readingNote='\nقراءة الأدلة: ${reading.ledger.length} مرشحًا في المجمّع؛ $included في هذا السياق${leftCount==0?'':'؛ $leftCount مرتبطًا بقي محفوظًا خارجه لضيق السياق'}${counts[EvidenceClass.irrelevant]==0?'':'؛ ${counts[EvidenceClass.irrelevant]} صُنّف غير ذي صلة وبقي محفوظًا'}${reading.report.skip==null||reading.report.skip==ReaderSkipReason.notRequested?'':'؛ لم يصنّف نموذج الأدلة (${reading.report.skipDetail})'}.';
+      if(batchScopeExpanded)readingNote='$readingNote\nملاحظة IA-12: الفقرات التي لم تتسع لسياق الإجابة المفردة أُضيفت كاملةً إلى خطة الصياغة على دفعات؛ لا يُعد ذلك تحققًا دلاليًا من اكتمال مضامينها.';
       if(completeness.isNotEmpty)readingNote='$readingNote\n$completeness';
       // The app's own per-axis status line (never produced by a model).
       if(synth!=null&&synth.skip==null&&synth.all.isNotEmpty)readingNote='$readingNote\nحالة المحاور (فحص التطبيق): ${synth.all.map((a)=>'${a.isGeneral?'أدلة غير منسوبة لمحور':'«${a.title}»'}: ${a.status.label}').join('؛ ')}. «لا أدلة مطابقة» تعني أن البحث لم يجد مقطعًا مطابقًا، لا أن المكتبة تخلو من الدليل.';
@@ -727,7 +745,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       {...m,'content':m['content']!.replaceAll(fullCoverage,coverage)}];
     // IA-12 splits only whole paragraphs that were actually present in the
     // answer prompt. A placeholder for an omitted/partial body is not evidence.
-    final answerBatches=enableBatchedAnswers&&structured&&deepMode&&shown.length>4&&
+    final answerBatches=enableBatchedAnswers&&structured&&deepMode&&(shown.length>4||batchScopeExpanded)&&
       evidenceTexts.length==shown.length&&
       List.generate(shown.length,(i)=>evidenceTexts[i]==shown[i].body).every((v)=>v)
       ?planAnswerBatches(sources,synthesisResult):<AnswerDraftBatch>[];

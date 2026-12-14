@@ -123,5 +123,17 @@ void main() {
       ),
       throwsA(isA<AnswerBatchFailure>()),
     );
+    expect(
+      () => assembleAnswerBatches(
+        [
+          part(1),
+          part(5),
+        ],
+        batches,
+        paragraphs,
+      ),
+      throwsA(predicate((e) => e is AnswerBatchFailure &&
+          e.detail.contains('لم تُستعمل الفقرات'))),
+    );
   });
 }
