@@ -398,7 +398,7 @@ void main() {
     test('IA-12 opt-in drafts only shown global references and assembles all batches', () async {
       final ai = _BatchAnswerAi();
       final p = PipelineProgress()..start('analysis');
-      final reply = await svc(ai, batches: true, synth: false, progress: p)
+      final reply = await svc(ai, batches: true, progress: p)
           .answer(qc, mode: 'analysis');
       expect(reply.state, AnswerState.complete, reason: reply.text);
       expect(ai.batchCalls, greaterThan(1));
