@@ -49,6 +49,24 @@ class ChangingCorpusAi extends PipeAi {
   }
 }
 
+class _BatchAnswerAi extends PipeAi {
+  int batchCalls = 0;
+  @override
+  Future<String> completeAnalysis(List<Map<String, String>> messages,
+      {int maxTokens = 1024, void Function(String)? onText}) async {
+    final user = messages.last['content']!;
+    if (!user.contains('اكتب مضامين هذا المحور')) {
+      return super.completeAnalysis(messages, maxTokens: maxTokens, onText: onText);
+    }
+    batchCalls++;
+    final matches = RegExp(r'^\[(\d+)\] (.+)$', multiLine: true).allMatches(user);
+    return json([
+      for (final match in matches)
+        {'kind': 'paraphrase', 'text': match.group(2)!, 'refs': [int.parse(match.group(1)!)]},
+    ]);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -362,13 +380,13 @@ void main() {
       await root.delete(recursive: true);
     });
 
-    LocalAiService svc(PipeAi ai, {bool structured = true, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
+    LocalAiService svc(PipeAi ai, {bool structured = true, bool batches = false, PipelineProgress? progress, bool synth = true, SupplementaryConfig? supp, FidelityPolicy fidelity = FidelityPolicy.off}) => LocalAiService(store, ai,
         options: AiOptions(fidelity: fidelity),
         readerSetup: () async => EvidenceReaderSetup(operation: localOp(), planQuestion: false, config: small),
         supplementary: supp ?? const SupplementaryConfig(),
         synthesis: synth ? cfg2 : null,
         progress: progress,
-        structuredAnswers: structured,review:structured?const AnswerReviewConfig(maxCorrections:0):null);
+        structuredAnswers: structured,enableBatchedAnswers:batches,review:structured?const AnswerReviewConfig(maxCorrections:0):null);
 
     String answerJson() => json([
           {'kind': 'quote', 'text': 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة', 'refs': [1]},
@@ -376,6 +394,18 @@ void main() {
           {'kind': 'paraphrase', 'text': 'تجب الزكاة في أموال مخصوصة.', 'refs': [1]},
           {'kind': 'inference', 'text': 'فالفرق في الإلزام.', 'refs': [1, 2, 3, 4, 5, 6]},
         ]);
+
+    test('IA-12 opt-in drafts only shown global references and assembles all batches', () async {
+      final ai = _BatchAnswerAi();
+      final p = PipelineProgress()..start('analysis');
+      final reply = await svc(ai, batches: true, synth: false, progress: p)
+          .answer(qc, mode: 'analysis');
+      expect(reply.state, AnswerState.complete, reason: reply.text);
+      expect(ai.batchCalls, greaterThan(1));
+      expect(reply.structured!.documented, isTrue);
+      expect(reply.structured!.segments.length, greaterThan(4));
+      expect(p.stateOf(StageId.answer), StageState.done);
+    });
 
     test('service: a valid structured reply is complete, carries the segments with the paragraph identity of the sources the PROMPT numbered, and the prompt asks for the format', () async {
       final ai = PipeAi(finalText: answerJson());

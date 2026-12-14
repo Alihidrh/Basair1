@@ -165,6 +165,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     // IA-27: analysis/reasoning get the reader (IA-24), the supplementary loop (IA-25) and the synthesis (IA-26);
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
+      enableBatchedAnswers:engine is AiRoleRuntime||engine is LocalAiEngine,
       readerSetup:()=>loadReaderSetup(widget.library.db,operationOverride:engine is AiRoleRuntime?(engine as AiRoleRuntime).operation:null,adapters:engine is AiRoleRuntime?(engine as AiRoleRuntime).adapters:const {}),
       supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig,
       review:pipeline.reviewConfig,

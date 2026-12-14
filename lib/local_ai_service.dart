@@ -50,7 +50,7 @@ class AiReply {
 }
 
 class LocalAiService {
-  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary,this.synthesis,PipelineProgress? progress,this.structuredAnswers=false,this.review,this.reviewerFor}) : progress=progress??PipelineProgress();
+  LocalAiService(this.store,this.backend,{this.onStatus,this.options=const AiOptions(),this.readerSetup,this.supplementary,this.synthesis,PipelineProgress? progress,this.structuredAnswers=false,this.enableBatchedAnswers=false,this.review,this.reviewerFor}) : progress=progress??PipelineProgress();
   final AnswerReviewConfig? review;
   final ReviewAdapterFactory? reviewerFor;
   AnswerReviewResult? lastReview;
@@ -59,6 +59,10 @@ class LocalAiService {
   /// [parseAnswerSegments]; a parse or verification failure makes the answer «غير موثقة». Off by default so every other
   /// caller keeps the free-text behaviour; the chat page turns it on. Quick chat, free chat and semantic lists never use it.
   final bool structuredAnswers;
+  /// Opt in only for backends that can answer a prompt restricted to a subset
+  /// of globally numbered paragraphs. Older scripted backends emit whole-answer
+  /// references regardless of the prompt and remain on the legacy path.
+  final bool enableBatchedAnswers;
   /// IA-27: real stage progress for the UI (null = none). Written only by the code that did the work.
   final PipelineProgress? progress;
   void _say(String text){onStatus?.call(text);progress?.note(text);}
@@ -723,7 +727,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       {...m,'content':m['content']!.replaceAll(fullCoverage,coverage)}];
     // IA-12 splits only whole paragraphs that were actually present in the
     // answer prompt. A placeholder for an omitted/partial body is not evidence.
-    final answerBatches=structured&&deepMode&&shown.length>4&&
+    final answerBatches=enableBatchedAnswers&&structured&&deepMode&&shown.length>4&&
       evidenceTexts.length==shown.length&&
       List.generate(shown.length,(i)=>evidenceTexts[i]==shown[i].body).every((v)=>v)
       ?planAnswerBatches(sources,synthesisResult):<AnswerDraftBatch>[];
