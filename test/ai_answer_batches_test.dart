@@ -1,0 +1,127 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:albaynat_true_rebuild/ai_answer_batches.dart';
+import 'package:albaynat_true_rebuild/ai_answer_segments.dart';
+import 'package:albaynat_true_rebuild/ai_candidate_pool.dart';
+import 'package:albaynat_true_rebuild/ai_evidence_reader.dart';
+import 'package:albaynat_true_rebuild/ai_source.dart';
+import 'package:albaynat_true_rebuild/ai_synthesis.dart';
+
+final paragraphs = [
+  for (var i = 1; i <= 9; i++)
+    AiSource(
+      documentId: 'doc',
+      sequence: '$i',
+      title: 'بيانات تعريفية',
+      body: 'مضمون الفقرة $i.',
+      score: 1,
+      segmentId: i,
+    ),
+];
+
+String part(int n) => jsonEncode({
+  'segments': [
+    {
+      'kind': 'paraphrase',
+      'text': 'مضمون الفقرة $n.',
+      'refs': [n],
+    },
+  ],
+});
+
+void main() {
+  test('IA-12 visits all selected paragraphs without a final segment cap', () {
+    final batches = planAnswerBatches(paragraphs, null);
+    expect(batches.map((b) => b.numbers), [
+      [1, 2, 3, 4],
+      [5, 6, 7, 8],
+      [9],
+    ]);
+    final raw = [
+      for (final b in batches)
+        jsonEncode({
+          'segments': [
+            for (final n in b.numbers)
+              {
+                'kind': 'paraphrase',
+                'text': 'مضمون الفقرة $n.',
+                'refs': [n],
+              },
+          ],
+        }),
+    ];
+    final assembled = assembleAnswerBatches(raw, batches, paragraphs);
+    final parsed = parseAnswerSegments(
+      assembled,
+      paragraphs,
+      requireCitation: true,
+    );
+    expect(parsed.ok, isTrue);
+    expect(parsed.answer!.segments.length, 9);
+    expect(parsed.answer!.segments.last.refs.single.number, 9);
+  });
+
+  test(
+    'IA-12 keeps shared evidence for each axis and the unassigned remainder',
+    () {
+      EvidenceEntry entry(int i) => EvidenceEntry(
+        Candidate(
+          segmentId: i,
+          documentId: 'doc',
+          sequence: '$i',
+          title: 'تعريف',
+          date: '',
+          body: paragraphs[i - 1].body,
+          lexicalScore: 1,
+        ),
+      );
+      final first = AxisSynthesis('الأول')
+        ..entries.addAll([entry(1), entry(2)])
+        ..ids.add(1);
+      final second = AxisSynthesis('الثاني')
+        ..entries.addAll([entry(2), entry(3)])
+        ..ids.add(2);
+      final result = SynthesisResult(
+        skip: null,
+        skipDetail: '',
+        axes: [first, second],
+        general: null,
+        usable: [entry(1), entry(2), entry(3)],
+        globalOf: const {},
+        reasons: const [],
+        notes: const [],
+        modelCalls: 1,
+        reusedStages: 0,
+        cancelled: false,
+        callLimitHit: false,
+      );
+      final batches = planAnswerBatches(paragraphs.take(4).toList(), result);
+      expect(batches.map((b) => b.numbers), [
+        [1, 2],
+        [2, 3],
+        [4],
+      ]);
+    },
+  );
+
+  test('IA-12 rejects an unseen reference and an incomplete batch', () {
+    final batches = planAnswerBatches(paragraphs.take(5).toList(), null);
+    expect(
+      () => assembleAnswerBatches([part(5), part(5)], batches, paragraphs),
+      throwsA(isA<AnswerBatchFailure>()),
+    );
+    expect(
+      () => assembleAnswerBatches([part(1)], batches, paragraphs),
+      throwsStateError,
+    );
+    expect(
+      () => assembleAnswerBatches(
+        ['{"segments":[', part(5)],
+        batches,
+        paragraphs,
+      ),
+      throwsA(isA<AnswerBatchFailure>()),
+    );
+  });
+}

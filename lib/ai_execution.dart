@@ -180,6 +180,24 @@ class ExecutionStore {
     });
   }
 
+  /// The persisted return request is read on resume; successful upstream
+  /// checkpoints remain available while downstream review checkpoints cannot
+  /// silently reapprove an old verdict.
+  Future<StageId?> lastReturnTarget(String taskId) async {
+    await ensure();
+    final rows=await db.query('ai_execution_events',columns:['event'],where:'task_id=?',
+      whereArgs:[taskId],orderBy:'attempt DESC,sequence DESC');
+    for(final row in rows) {
+      final event=ExecutionEvent.fromJson(Map<String,dynamic>.from(jsonDecode(row['event'] as String) as Map));
+      if(event.type=='directed_return') {
+        final name=event.data['target'];
+        for(final stage in StageId.values) {if(stage.name==name)return stage;}
+        return null;
+      }
+    }
+    return null;
+  }
+
   Future<Map<String, Object?>?> artifact(
     String id,
     StageId stage, {
@@ -402,6 +420,7 @@ class TaskCoordinator {
           : '${stage.name}/$checkpoint'] ??
       false;
   bool _closed = false;
+  StageId? returnTarget;
   Future<void> open({
     required Object input,
     required ExecutionPlan plan,
@@ -447,6 +466,7 @@ class TaskCoordinator {
     }
     resumed = old != null;
     id = resumeId ?? 'task-${DateTime.now().microsecondsSinceEpoch}';
+    returnTarget=old==null?null:await store.lastReturnTarget(id);
     attempt = (old?['attempt'] as int? ?? 0) + 1;
     await store.db.insert('ai_execution_tasks', {
       'id': id,
@@ -701,6 +721,7 @@ class TaskCoordinator {
 
   Future<void> returnTo(ExecutionReturn request) async {
     checkCancelled?.call();
+    returnTarget=request.target;
     final affected = plan.affectedBy(request.target);
     for (final s in affected) {
       _products.remove(s);

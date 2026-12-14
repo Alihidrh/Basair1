@@ -20,6 +20,7 @@ import 'ai_question_plan.dart';
 import 'ai_engine_adapter.dart';
 import 'ai_pipeline_progress.dart';
 import 'ai_answer_segments.dart';
+import 'ai_answer_batches.dart';
 import 'ai_answer_review.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp, ModelTask;
 
@@ -720,19 +721,34 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     // Display-only reading/resume counters must not invalidate a saved draft.
     final cacheMessages=[for(final m in generationMessages)
       {...m,'content':m['content']!.replaceAll(fullCoverage,coverage)}];
+    // IA-12 splits only whole paragraphs that were actually present in the
+    // answer prompt. A placeholder for an omitted/partial body is not evidence.
+    final answerBatches=structured&&deepMode&&shown.length>4&&
+      evidenceTexts.length==shown.length&&
+      List.generate(shown.length,(i)=>evidenceTexts[i]==shown[i].body).every((v)=>v)
+      ?planAnswerBatches(sources,synthesisResult):<AnswerDraftBatch>[];
+    if(answerBatches.isNotEmpty)progress?.event('answer_batches_planned',stage:StageId.answer,data:{
+      'count':answerBatches.length,'sources':sources.length,
+      'axes':[for(final b in answerBatches)b.axis], 'semanticCoverageCertified':false});
     final reviewSession=reviewOn?AnswerReviewSession(SynthesisCheckpoints(store.db),{
       'executionSource':executionSourceCommit,'executionContract':executionContractVersion,
       'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
       'messages':cacheMessages,'sources':[for(final s in sources)s.toJson()],
+      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/1'}],
       'options':options.toJson(),'corrections':review!.corrections,
       'reviewIdentity':setup?.reviewIdentity,
       'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
-    },resume:coordinator!.resumed||resumeReadingRun!=null,canReuse:(_)=>coordinator!.componentReusable(StageId.answer)||(!coordinator!.resumed&&_executionIdentity==null&&resumeReadingRun!=null),observe:(step){
-      final stage=step.startsWith('correction-')?StageId.correct:step=='draft'?StageId.answer:StageId.review;
+    },resume:coordinator!.resumed||resumeReadingRun!=null,canReuse:(step){
+      final stage=step.startsWith('correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
+      final target=coordinator!.returnTarget;
+      if(target!=null&&coordinator!.plan.affectedBy(target).contains(stage))return false;
+      return coordinator!.componentReusable(StageId.answer)||(!coordinator!.resumed&&_executionIdentity==null&&resumeReadingRun!=null);
+    },observe:(step){
+      final stage=step.startsWith('correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
       final m=progress?.stage(stage)?.measurements??{};
       return {'finishReason':m['finishReason'],'languagePolicyVersion':m['activeLanguagePolicyVersion'],'effectiveLanguageFingerprint':m['effectiveLanguageFingerprint'],'originalExecution':{for(final k in ['verifiedWeightsIdentity','engineFilesIdentity','engineVersion','contextActual'])k:m[k]}};
     },onReuse:(step,metadata)async {
-      final stage=step.startsWith('correction-')?StageId.correct:step=='draft'?StageId.answer:StageId.review;
+      final stage=step.startsWith('correction-')?StageId.correct:step.startsWith('draft')?StageId.answer:StageId.review;
       progress?.metric(stage,{'finishReason':metadata?['finishReason'],'checkpointObservation':true,'checkpointPolicyVersion':metadata?['languagePolicyVersion'],'originalExecution':metadata?['originalExecution']});
       if(backend is ExecutionIdentityBackend)await (backend as ExecutionIdentityBackend).validateExecutionIdentity();
       final op=setup?.operation,entry=setup?.operation?.of(ModelTask.review).entry;
@@ -750,15 +766,73 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     String response;
     String? produced;
     try {
-      Future<String> generate()async {produced=await _generate(generationMessages,maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,
-        onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});return produced!;}
-      response=await _stage<String>(StageId.answer,input:{'messages':cacheMessages,'identity':_executionIdentity,'options':options.toJson()},model:true,
+      Future<String> generate()async {
+        if(answerBatches.isNotEmpty) {
+          final parts=<String>[];
+          for(var i=0;i<answerBatches.length;i++) {
+            _check(epoch);
+            final batch=answerBatches[i];
+            final batchMessages=[...generationMessages.take(generationMessages.length-1),{
+              'role':'user',
+              'content':'السؤال: $query\nالمحور: ${batch.axis}\n'
+                'اكتب مضامين هذا المحور من متون الفقرات أدناه في JSON بالمقاطع المنظمة فقط. '
+                'استخدم أرقام المراجع المعطاة كما هي، ولا تكتب ملخصًا نهائيًا لبقية المحاور. '
+                'لا تستخدم عنوان المادة دليلًا.\n<library_data>\n'
+                '${[for(final n in batch.numbers)'[$n] ${sources[n-1].body}'].join('\n\n')}\n</library_data>',
+            }];
+            final measured=backend is AiTokenBudgetBackend;
+            final promptSize=measured?await (backend as AiTokenBudgetBackend).countPromptTokens(batchMessages)
+              :(batchMessages.map((m)=>m['content']!.length).fold<int>(0,(a,b)=>a+b)/1.5).ceil()+32;
+            final contextSize=measured?await (backend as AiTokenBudgetBackend).contextTokens():options.context;
+            _check(epoch);
+            if(promptSize+options.analysisTokens+64>contextSize) {
+              if(batch.numbers.length==1)throw AnswerBatchFailure(i,
+                'لا يتسع السياق للفقرة كاملة مع ميزانية الصياغة؛ لم يُقتطع المتن (${measured?'قياس':'تقدير'})');
+              final middle=batch.numbers.length~/2;
+              answerBatches.replaceRange(i,i+1,[
+                AnswerDraftBatch(batch.axis,batch.numbers.take(middle)),
+                AnswerDraftBatch(batch.axis,batch.numbers.skip(middle)),
+              ]);
+              progress?.event('answer_batch_split',stage:StageId.answer,data:{
+                'batch':i+1,'promptTokens':promptSize,'contextTokens':contextSize,
+                'measured':measured,'newCount':answerBatches.length});
+              i--;continue;
+            }
+            _say('صياغة المحور «${batch.axis}» — الدفعة ${i+1}/${answerBatches.length}');
+            final step='draft-batch-$i';
+            Future<String> call()async {
+              progress?.metric(StageId.answer,{'finishReason':null,'batch':i+1,'batchCount':answerBatches.length});
+              final raw=await _generate(batchMessages,maxTokens:options.analysisTokens,analysis:true,onText:(t)=>streamed=t);
+              if(progress?.stage(StageId.answer)?.measurements['finishReason']=='length')throw AnswerBatchFailure(i,'نفدت ميزانية التوليد قبل اكتمال الدفعة');
+              return raw;
+            }
+            final raw=reviewSession==null?await call():await reviewSession.step(step,batchMessages,call,()=>_check(epoch));
+            // A malformed part is never promoted; its raw checkpoint survives.
+            assembleAnswerBatches([raw],[batch],sources);
+            final checked=checkAnswerDraft(raw,sources,requireCitation:true,fidelity:fidelity,
+              languagePolicy:language,question:query);
+            if(checked.failure!=null)throw AnswerBatchFailure(i,checked.failure!.message);
+            parts.add(raw);
+            progress?.event('answer_batch_completed',stage:StageId.answer,data:{
+              'batch':i+1,'count':answerBatches.length,'axis':batch.axis,
+              'sourceNumbers':batch.numbers,'reused':reviewSession?.reused,
+              'semanticCoverageCertified':false});
+          }
+          produced=assembleAnswerBatches(parts,answerBatches,sources);
+          return produced!;
+        }
+        produced=await _generate(generationMessages,maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,
+          onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});return produced!;
+      }
+      response=await _stage<String>(StageId.answer,input:{'messages':cacheMessages,'identity':_executionIdentity,'options':options.toJson(),
+        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/1'}]},model:true,
         encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason']},
         decode:(v){final j=Map<String,dynamic>.from(v as Map);progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});return j['text'] as String;},
         action:()async=>reviewSession==null?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch)));
     } on AiCancelled {rethrow;}
     catch(e) {
       if(epoch!=_epoch)throw AiCancelled();
+      if(e is AnswerBatchFailure)progress?.failure(StageId.answer,'answer_batch_invalid',e.toString(),target:StageId.answer);
       if(e is ExecutionInputChanged&&e.code=='corpus_changed'&&structured) {
         const failure=SegmentFailure(SegmentFailureCode.corpusChanged,'تغيرت المكتبة أثناء التوليد؛ النص والأدلة السابقة محفوظة للمراجعة فقط');
         progress?.begin(StageId.verify);
@@ -848,6 +922,13 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
                 reviewed.reused,
                 reviewed.notes,
               );
+        if(!approved) {
+          final responsible=failure?.responsibleStage;
+          final target=StageId.values.where((s)=>s.name==responsible).firstOrNull??
+            (synthesisResult!=null&&!synthesisResult.complete?StageId.synthesis:StageId.answer);
+          await coordinator?.returnTo(ExecutionReturn(target,failure?.code.name??'review_rejected',
+            segment:failure?.segment,reference:failure?.reference));
+        }
         if (!unchanged) progress?.end(StageId.review, StageState.failed, detail);
         final lead = '$fullCoverage\n\n${failure==null?'مراجعة قبل التسليم':'إجابة غير موثقة — ${failure.message}'}\n$detail';
         final answer = failure != null

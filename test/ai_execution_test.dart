@@ -305,6 +305,12 @@ void main() {
       final e = c.progress.events.lastWhere((e) => e.type == 'directed_return');
       expect(e.data['reference'], 4);
       await c.finish('partial');
+      expect(await store.lastReturnTarget(c.id), StageId.synthesis);
+      final resumed=await start(resume:c.id,mode:'analysis');
+      expect(resumed.returnTarget,StageId.synthesis);
+      expect(await store.artifact(c.id,StageId.read),isNotNull);
+      expect(await store.artifact(c.id,StageId.answer),isNull);
+      await resumed.finish('partial');
     },
   );
   test(
