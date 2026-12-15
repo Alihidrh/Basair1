@@ -215,6 +215,7 @@ Future<AnswerReviewResult> reviewAnswer({
   var corrections = 0;
   final notes = <String>[];
   final seen = <String>{raw};
+  final reviewCache = <String, String>{};
   var checked = checkAnswerDraft(
     raw,
     sources,
@@ -369,8 +370,13 @@ Future<AnswerReviewResult> reviewAnswer({
     ];
     try {
       progress?.metric(StageId.review,{'activeLanguagePolicyVersion':language?.version,'effectiveLanguageFingerprint':language?.fingerprint('$question ${sources.map((s)=>s.body).join(' ')} $raw'),'draftProducerStage':corrections==0?'answer':'correct'});
-      Future<String> runVerdict(String stage, List<Map<String, String>> messages) => session.step(
-        stage,
+      Future<String> runVerdict(String stage, List<Map<String, String>> messages) async {
+        final key = sha256.convert(utf8.encode(jsonEncode(messages))).toString();
+        checkCancelled();
+        final cached = stage.startsWith('verdict-') ? null : reviewCache[key];
+        if (cached != null) return cached;
+        final result = await session.step(
+        stage.startsWith('verdict-') ? stage : 'review-content-$key',
         messages,
         () async {
           final adapter = specialist ?? await reviewerFor!(entry!);
@@ -409,6 +415,9 @@ Future<AnswerReviewResult> reviewAnswer({
         },
         checkCancelled,
       );
+        reviewCache[key] = result;
+        return result;
+      }
       String verdictRaw;
       try {
         verdictRaw = await runVerdict('verdict-$attempt', messages);
