@@ -653,7 +653,8 @@ Future<AnswerReviewResult> reviewAnswer({
                 ];
                 final status = parseCoverageStatus(await runVerdict(
                   'coverage-obligation-$attempt-${i + 1}-$k-${segment.index}', localMessages));
-                covered = covered || status == 'covered';
+                covered = covered || (status == 'covered' &&
+                    segment.refs.any((ref) => ref.number == i + 1));
                 contradicted = contradicted || status == 'contradicted' || status == 'uncertain';
                 progress?.event('coverage_obligation_checked', stage: StageId.review, data: {
                   'reference': i + 1, 'obligation': k, 'segment': segment.index, 'status': status,
