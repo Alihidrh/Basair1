@@ -450,7 +450,7 @@ Future<AnswerReviewResult> reviewAnswer({
         // Local assessments are diagnostic only: they cannot establish
         // cross-segment consistency or global semantic coverage.
         final answer = checked.answer;
-        if (!detailedDraft || answer == null || answer.segments.length < 2) rethrow;
+        if (!detailedDraft || answer == null || answer.segments.isEmpty) rethrow;
         final replacements = <int, AnswerSegment>{};
         var localPassed = true;
         var relationsPassed = true;
@@ -748,6 +748,12 @@ Future<AnswerReviewResult> reviewAnswer({
             checked.passed && coveragePassed;
         final assessment = <String, dynamic>{
           'contract': 'basair-batched-review/1',
+          'reviewPolicyVersion': progress?.stage(StageId.review)?.measurements['checkpointPolicyVersion'] ?? language?.version,
+          'activeLanguagePolicyVersion': language?.version,
+          'languagePolicyVersion': language?.version,
+          'languagePolicyFingerprint': language?.fingerprint('$question ${sources.map((s) => s.body).join(' ')} $raw'),
+          'sourceCount': sources.length,
+          'segmentCount': answer.segments.length,
           'semanticFidelityCertified': false,
           'causalOriginCertified': false,
           'decision': approved ? 'model_review_passed' : 'model_review_failed',
