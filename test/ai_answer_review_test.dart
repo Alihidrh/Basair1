@@ -340,6 +340,33 @@ void main() {
         expect(r.stop, contains('استُنفدت'));
       },
     );
+    test('detailed approval contradicting semantic findings is rejected', () {
+      final answer = parseAnswerSegments(draft(), sources).answer!;
+      final raw = jsonEncode({
+        'approved': true,
+        'issues': [],
+        'missingAxes': [],
+        'assessment': {
+          'version': 1,
+          'supports': [
+            for (var i = 0; i < 2; i++)
+              {
+                'segment': i,
+                'reference': i + 1,
+                'status': i == 0 ? 'partial' : 'supported',
+                'qualifiersPreserved': true,
+                'attributionCorrect': true,
+                'detail': 'test finding',
+              },
+          ],
+          'relations': [],
+        },
+      });
+      expect(
+        () => parseReviewVerdict(raw, 2, answer: answer, requireDetailed: true),
+        throwsFormatException,
+      );
+    });
     test('malformed or contradictory verdict fails closed', () async {
       for (final bad in [
         'x',
