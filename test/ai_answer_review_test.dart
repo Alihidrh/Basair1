@@ -159,6 +159,26 @@ class ReviewPipe extends PipeAi {
 }
 
 void main() {
+  group('bounded semantic coverage contract', () {
+    test('accepts distinct obligations and explicit irrelevance', () {
+      expect(parseCoverageObligations('{"obligations":["شرط","استثناء"]}'), ['شرط', 'استثناء']);
+      expect(parseCoverageObligations('{"obligations":[]}'), isEmpty);
+    });
+    test('rejects malformed, duplicate and empty obligations', () {
+      for (final raw in ['{}', '{"obligations":[1]}', '{"obligations":[" "]}', '{"obligations":["a"," a "]}', '{"obligations":[],"extra":true}']) {
+        expect(() => parseCoverageObligations(raw), throwsFormatException);
+      }
+    });
+    test('requires an explicit supported coverage status', () {
+      for (final status in ['covered', 'absent', 'contradicted', 'uncertain']) {
+        expect(parseCoverageStatus('{"status":"$status"}'), status);
+      }
+      for (final raw in ['{}', '{"status":true}', '{"status":"partial"}', '{"status":"covered","extra":true}']) {
+        expect(() => parseCoverageStatus(raw), throwsFormatException);
+      }
+    });
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   group('original IA-27 review loop with real checkpoints', () {
     late Database db;
