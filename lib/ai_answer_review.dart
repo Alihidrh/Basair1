@@ -398,6 +398,9 @@ Future<AnswerReviewResult> reviewAnswer({
       Future<String> runVerdict(String stage, List<Map<String, String>> messages) async {
         final key = sha256.convert(utf8.encode(jsonEncode(messages))).toString();
         checkCancelled();
+        if (!await libraryUnchanged()) {
+          throw const FormatException('تغيرت المكتبة قبل إعادة استخدام المراجعة');
+        }
         final cached = stage.startsWith('verdict-') ? null : reviewCache[key];
         if (cached != null) return cached;
         final result = await session.step(
@@ -419,7 +422,7 @@ Future<AnswerReviewResult> reviewAnswer({
               tokenizer: backend is AiTokenBudgetBackend
                   ? backend
                   : null,
-              modelContext: entry!.contextLength,
+              modelContext: entry?.contextLength ?? context,
             );
             return (await adapter.generate(
               GenerationRequest(
