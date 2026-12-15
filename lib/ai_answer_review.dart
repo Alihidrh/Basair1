@@ -118,7 +118,8 @@ ReviewVerdict parseReviewVerdict(String raw, int axisCount,{StructuredAnswer? an
   }
   final approved = j['approved'] as bool;
   final assessment=requireDetailed?parseSemanticAssessment(j['assessment'],answer!):null;
-  if (approved == issues.isNotEmpty && (assessment?.passed??true)) {
+  if ((approved && (issues.isNotEmpty || !(assessment?.passed ?? true))) ||
+      (!approved && issues.isEmpty && (assessment?.passed ?? true))) {
     throw const FormatException('قرار المراجعة متناقض أو بلا سبب');
   }
   return ReviewVerdict(approved&&(assessment?.passed??true), [...issues,...?assessment?.findings.map((f)=>f.message)],assessment:assessment);
