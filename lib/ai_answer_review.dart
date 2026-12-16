@@ -718,7 +718,9 @@ Future<AnswerReviewResult> reviewAnswer({
               final old = pair[k], next = repaired.segments[k];
               final refs = old.refs.map((r) => r.number).toSet();
               if (old.kind != next.kind || refs.length != next.refs.length ||
-                  !refs.containsAll(next.refs.map((r) => r.number))) valid = false;
+                  !refs.containsAll(next.refs.map((r) => r.number))) {
+                valid = false;
+              }
             }
             if (valid) {
               for (var k = 0; k < pair.length; k++) {
