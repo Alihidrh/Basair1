@@ -54,11 +54,16 @@ Map<String, Object?> projectEvidenceLedger({
   }
 
   final citedByNumber = <int, Set<int>>{};
+  final claimsByNumber = <int, List<Map<String, Object?>>>{};
   for (final segment in draft?.segments ?? const <AnswerSegment>[]) {
     for (final reference in segment.refs) {
       final source = sourceByNumber[reference.number];
       if (source != null && _sameIdentity(reference.toJson(), source)) {
         (citedByNumber[reference.number] ??= {}).add(segment.index);
+        (claimsByNumber[reference.number] ??= []).add({
+          'segment': segment.index, 'kind': segment.kind.wire,
+          'text': segment.text,
+        });
       }
     }
   }
@@ -128,6 +133,28 @@ Map<String, Object?> projectEvidenceLedger({
       }
     }
   }
+  List<String> attention(int id, int number) {
+    final flags = <String>[];
+    final entry = ledger.bySegment(id);
+    if (entry == null || !entry.covered) flags.add('reading_incomplete');
+    if ((citedByNumber[number] ?? {}).isEmpty) flags.add('not_cited_in_draft');
+    if (support[number]?.any((r) => r['status'] != 'supported' ||
+        r['qualifiersPreserved'] == false ||
+        r['attributionCorrect'] == false) == true) {
+      flags.add('support_unresolved');
+    }
+    if (relations[number]?.any((r) => r['type'] == 'conflicting' &&
+        r['handled'] != true || r['type'] == 'uncertain') == true) {
+      flags.add('relation_unresolved');
+    }
+    if (segmentPairs[number]?.any((r) => r['approved'] == false) == true) {
+      flags.add('cross_segment_unresolved');
+    }
+    if (coverage[number]?.any((r) => r['approved'] == false) == true) {
+      flags.add('coverage_unresolved');
+    }
+    return flags;
+  }
   return {
     'version': 1,
     'answerApproved': answerApproved,
@@ -146,6 +173,8 @@ Map<String, Object?> projectEvidenceLedger({
                 'number': n,
                 'sourceIdentity': _identity(sourceByNumber[n]!),
                 'segments': (citedByNumber[n]?.toList() ?? <int>[])..sort(),
+                'claims': claimsByNumber[n] ?? const [],
+                'attention': attention(entry.candidate.segmentId, n),
                 'supports': support[n] ?? const [],
                 'relations': relations[n] ?? const [],
                 'crossSegmentReviews': segmentPairs[n] ?? const [],

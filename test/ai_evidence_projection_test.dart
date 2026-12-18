@@ -47,10 +47,37 @@ void main() {
     expect(rows[1]['references'], isEmpty);
     final ref = (rows[0]['references'] as List).single as Map;
     expect(ref['segments'], [3]);
+    expect((ref['claims'] as List).single['kind'], 'paraphrase');
+    expect(ref['attention'], containsAll(['support_unresolved', 'coverage_unresolved']));
     expect((ref['supports'] as List).single['status'], 'uncertain');
     expect((ref['coverage'] as List).single['approved'], isFalse);
     expect(report['answerApproved'], isFalse);
     expect(report['semanticFidelityCertified'], isFalse);
+  });
+
+  test('inference and unresolved conflict stay distinguishable in the same ledger', () {
+    final a = candidate(9), b = candidate(1);
+    final s = source(a), other = source(b);
+    final ledger = EvidenceLedger([a, b]);
+    final draft = StructuredAnswer(
+      segments: [AnswerSegment(index: 0, kind: SegmentKind.inference,
+        text: 'استنتاج مشروط', refs: [
+          SegmentRef.fromSource(1, s), SegmentRef.fromSource(2, other),
+        ])],
+      assessment: {'assessment': {'relations': [
+        {'left': 1, 'right': 2, 'type': 'conflicting',
+          'handled': false, 'detail': 'قيدان مختلفان'},
+      ]}},
+    );
+    final projected = projectEvidenceLedger(ledger: ledger,
+      sources: [s, other], draft: draft, answerApproved: false);
+    final rows = projected['entries'] as List;
+    for (final row in rows) {
+      final ref = (row['references'] as List).single as Map;
+      expect((ref['claims'] as List).single['kind'], 'inference');
+      expect(ref['attention'], contains('relation_unresolved'));
+      expect((ref['relations'] as List).single['handled'], isFalse);
+    }
   });
 
   test('changed paragraph or stale draft reference cannot acquire review rows', () {
@@ -73,6 +100,7 @@ void main() {
     final reference = (row['references'] as List).single;
     expect(reference['segments'], isEmpty);
     expect(reference['supports'], isEmpty);
+    expect(reference['attention'], contains('not_cited_in_draft'));
   });
 }
 
