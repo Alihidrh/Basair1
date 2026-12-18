@@ -31,6 +31,21 @@ String part(int n) => jsonEncode({
 });
 
 void main() {
+  test('adaptive split retains every paragraph and stable checkpoint paths', () {
+    final batches = planAnswerBatches(paragraphs, null);
+    final untouched = batches[1];
+    final children = batches[0].split();
+    expect(children.map((b) => b.numbers), [[1, 2], [3, 4]]);
+    expect(children.map((b) => b.checkpointPath), ['0-L', '0-R']);
+    final leaves = children[0].split();
+    expect(leaves.map((b) => b.checkpointPath), ['0-L-L', '0-L-R']);
+    expect(leaves.first.split(), isEmpty);
+    batches.replaceRange(0, 1, [...leaves, children[1]]);
+    expect(batches.expand((b) => b.numbers), List.generate(9, (i) => i + 1));
+    expect(batches[3], same(untouched));
+    expect(batches[3].checkpointPath, '1');
+  });
+
   test('IA-12 visits all selected paragraphs without a final segment cap', () {
     final batches = planAnswerBatches(paragraphs, null);
     expect(batches.map((b) => b.numbers), [

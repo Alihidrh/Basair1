@@ -8,11 +8,23 @@ import 'ai_synthesis.dart';
 /// the complete answer's evidence list, even when an axis uses the same paragraph
 /// as another axis. This is a drafting schedule, not a semantic coverage verdict.
 class AnswerDraftBatch {
-  AnswerDraftBatch(this.axis, Iterable<int> numbers)
+  AnswerDraftBatch(this.axis, Iterable<int> numbers, {this.checkpointPath = ''})
     : numbers = List.unmodifiable(numbers);
 
   final String axis;
   final List<int> numbers;
+  final String checkpointPath;
+
+  /// Split only between original paragraphs. A singleton cannot be safely
+  /// subdivided by pretending a partial paragraph is a full source.
+  List<AnswerDraftBatch> split() {
+    if (numbers.length <= 1) return const [];
+    final middle = numbers.length ~/ 2;
+    return [
+      AnswerDraftBatch(axis, numbers.take(middle), checkpointPath: '$checkpointPath-L'),
+      AnswerDraftBatch(axis, numbers.skip(middle), checkpointPath: '$checkpointPath-R'),
+    ];
+  }
 }
 
 /// Split the evidence already selected by IA-24/26. Every selected paragraph
@@ -29,7 +41,8 @@ List<AnswerDraftBatch> planAnswerBatches(
 
   void add(String axis, List<int> numbers) {
     for (var i = 0; i < numbers.length; i += sourcesPerCall) {
-      batches.add(AnswerDraftBatch(axis, numbers.skip(i).take(sourcesPerCall)));
+      batches.add(AnswerDraftBatch(axis, numbers.skip(i).take(sourcesPerCall),
+        checkpointPath: '${batches.length}'));
     }
     used.addAll(numbers);
   }

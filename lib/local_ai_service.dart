@@ -877,7 +877,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       'executionSource':executionSourceCommit,'executionContract':executionContractVersion,
       'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
       'messages':cacheMessages,'sources':[for(final s in sources)s.toJson()],
-      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/1'}],
+      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/2','path':b.checkpointPath}],
       'options':options.toJson(),'corrections':review!.corrections,
       'reviewIdentity':setup?.reviewIdentity,
       'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
@@ -912,9 +912,21 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       Future<String> generate()async {
         if(answerBatches.isNotEmpty) {
           final parts=<String>[];
-          for(var i=0;i<answerBatches.length;i++) {
+          batchesLoop: for(var i=0;i<answerBatches.length;i++) {
             _check(epoch);
             final batch=answerBatches[i];
+            if(backend is AiAssignedTaskBackend) {
+              await (backend as AiAssignedTaskBackend).selectTask(ModelTask.write);
+            }
+            bool splitBatch(String reason, {Map<String,Object?> metrics=const {}}) {
+              final children=batch.split();
+              if(children.isEmpty)return false;
+              answerBatches.replaceRange(i,i+1,children);
+              progress?.event('answer_batch_split',stage:StageId.answer,data:{
+                'batch':i+1,'path':batch.checkpointPath,'reason':reason,
+                'sourceNumbers':batch.numbers,'newCount':answerBatches.length,...metrics});
+              return true;
+            }
             final batchMessages=[...generationMessages.take(generationMessages.length-1),{
               'role':'user',
               'content':'السؤال: $query\nالمحور: ${batch.axis}\n'
@@ -930,29 +942,27 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
             final contextSize=measured?await (backend as AiTokenBudgetBackend).contextTokens():options.context;
             _check(epoch);
             if(promptSize+options.analysisTokens+64>contextSize) {
-              if(batch.numbers.length==1) {
+              if(!splitBatch('prompt_budget',metrics:{
+                'promptTokens':promptSize,'contextTokens':contextSize,'measured':measured})) {
                 throw AnswerBatchFailure(i,
                   'لا يتسع السياق للفقرة كاملة مع ميزانية الصياغة؛ لم يُقتطع المتن (${measured?'قياس':'تقدير'})');
               }
-              final middle=batch.numbers.length~/2;
-              answerBatches.replaceRange(i,i+1,[
-                AnswerDraftBatch(batch.axis,batch.numbers.take(middle)),
-                AnswerDraftBatch(batch.axis,batch.numbers.skip(middle)),
-              ]);
-              progress?.event('answer_batch_split',stage:StageId.answer,data:{
-                'batch':i+1,'promptTokens':promptSize,'contextTokens':contextSize,
-                'measured':measured,'newCount':answerBatches.length});
               i--;continue;
             }
             _say('صياغة المحور «${batch.axis}» — الدفعة ${i+1}/${answerBatches.length}');
-            final step='draft-batch-$i';
+            final step='draft-batch-${batch.checkpointPath}';
             Future<String> call()async {
               progress?.metric(StageId.answer,{'finishReason':null,'batch':i+1,'batchCount':answerBatches.length});
               final raw=await _generate(batchMessages,maxTokens:options.analysisTokens,analysis:true,onText:(t)=>streamed=t);
-              if(progress?.stage(StageId.answer)?.measurements['finishReason']=='length')throw AnswerBatchFailure(i,'نفدت ميزانية التوليد قبل اكتمال الدفعة');
               return raw;
             }
             var raw=reviewSession==null?await call():await reviewSession.step(step,batchMessages,call,()=>_check(epoch));
+            if(progress?.stage(StageId.answer)?.measurements['finishReason']=='length') {
+              if(!splitBatch('draft_output_length')) {
+                throw AnswerBatchFailure(i,'نفدت ميزانية التوليد قبل اكتمال الدفعة المفردة؛ لم تُعتمد');
+              }
+              i--;continue;
+            }
             final seen=<String>{raw};
             var corrections=0;
             while(true) {
@@ -975,18 +985,36 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
                   'sources':[for(final n in batch.numbers){'number':n,'body':sources[n-1].body}],
                 })},
               ];
+              if(backend is AiAssignedTaskBackend) {
+                await (backend as AiAssignedTaskBackend).selectTask(ModelTask.correct);
+              }
+              final correctionContext=measured?await (backend as AiTokenBudgetBackend).contextTokens():options.context;
               final correctionSize=measured?await (backend as AiTokenBudgetBackend).countPromptTokens(correctionMessages)
                 :(correctionMessages.map((m)=>m['content']!.length).fold<int>(0,(a,b)=>a+b)/1.5).ceil()+32;
               _check(epoch);
-              if(correctionSize+options.analysisTokens+64>contextSize) {
-                throw AnswerBatchFailure(i,'لا يتسع سياق النموذج لتصحيح الدفعة كاملة؛ $problem');
+              if(correctionSize+options.analysisTokens+64>correctionContext) {
+                if(!splitBatch('correction_prompt_budget', metrics:{
+                  'promptTokens':correctionSize,'contextTokens':correctionContext,'measured':measured})) {
+                  throw AnswerBatchFailure(i,'لا يتسع سياق النموذج لتصحيح الدفعة كاملة؛ $problem');
+                }
+                i--;continue batchesLoop;
               }
               progress?.begin(StageId.correct,'تصحيح الدفعة ${i+1} — المحاولة ${corrections+1}');
-              final correctionStep='draft-batch-$i-correction-${corrections+1}';
-              Future<String> correct()async=>_generate(correctionMessages,maxTokens:options.analysisTokens,
-                analysis:true,task:ModelTask.correct);
+              final correctionStep='draft-batch-${batch.checkpointPath}-correction-${corrections+1}';
+              Future<String> correct()async {
+                progress?.metric(StageId.correct,{'finishReason':null});
+                return _generate(correctionMessages,maxTokens:options.analysisTokens,
+                  analysis:true,task:ModelTask.correct);
+              }
               final next=reviewSession==null?await correct():await reviewSession.step(
                 correctionStep,correctionMessages,correct,()=>_check(epoch));
+              if(progress?.stage(StageId.correct)?.measurements['finishReason']=='length') {
+                progress?.end(StageId.correct,StageState.partial,'انقطع التصحيح قبل اكتماله');
+                if(!splitBatch('correction_output_length')) {
+                  throw AnswerBatchFailure(i,'نفدت ميزانية تصحيح الدفعة المفردة؛ لم تُعتمد');
+                }
+                i--;continue batchesLoop;
+              }
               corrections++;
               progress?.event('answer_batch_corrected',stage:StageId.correct,data:{
                 'batch':i+1,'attempt':corrections,'failure':problem,'semanticCoverageCertified':false});
@@ -1007,7 +1035,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
           onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});return produced!;
       }
       response=await _stage<String>(StageId.answer,input:{'messages':cacheMessages,'identity':_executionIdentity,'options':options.toJson(),
-        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/1'}]},model:true,
+        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/2','path':b.checkpointPath}]},model:true,
         encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason']},
         decode:(v){final j=Map<String,dynamic>.from(v as Map);progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});return j['text'] as String;},
         action:()async=>reviewSession==null?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch)));
