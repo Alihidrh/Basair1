@@ -583,7 +583,7 @@ class LocalAiService {
       final supp=supplementary!=null&&supplementary!.modes.contains(mode)?supplementary:null;
       final suppOn=supp!=null&&supp.enabled;
       final directedSearch=suppOn&&returned?.target==StageId.supplementary&&directedQueries.isNotEmpty;
-      final directedSupp=directedSearch?supp!.copyWith(
+      final directedSupp=directedSearch?supp.copyWith(
         maxRounds:supp.effectiveRounds+1,maxTotalQueries:supp.maxTotalQueries+2):supp;
       // A new run never inherits a reading from an earlier question (the page would mistake it for a checkpoint to resume).
       lastReading=null;lastSupplementary=null;lastSynthesis=null;
