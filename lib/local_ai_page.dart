@@ -555,6 +555,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   Widget messageCard(Map<String,Object?> message,{bool live=false}) {
     final user=message['role']=='user';final sources=LocalAiService.messageSources(message['sources']);
+    final structured=user||live?null:StructuredAnswer.decode(message['structured']);
+    final citedNumbers=structured!=null&&structured.documented
+      ?{for(final segment in structured.segments)for(final ref in segment.refs)ref.number}
+      :<int>{};
     return Align(alignment:user?AlignmentDirectional.centerStart:AlignmentDirectional.centerEnd,child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:1040),child:Container(
       margin:EdgeInsetsDirectional.fromSTEB(user?24:0,4,user?0:24,4),padding:const EdgeInsets.all(10),
       decoration:BoxDecoration(color:user?const Color(0xFF225448):Colors.white,borderRadius:BorderRadius.circular(12),border:Border.all(color:user?const Color(0xFF377260):basairBorder)),
@@ -562,9 +566,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
         Row(children:[Icon(user?Icons.person_outline:Icons.auto_awesome,size:19,color:user?originalGold:basairAccent),const SizedBox(width:8),Expanded(child:Text(user?'أنت':live?'بصائر يكتب…':'بصائر',style:TextStyle(color:user?originalGold:basairAccent,fontSize:14,fontWeight:FontWeight.w700))),
           if(!live)IconButton(tooltip:'نسخ الرسالة',visualDensity:VisualDensity.compact,onPressed:()=>Clipboard.setData(ClipboardData(text:message['content'].toString())),icon:Icon(Icons.copy_outlined,size:17,color:user?originalGold:basairAccent))]),
         const SizedBox(height:8),...answerBody(message,user:user,live:live,sources:sources),
-        if(sources.isNotEmpty)...[const SizedBox(height:8),const Divider(),Text('الأدلة والمراجع • ${sources.length} مقاطع',style:const TextStyle(color:basairAccent,fontSize:14,fontWeight:FontWeight.w700)),
+        if(sources.isNotEmpty)...[const SizedBox(height:8),const Divider(),Text('الأدلة المعروضة • ${sources.length} فقرات',style:const TextStyle(color:basairAccent,fontSize:14,fontWeight:FontWeight.w700)),
           const Text('رقم المرجع والتشابه لا يضمنان صحة الاستنتاج.',style:TextStyle(fontSize:12,color:Colors.black54)),
-          for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title}',style:const TextStyle(fontSize:15)),subtitle:Text('فقرة ${sources[n].sequence} • ${sources[n].score==0?'مطابقة لفظية':'تشابه دلالي ${sources[n].score.toStringAsFixed(3)}'}',style:const TextStyle(fontSize:12)),children:[
+          for(var n=0;n<sources.length;n++)ExpansionTile(tilePadding:EdgeInsets.zero,title:Text('[${n+1}] ${sources[n].title}',style:const TextStyle(fontSize:15)),subtitle:Text('فقرة ${sources[n].sequence} • ${structured?.documented==true?(citedNumbers.contains(n+1)?'مستشهد بها في الجواب':'معروضة دون استشهاد'):'حالة الاستشهاد غير محسومة'} • ${sources[n].score==0?'مطابقة لفظية':'تشابه دلالي ${sources[n].score.toStringAsFixed(3)}'}',style:const TextStyle(fontSize:12)),children:[
             Padding(padding:const EdgeInsets.all(10),child:SelectableText(sources[n].body)),
             TextButton.icon(onPressed:busy?null:()=>widget.onOpenSource(sources[n]),icon:const Icon(Icons.menu_book_outlined),label:const Text('فتح الفقرة الأصلية')),
           ]),
@@ -664,7 +668,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       title:const Text('مسار التحليل والمقارنة'),
       content:SizedBox(width:520,child:Column(mainAxisSize:MainAxisSize.min,children:[
         const Text('تنطبق هذه المفاتيح على «تحليل نص أو محادثة» و«مقارنة واستنتاج دلالي» فقط. المحادثة السريعة لا تُشغّل بحثًا تكميليًا ولا تركيبًا. كل المراحل محلية؛ لا يُرسل نص المكتبة إلى أي مزوّد خارجي.'),
-        SwitchListTile(key:const Key('ai-pipe-supp'),value:draft.supplementary,title:const Text('بحث تكميلي بعد القراءة الأولى'),subtitle:const Text('يبحث عن فجوات المحاور بجولتين وثمانية استعلامات كحد أقصى، ولا يحذف أدلة سابقة. إيقافه يُبقي الأدلة من القراءة الأولى وحدها.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(supplementary:v))),
+        SwitchListTile(key:const Key('ai-pipe-supp'),value:draft.supplementary,title:const Text('بحث تكميلي بعد القراءة الأولى'),subtitle:const Text('يبحث عن فجوات المحاور بجولتين وثمانية استعلامات في المسار الأول. عند رفض تغطية موثقة قد تضاف جولة واستعلامان في عودة واحدة؛ لا تُحذف أدلة سابقة.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(supplementary:v))),
         SwitchListTile(key:const Key('ai-pipe-synth'),value:draft.synthesis,title:const Text('تركيب تحليلي لكل محور'),subtitle:const Text('يلخّص أدلة كل محور بمراجعها ويفحص التطبيق أرقام المراجع واكتمال المحاور. إيقافه يُبقي الأدلة المقروءة، وتُعلَّن الإجابة غير محسومة التغطية.'),onChanged:(v)=>setDialog(()=>draft=draft.copyWith(synthesis:v))),
         DropdownButtonFormField<int>(key:const Key('ai-pipe-review-corrections'),initialValue:draft.reviewConfig.corrections,
           decoration:const InputDecoration(labelText:'محاولات تصحيح الإجابة بعد المراجعة'),
