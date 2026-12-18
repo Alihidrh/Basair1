@@ -1521,7 +1521,11 @@ void main() {
       final ai = PipeAi(gapGate: Completer<void>(), finalText: structuredFinal);
       await open(t, ai);
       await ask(t, 'analysis', qc);
-      await tick(t, 30);
+      // SQLite checkpoints and model calls can take longer on CI. Wait for
+      // the actual blocked supplementary call before cancelling it.
+      for (var tries = 0; tries < 5 && ai.gapCalls == 0; tries++) {
+        await tick(t, 30);
+      }
       expect(find.byKey(const Key('ai-cancel')), findsOneWidget);
       expect(ai.gapCalls, 1, reason: 'the run is inside the supplementary search');
       expect(ai.researchCalls, greaterThan(0));

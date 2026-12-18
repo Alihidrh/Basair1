@@ -423,7 +423,7 @@ void main() {
     },
   );
   test(
-    'invalid runtime return and invalid input never create or stamp a session',
+    'invalid runtime return and long input never create or stamp a session',
     () async {
       final fake = ChatRuntimeFake()..identity = 'bad';
       await expectLater(
@@ -436,7 +436,8 @@ void main() {
         chat(fake).send('س' * 1700, mode: 'free'),
         throwsFormatException,
       );
-      expect(fake.preparations, 1);
+      expect(fake.preparations, 2);
+      expect(fake.releases, 2);
       expect(jsonDecode(jsonEncode(await sessions())), isEmpty);
     },
   );
