@@ -88,6 +88,18 @@ void main() {
     return id!;
   }
 
+  test('renaming a session preserves its messages and runtime identity', () async {
+    final fake=ChatRuntimeFake();
+    final id=await bound(fake);
+    final messages=await store.messages(id);
+    final context=await store.sessionContext(id);
+    expect(await store.renameSession(id,'  عنوان جديد  '),isTrue);
+    expect((await store.sessions()).single['title'],'عنوان جديد');
+    expect(await store.messages(id),messages);
+    expect(await store.sessionContext(id),context);
+    await expectLater(store.renameSession(id,' '),throwsFormatException);
+  });
+
   test('chat identity is separately domain-versioned and strictly parsed', () {
     final research = 'basair-research-runtime-v1:${'a' * 64}';
     final id = chatRuntimeId(research);
@@ -400,6 +412,16 @@ void main() {
       Navigator.of(tester.element(find.text('بيئة المحادثة'))).pop();
       await tester.pumpAndSettle();
       final id = (await tester.runAsync(sessions))!.single['id'] as int;
+      expect(find.byKey(const Key('ai-add-text-files')),findsOneWidget);
+      expect(find.byKey(const Key('ai-execution-resume')),findsOneWidget);
+      await tester.tap(find.byKey(ValueKey('ai-session-menu-$id')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تغيير الاسم'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('ai-rename-field')),'محادثة مرتبة');
+      await tester.tap(find.byKey(const Key('ai-rename-save')));
+      await tick();
+      expect((await tester.runAsync(sessions))!.single['title'],'محادثة مرتبة');
       final before = await tester.runAsync(() => store.messages(id));
       fake.identity = 'basair-chat-runtime-v1:${'b' * 64}';
       await tester.enterText(

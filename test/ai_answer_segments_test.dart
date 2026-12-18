@@ -726,7 +726,8 @@ void main() {
       expect(find.textContaining('اكتملت الإجابة محليًا'), findsNothing);
       expect(find.textContaining(AnswerState.undocumented.pageStatus), findsWidgets);
       expect(find.textContaining('تحليل موثق [1]'), findsWidgets, reason: 'raw text kept for review');
-      expect(find.textContaining('الأدلة والمراجع'), findsWidgets);
+      expect(find.textContaining('الأدلة المعروضة'), findsWidgets);
+      expect(find.textContaining('حالة الاستشهاد غير محسومة'), findsWidgets);
       final rows = await t.runAsync(() => db.db.query('ai_messages', orderBy: 'id'));
       expect(rows!.last['role'], 'assistant_partial');
       await t.pumpWidget(const SizedBox.shrink());

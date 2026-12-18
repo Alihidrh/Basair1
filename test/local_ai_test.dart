@@ -260,7 +260,8 @@ void main() {
     final before=(await tester.runAsync(()=>library.db.query('local_meta',orderBy:'key')))!;
     await tester.pumpWidget(MaterialApp(home:LocalAiPage(library:library,backend:FakeAi(),onOpenSource:(_)async{})));await tick();
     await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('ai-model-catalog')));await tick();
+    await tester.tap(find.text('المحرك'));await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ai-model-catalog')));await tick();
     final page=tester.widget<AiModelCatalogPage>(find.byType(AiModelCatalogPage));
     // This tests the transaction boundary with an already-verified DTO. Real
     // hashing and rejection of unknown weights are tested independently.
@@ -319,6 +320,7 @@ void main() {
     Future<void> openCenter() async {
       await tester.pumpWidget(MaterialApp(home:Directionality(textDirection:TextDirection.rtl,child:LocalAiPage(library:library,backend:FakeAi(),onOpenSource:(_)async{}))));await tick();
       await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+      await tester.tap(find.text('المحرك'));await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('ai-environment-center')));await tick();
     }
     try {
@@ -397,6 +399,7 @@ void main() {
       await begin('second-model');
       expect(tester.widget<Text>(find.byKey(const Key('ai-recovery-pending'))).data,isNot(contains('2 ')));
       await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+      await tester.tap(find.text('المحرك'));await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('ai-environment-center')));await tick();
       expect(find.byKey(const Key('environment-recovery')),findsOneWidget);
       await tester.binding.handlePopRoute();await tick();
@@ -447,6 +450,7 @@ void main() {
     await tester.pumpWidget(page());await tick();
     Future<void> openPaths() async {
       await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
+      await tester.tap(find.text('المحرك'));await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('ai-path-settings')));await tester.pumpAndSettle();
     }
     await openPaths();

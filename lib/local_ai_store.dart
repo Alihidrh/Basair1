@@ -323,6 +323,13 @@ class LocalAiStore {
   Future<Map<String,dynamic>> sessionContext(int session) async {final rows=await db.query('ai_sessions',columns:['context'],where:'id=?',whereArgs:[session]);return rows.isEmpty?{}:decodeChatContext(rows.single['context'] as String);}
   Future<int> createSession(String title)=>db.insert('ai_sessions',{'title':title,'created_at':DateTime.now().toUtc().toIso8601String()});
   Future<List<Map<String,Object?>>> sessions()=>db.query('ai_sessions',orderBy:'id DESC');
+  Future<bool> renameSession(int session, String title) async {
+    final name=title.trim();
+    if(name.isEmpty || name.runes.length>120) {
+      throw const FormatException('اسم المحادثة يجب أن يكون بين 1 و120 حرفًا');
+    }
+    return await db.update('ai_sessions',{'title':name},where:'id=?',whereArgs:[session])==1;
+  }
   Future<List<Map<String,Object?>>> messages(int session)=>db.query('ai_messages',where:'session_id=?',whereArgs:[session],orderBy:'id');
   Future<void> addMessage(int session,String role,String content,{List<AiSource> sources=const []}) async {
     await db.insert('ai_messages',{'session_id':session,'role':role,'content':content,

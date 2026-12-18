@@ -81,7 +81,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
   bool stagesOpen=true;
   final stageScroll=ScrollController();
   /// A reading checkpoint left by a cancelled/interrupted run: only an IDENTICAL question, mode and scope may resume it.
-  ({String? runId,String taskId,String question,String mode,String scope})? resumable;
+  ({String? runId,String taskId,String question,String attachment,String mode,String scope,int? sessionId})? resumable;
+  bool get canResumeCurrent=>resumable!=null&&resumable!.question==question.text.trim()&&
+    resumable!.attachment==attachment.text&&resumable!.mode==mode&&
+    resumable!.scope==EvidenceCheckpoints.scopeKey(sourceIds)&&resumable!.sessionId==session;
   void showPartial(String text){
     partialText=text;
     if(mounted&&DateTime.now().difference(lastPaint)>const Duration(milliseconds:80)){
@@ -121,7 +124,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(!mounted)return;
       question.text=input['query'] as String;attachment.text=input['input'] as String;
       resumable=(runId:selected['reading_id'] as String?,taskId:selected['id'] as String,
-        question:question.text,mode:input['mode'] as String,scope:EvidenceCheckpoints.scopeKey((input['scope'] as List?)?.cast<String>()));
+        question:question.text,attachment:attachment.text,mode:input['mode'] as String,scope:EvidenceCheckpoints.scopeKey((input['scope'] as List?)?.cast<String>()),sessionId:session);
       updateStatus('أُعيد السؤال من المهمة المحفوظة. أرسله للاستئناف؛ أي تغير في الهوية أو المكتبة أو الإعدادات يرفض استخدام نتائج قديمة.');
     }catch(e){updateStatus('تعذر استعادة المهمة: $e');}
   }
@@ -204,7 +207,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     partialText='';
     final scopeKey=EvidenceCheckpoints.scopeKey(sourceIds);
     // Resume ONLY the same question, mode and scope as the interrupted run; the reader itself still refuses a changed library.
-    final continuation=resumable!=null&&resumable!.question==text&&resumable!.mode==mode&&resumable!.scope==scopeKey?resumable:null;
+    final continuation=canResumeCurrent?resumable:null;
     final resume=continuation?.runId;
     resumable=null;
     progress.start(mode);
@@ -224,7 +227,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     } catch(_) {
       // Keep the checkpoint of an interrupted reading so the same question can continue from it.
       final r=service.lastReading;
-      if(service.lastTaskId!=null)resumable=(runId:r?.runId.isNotEmpty==true?r!.runId:null,taskId:service.lastTaskId!,question:text,mode:mode,scope:scopeKey);
+      if(service.lastTaskId!=null)resumable=(runId:r?.runId.isNotEmpty==true?r!.runId:null,taskId:service.lastTaskId!,question:text,attachment:attachment.text,mode:mode,scope:scopeKey,sessionId:session);
       rethrow;
     } finally {
       // Rejected fingerprints add no question. Interrupted turns retain only
@@ -240,12 +243,12 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> chooseSession(int? id) async {
     if(busy)return;
     final request=++selectionEpoch;
-    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;});return;}
+    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;resumable=null;});return;}
     final rows=await store.messages(id);
     if(!mounted||request!=selectionEpoch)return;
     {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);mode=['chat','semantic','analysis','reasoning','free'].contains(saved['mode'])?saved['mode'] as String:'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
     await refresh();
-    if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;});
+    if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;resumable=null;});
   }
   Map<String,dynamic> conversationContext()=>{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','fidelity','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}};
   Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,conversationContext());}
@@ -414,26 +417,43 @@ class _LocalAiPageState extends State<LocalAiPage> {
     } finally {if(mounted){configure();setState((){});}}
   }
   Future<void> settings() async {
-    final choice=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('المحرك المحلي'),children:[
-      SimpleDialogOption(key:const Key('ai-environment-center'),onPressed:()=>Navigator.pop(ctx,'environment'),child:const Text('مركز النماذج والمحركات — البيئة وOllama الاختياري')),
-      SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF — دون تفعيل تلقائي')),
-      SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
-      SimpleDialogOption(key:const Key('ai-library-language'),onPressed:()=>Navigator.pop(ctx,'library-language'),child:const Text('هوية المكتبة ولغتها ومعجمها')),
-      SimpleDialogOption(key:const Key('ai-operation-modes'),onPressed:()=>Navigator.pop(ctx,'operation'),child:const Text('أوضاع التشغيل وإسناد النماذج — دون تحميل أو تغيير الفهرس')),
-      SimpleDialogOption(key:const Key('ai-pipeline-settings'),onPressed:()=>Navigator.pop(ctx,'pipeline'),child:const Text('مسار التحليل والمقارنة — البحث التكميلي والتركيب')),
-      SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('هوية المحركات وإصداراتها الفعلية — فحص اختياري')),
-      SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B — اختيار ملف GGUF؛ إعداد 32GB/4GB')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي — يحتاج إنترنت للتنزيل فقط')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'legacy'),child:const Text('العودة إلى نموذج التحليل القديم دون حذف البيانات')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'performance'),child:const Text('خيارات السرعة والذاكرة والمهل')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'diagnostic'),child:const Text('نسخ تشخيص الأداء دون النصوص')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'benchmark'),child:const Text('اختبار رد قصير — قياس فعلي على جهازك')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'unload'),child:const Text('تفريغ النماذج وذاكرة البحث')),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'folder'),child:const Text('اختيار مجلد ai من حزمة موثوقة')),
-      for(final entry in {'auto':'تلقائي: Vulkan ثم CPU عند الفشل','cpu':'CPU فقط — الأكثر توافقًا','gpu':'Vulkan فقط — يلزم تعريف GPU متوافق'}.entries)
-        SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,entry.key),child:Text(entry.value)),
-      SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'verify'),child:const Text('فحص وجود ملفات النماذج')),
-    ]));
+    final choice=await showDialog<String>(context:context,builder:(ctx)=>DefaultTabController(length:3,child:AlertDialog(
+      title:const Text('إعدادات مساعد بصائر'),
+      content:SizedBox(
+        width:MediaQuery.sizeOf(ctx).width<680?MediaQuery.sizeOf(ctx).width-80:560,
+        height:MediaQuery.sizeOf(ctx).height*0.62,
+        child:Column(children:[
+          const TabBar(isScrollable:true,tabs:[Tab(text:'المكتبة والمسار'),Tab(text:'المحرك'),Tab(text:'أدوات الفحص')]),
+          Expanded(child:TabBarView(children:[
+            ListView(children:[
+              SimpleDialogOption(key:const Key('ai-library-language'),onPressed:()=>Navigator.pop(ctx,'library-language'),child:const Text('هوية المكتبة ولغتها ومعجمها')),
+              SimpleDialogOption(key:const Key('ai-operation-modes'),onPressed:()=>Navigator.pop(ctx,'operation'),child:const Text('أوضاع التشغيل وإسناد النماذج')),
+              SimpleDialogOption(key:const Key('ai-pipeline-settings'),onPressed:()=>Navigator.pop(ctx,'pipeline'),child:const Text('مسار التحليل والمقارنة')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'performance'),child:const Text('السرعة والذاكرة والمهل')),
+            ]),
+            ListView(children:[
+              SimpleDialogOption(key:const Key('ai-environment-center'),onPressed:()=>Navigator.pop(ctx,'environment'),child:const Text('مركز النماذج والمحركات وOllama الاختياري')),
+              SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF')),
+              SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
+              SimpleDialogOption(key:const Key('ai-setup-jais'),onPressed:()=>Navigator.pop(ctx,'jais'),child:const Text('تفعيل Jais 3 7B من ملف GGUF')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'folder'),child:const Text('اختيار مجلد ai من حزمة موثوقة')),
+              for(final entry in {'auto':'تلقائي: Vulkan ثم CPU','cpu':'CPU فقط','gpu':'Vulkan فقط'}.entries)
+                SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,entry.key),child:Text(entry.value)),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'verify'),child:const Text('فحص وجود ملفات النماذج')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'unload'),child:const Text('تفريغ النماذج وذاكرة البحث')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'legacy'),child:const Text('العودة إلى نموذج التحليل القديم')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'jais-download'),child:const Text('فتح تنزيل Jais الرسمي')),
+            ]),
+            ListView(children:[
+              SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('فحص هوية المحركات وإصداراتها')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'diagnostic'),child:const Text('نسخ تشخيص الأداء دون النصوص')),
+              SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'benchmark'),child:const Text('اختبار رد قصير على الجهاز')),
+            ]),
+          ])),
+        ]),
+      ),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))],
+    )));
     if(choice==null||!mounted)return;
     if(choice=='environment') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEnvironmentPage(
@@ -512,9 +532,50 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes,initialDocumentIds:sourceIds,initialGrounding:options.grounding,initialReranking:options.reranking)));
     if(mounted)await refresh();
   }
-  Future<void> deleteConversation() async {
-    if(busy||session==null)return;
-    if(await confirm('حذف هذه المحادثة المحلية نهائيًا؟')){await store.deleteSession(session!);await chooseSession(null);await refresh();}
+  Future<void> renameConversation(int id, String currentTitle) async {
+    if(busy)return;
+    var edited=currentTitle;
+    final title=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('تسمية المحادثة'),
+      content:TextFormField(key:const Key('ai-rename-field'),initialValue:currentTitle,
+        onChanged:(value)=>edited=value,autofocus:true,maxLength:120,
+        decoration:const InputDecoration(labelText:'الاسم')),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),
+        FilledButton(key:const Key('ai-rename-save'),onPressed:()=>Navigator.pop(ctx,edited),child:const Text('حفظ'))],
+    ));
+    if(title==null||!mounted)return;
+    try {
+      if(await store.renameSession(id,title)){await refresh();}
+    }catch(e){updateStatus('تعذر تغيير اسم المحادثة: $e');}
+  }
+  Future<void> copyConversation(int id) async {
+    final rows=await store.messages(id);
+    final transcript=rows.map((row)=>'${row['role']=='user'?'أنت':row['role']=='assistant'?'بصائر':'بصائر (إجابة غير معتمدة)'}:\n${row['content']}').join('\n\n');
+    await Clipboard.setData(ClipboardData(text:transcript));
+    updateStatus('نُسخت رسائل المحادثة إلى الحافظة محليًا.');
+  }
+  Future<void> deleteSavedConversation(int id) async {
+    if(busy||!await confirm('حذف هذه المحادثة المحلية نهائيًا؟'))return;
+    await store.deleteSession(id);
+    if(session==id){await chooseSession(null);}
+    await refresh();
+  }
+  Future<void> importTextAttachments() async {
+    if(busy||!ready)return;
+    try {
+      final files=await openFiles(acceptedTypeGroups:[const XTypeGroup(label:'ملفات نصية',extensions:['txt','md','csv','json','log'])]);
+      if(files.isEmpty)return;
+      final parts=<String>[];
+      for(final file in files){
+        final content=await file.readAsString();
+        parts.add('[ملف: ${file.name}]\n$content');
+      }
+      if(!mounted)return;
+      final previous=attachment.text.trim();
+      attachment.text=[if(previous.isNotEmpty)previous,...parts].join('\n\n');
+      setState((){});
+      updateStatus('أُضيف ${files.length} ملف نصي للتحليل؛ يُحفظ نصه مع السؤال عند الإرسال.');
+    }catch(e){updateStatus('تعذر قراءة المرفق النصي: $e');}
   }
   Widget sidebar({bool drawer=false}) {
     final filtered=sessions.where((s)=>s['title'].toString().contains(chatFilter.text.trim())).toList();
@@ -529,11 +590,19 @@ class _LocalAiPageState extends State<LocalAiPage> {
         return Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:2),child:Material(color:session==id?const Color(0xFF21463F):Colors.transparent,borderRadius:BorderRadius.circular(12),child:ListTile(dense:true,minTileHeight:40,
           key:ValueKey('ai-session-$id'),enabled:!busy,selected:session==id,leading:Icon(Icons.chat_bubble_outline,size:18,color:session==id?originalGold:basairMuted),
           title:Text(saved['title'].toString(),maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:session==id?Colors.white:basairMuted,fontSize:15)),
-          onTap:(){chooseSession(id);if(drawer)Navigator.pop(context);})));
+          onTap:(){chooseSession(id);if(drawer)Navigator.pop(context);},
+           trailing:PopupMenuButton<String>(key:ValueKey('ai-session-menu-$id'),tooltip:'خيارات المحادثة',enabled:!busy,
+             icon:const Icon(Icons.more_horiz,size:19,color:basairMuted),
+             itemBuilder:(_)=>const [PopupMenuItem(value:'rename',child:Text('تغيير الاسم')),
+               PopupMenuItem(value:'copy',child:Text('نسخ المحادثة')),
+               PopupMenuItem(value:'delete',child:Text('حذف المحادثة'))],
+             onSelected:(value){if(value=='rename'){renameConversation(id,saved['title'].toString());}
+               if(value=='copy'){copyConversation(id);}
+               if(value=='delete'){deleteSavedConversation(id);}},
+           ))));
       })),
       const Divider(color:Color(0xFF29464A)),
       ListTile(enabled:!busy&&ready,leading:const Icon(Icons.auto_stories_outlined,color:originalGold),title:const Text('مختبر البحوث المطولة',style:TextStyle(color:Colors.white,fontSize:16)),subtitle:const Text('من الأدلة إلى الفصول والمقارنة',style:TextStyle(color:basairMuted,fontSize:12)),onTap:(){if(drawer)Navigator.pop(context);researchPage();}),
-      ListTile(enabled:!busy&&ready,leading:const Icon(Icons.delete_outline,color:basairMuted),title:const Text('حذف المحادثة الحالية',style:TextStyle(color:basairMuted,fontSize:14)),onTap:session==null?null:deleteConversation),
       const Padding(padding:EdgeInsets.all(10),child:Row(children:[Icon(Icons.lock_outline,size:15,color:originalGold),SizedBox(width:8),Expanded(child:Text('بصائر • يعمل الذكاء على جهازك',style:TextStyle(color:basairMuted,fontSize:12)))])),
     ]))));
   }
@@ -622,12 +691,20 @@ class _LocalAiPageState extends State<LocalAiPage> {
       DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة')),DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي')),
       DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة')),
     ],onChanged:busy?null:(v)=>setState(()=>mode=v!)))),const SizedBox(width:8),
-      FilledButton(key:const Key('ai-send'),onPressed:busy||!ready?null:send,style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8)),child:const Row(mainAxisSize:MainAxisSize.min,children:[Text('إرسال'),SizedBox(width:6),Icon(Icons.arrow_upward,size:19)])),
+      FilledButton(key:Key(busy?'ai-cancel':'ai-send'),onPressed:busy?(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');}:ready?send:null,
+        style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8)),
+        child:Row(mainAxisSize:MainAxisSize.min,children:[Text(busy?'إيقاف':canResumeCurrent?'استئناف':'إرسال'),const SizedBox(width:6),Icon(busy?Icons.stop:canResumeCurrent?Icons.play_arrow:Icons.arrow_upward,size:19)])),
     ]),
     if(mode=='analysis'||mode=='reasoning')fidelityPicker(),
+    if(!busy&&ready)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(
+      key:const Key('ai-execution-resume'),onPressed:resumeStoredTask,
+      icon:const Icon(Icons.restore,size:17),label:const Text('استئناف مهمة محفوظة'))),
     const SizedBox(height:8),
     TextField(key:const Key('ai-question'),controller:question,enabled:!busy,minLines:1,maxLines:3,style:const TextStyle(fontSize:18),decoration:const InputDecoration(hintText:'اكتب سؤالك أو مهمتك هنا…',border:InputBorder.none,enabledBorder:InputBorder.none,fillColor:Colors.white)),
-    ExpansionTile(dense:true,minTileHeight:32,visualDensity:VisualDensity.compact,tilePadding:const EdgeInsets.symmetric(horizontal:4),title:const Text('إرفاق نص أو محادثة للتحليل',style:TextStyle(fontSize:13)),children:[
+    ExpansionTile(dense:true,minTileHeight:32,visualDensity:VisualDensity.compact,tilePadding:const EdgeInsets.symmetric(horizontal:4),
+      title:const Text('نص أو ملفات للتحليل',style:TextStyle(fontSize:13)),trailing:TextButton.icon(
+        key:const Key('ai-add-text-files'),onPressed:busy?null:importTextAttachments,
+        icon:const Icon(Icons.attach_file,size:17),label:const Text('إضافة ملفات نصية')),children:[
       TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص هنا — يُحفظ مع السؤال ويُحلل على دفعات عند الحاجة')),
     ]),
   ])));
@@ -687,7 +764,6 @@ class _LocalAiPageState extends State<LocalAiPage> {
       Text('${options.usesGeneric?'نموذج عام مُتحقق منه':options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
       TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
       IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
-      if(busy)FilledButton.icon(key:const Key('ai-cancel'),onPressed:(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');},icon:const Icon(Icons.stop,size:18),label:const Text('إيقاف')),
     ])),
     if(session!=null)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(
       key:const Key('ai-chat-runtime'),style:TextButton.styleFrom(foregroundColor:originalGold),icon:const Icon(Icons.fingerprint,size:17),
@@ -715,7 +791,6 @@ class _LocalAiPageState extends State<LocalAiPage> {
       ]),actions:[
         IconButton(key:const Key('ai-research'),tooltip:'بحث مطول ومراجعة كل المكتبة',onPressed:busy||!ready?null:researchPage,icon:const Icon(Icons.auto_stories_outlined)),
         IconButton(key:const Key('ai-execution-export'),tooltip:'تصدير سجل التنفيذ والأدلة محليًا',onPressed:ready&&!busy?exportExecution:null,icon:const Icon(Icons.file_download_outlined)),
-        IconButton(key:const Key('ai-execution-resume'),tooltip:'استئناف مهمة محفوظة',onPressed:ready&&!busy?resumeStoredTask:null,icon:const Icon(Icons.restore)),
         IconButton(tooltip:'نسخ تشخيص الأداء',onPressed:ready?copyDiagnostic:null,icon:const Icon(Icons.speed)),
         IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
       ]),
