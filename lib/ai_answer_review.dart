@@ -714,6 +714,7 @@ Future<AnswerReviewResult> reviewAnswer({
         if (attempt < config.corrections && (!relationsPassed || !semanticCoveragePassed)) {
           final edits = <int, AnswerSegment>{};
           final additions = <AnswerSegment>[];
+          final repairedPairIds = <int>{};
           Future<StructuredAnswer?> repairBatch(String key, List<AnswerSegment> original,
               Set<int> numbers, List<String> findings, {bool append = false}) async {
             checkCancelled();
@@ -736,7 +737,7 @@ Future<AnswerReviewResult> reviewAnswer({
           for (final record in relationAssessments) {
             if (record['approved'] == true) continue;
             final ids = (record['segments'] as List).cast<int>();
-            if (ids.any(edits.containsKey)) continue;
+            if (ids.any(repairedPairIds.contains)) continue;
             final pair = [for (final id in ids) answer.segments.firstWhere((p) => p.index == id)];
             final numbers = pair.expand((p) => p.refs.map((r) => r.number)).toSet();
             final repaired = await repairBatch('relation-correction-$attempt-${ids.join("-")}', pair, numbers, (record['issues'] as List).cast<String>());
@@ -751,16 +752,38 @@ Future<AnswerReviewResult> reviewAnswer({
               }
             }
             if (valid) {
+              var changed = false;
               for (var k = 0; k < pair.length; k++) {
-                if (pair[k].text != repaired.segments[k].text) edits[pair[k].index] = repaired.segments[k];
+                if (pair[k].text != repaired.segments[k].text) {
+                  edits[pair[k].index] = repaired.segments[k];
+                  changed = true;
+                }
               }
+              // Reserve both positions, including an unchanged partner.
+              if (changed) repairedPairIds.addAll(ids);
             }
           }
+          // An appended segment identical in content, kind and reference set
+          // to a surviving segment is not a new coverage contribution.
+          String segmentKey(AnswerSegment segment) {
+            final refs = segment.refs.map((r) => r.number).toList()..sort();
+            return jsonEncode([segment.kind.wire, segment.text.trim(), refs]);
+          }
+          final knownSegments = {
+            for (final p in answer.segments) segmentKey(edits[p.index] ?? p),
+          };
           for (final entry in missingCoverage.entries) {
             final repaired = await repairBatch('coverage-correction-$attempt-${entry.key}', const [], {entry.key}, entry.value, append: true);
             if (repaired == null) continue;
             if (repaired.segments.every((p) => p.refs.isNotEmpty && p.refs.every((r) => r.number == entry.key))) {
-              additions.addAll(repaired.segments);
+              for (final segment in repaired.segments) {
+                if (knownSegments.add(segmentKey(segment))) {
+                  additions.add(segment);
+                } else {
+                  progress?.event('coverage_correction_duplicate', stage: StageId.correct,
+                    data: {'reference': entry.key});
+                }
+              }
             }
           }
           if (edits.isNotEmpty || additions.isNotEmpty) {

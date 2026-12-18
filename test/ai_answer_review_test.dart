@@ -128,8 +128,10 @@ class Judge extends FakeAi {
 /// calls still use the production prompt, parser, and checkpoint path.
 class BoundedJudge extends Judge implements AiTokenBudgetBackend {
   BoundedJudge({this.rejectPart = false, this.rejectPair = false,
-    this.rejectCoverage = false, this.splitCoverage = false});
-  final bool rejectPart, rejectPair, rejectCoverage, splitCoverage;
+    this.rejectCoverage = false, this.splitCoverage = false,
+    this.pairRequiresChange = false, this.coverageRequiresText});
+  final bool rejectPart, rejectPair, rejectCoverage, splitCoverage, pairRequiresChange;
+  final String? coverageRequiresText;
   final localCalls = <int>[];
   int pairCalls = 0, coverageCalls = 0;
   @override
@@ -171,11 +173,22 @@ class BoundedJudge extends Judge implements AiTokenBudgetBackend {
     }
     if (user.contains('<answer_relation_data>')) {
       pairCalls++;
-      return rejectPair ? reject : approve;
+      final data = jsonDecode(user.split('<answer_relation_data>\n').last
+        .split('\n</answer_relation_data>').first) as Map;
+      final segments = data['segments'] as List;
+      final oldQuote = segments.any((s) => (s as Map)['text'] == 'الزكاة فريضة مالية.');
+      return rejectPair || (pairRequiresChange && oldQuote) ? reject : approve;
     }
     if (user.contains('<answer_coverage_data>')) {
       coverageCalls++;
-      return rejectCoverage ? reject : approve;
+      final data = jsonDecode(user.split('<answer_coverage_data>\n').last
+        .split('\n</answer_coverage_data>').first) as Map;
+      final source = data['source'] as Map;
+      final rows = (jsonDecode(data['draft'] as String) as Map)['segments'] as List;
+      final requiredText = coverageRequiresText;
+      final missing = requiredText != null && source['number'] == 1 &&
+        !rows.any((s) => (s as Map)['text'] == requiredText);
+      return rejectCoverage || missing ? reject : approve;
     }
     if (splitCoverage) {
       final payload = jsonDecode(user) as Map;
@@ -359,6 +372,68 @@ void main() {
       expect(r.check.answer!.segments[1].text, 'الصدقة تطوع.');
       expect(r.check.answer!.assessment!['globalReviewComplete'], isTrue);
       expect(r.check.findings, isEmpty);
+    });
+
+    test('bounded pair repair edits only the failed pair and rechecks it', () async {
+      final judge = BoundedJudge(pairRequiresChange: true);
+      var calls = 0;
+      final r = await run(judge: judge, reviewSources: identifiedSources,
+        correct: (messages) async {
+          calls++;
+          final user = messages.last['content']!;
+          expect(user, contains('الزكاة'));
+          expect(user, contains('الصدقة'));
+          return draft(quote: 'الزكاة فريضة مالية');
+        });
+      expect(r.approved, isTrue, reason: r.stop);
+      expect(calls, 1);
+      expect(judge.pairCalls, 2);
+      expect(r.check.answer!.segments.map((s) => s.refs.single.number), [1, 2]);
+      expect(r.check.answer!.segments[1].text, 'الصدقة تطوع.');
+    });
+
+    test('duplicate coverage additions do not grow the draft or count as progress', () async {
+      final judge = BoundedJudge(rejectCoverage: true);
+      final progress = PipelineProgress()..start('analysis');
+      var calls = 0;
+      final r = await run(judge: judge, reviewSources: identifiedSources,
+        progress: progress, correct: (messages) async {
+          calls++;
+          final user = messages.last['content']!;
+          final data = jsonDecode(user.split('<answer_correction_data>\n').last
+            .split('\n</answer_correction_data>').first) as Map;
+          final source = (data['sources'] as List).single as Map;
+          final n = source['number'] as int;
+          return jsonEncode({'segments': [
+            {'kind': 'quote', 'text': sources[n - 1].body, 'refs': [n]},
+          ]});
+        });
+      expect(r.approved, isFalse);
+      expect(r.corrections, 0);
+      expect(r.raw, draft());
+      expect(calls, 2);
+      expect(r.check.answer!.segments.length, 2);
+    });
+
+    test('a new cited coverage segment is appended once and the expanded answer rechecked', () async {
+      final judge = BoundedJudge(coverageRequiresText: 'فريضة مالية');
+      var calls = 0;
+      final r = await run(judge: judge, reviewSources: identifiedSources,
+        raw: draft(quote: 'الزكاة'),
+        correct: (_) async {
+          calls++;
+          return jsonEncode({'segments': [
+            {'kind': 'quote', 'text': 'فريضة مالية', 'refs': [1]},
+            {'kind': 'quote', 'text': 'فريضة مالية', 'refs': [1]},
+          ]});
+        });
+      expect(r.approved, isTrue, reason: r.stop);
+      expect(calls, 1);
+      expect(r.corrections, 1);
+      expect(r.check.answer!.segments.length, 3);
+      expect(r.check.answer!.segments.last.refs.single.number, 1);
+      expect(judge.localCalls, [0, 1, 2]);
+      expect(judge.pairCalls, 3);
     });
 
     test('evidence identity is checked against the corrected draft, not the old references', () async {
