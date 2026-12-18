@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'ai_retrieval.dart' show sourceKey, retrieveEvidence, rerankEvidence;
+import 'ai_evidence_identity.dart' show EvidenceIdentityStore;
 import 'local_ai_engine.dart' show AiBackend;
 import 'local_ai_options.dart';
 import 'local_ai_store.dart';
@@ -43,9 +44,34 @@ const evalCategories = <String, String>{
 String evalKey(String documentId, String sequence) => '$documentId\u0000$sequence';
 
 class EvalExpected {
-  const EvalExpected(this.documentId, this.sequence);
+  const EvalExpected(this.documentId, this.sequence,
+      {this.segmentId, this.bodySha256, this.libraryId,
+      this.libraryRevision, this.evidenceVersion});
   final String documentId, sequence;
+  final int? segmentId, libraryRevision, evidenceVersion;
+  final String? bodySha256, libraryId;
   String get key => evalKey(documentId, sequence);
+  bool get identified => segmentId != null && bodySha256 != null &&
+      libraryId != null && libraryRevision != null && evidenceVersion != null;
+  String get identityKey => jsonEncode([
+    documentId, sequence, segmentId, bodySha256, libraryId,
+    libraryRevision, evidenceVersion,
+  ]);
+  Map<String, Object?> toJson() => {
+    'documentId': documentId, 'sequence': sequence,
+    if (segmentId != null) 'segmentId': segmentId,
+    if (bodySha256 != null) 'bodySha256': bodySha256,
+    if (libraryId != null) 'libraryId': libraryId,
+    if (libraryRevision != null) 'libraryRevision': libraryRevision,
+    if (evidenceVersion != null) 'evidenceVersion': evidenceVersion,
+  };
+  static EvalExpected parse(Map e) => EvalExpected(
+    e['documentId'].toString(), e['sequence'].toString(),
+    segmentId: e['segmentId'] as int?, bodySha256: e['bodySha256'] as String?,
+    libraryId: e['libraryId'] as String?,
+    libraryRevision: e['libraryRevision'] as int?,
+    evidenceVersion: e['evidenceVersion'] as int?,
+  );
 }
 
 class EvalQuestion {
@@ -70,6 +96,10 @@ class EvalQuestion {
   final List<String> tags;
   bool get approved => review == 'approved';
   Set<String> get relevantKeys => {for (final e in expected) e.key};
+  bool get identified => expectedKind == 'identified_paragraphs';
+  Set<String> get scoringKeys => {
+    for (final e in expected) identified ? e.identityKey : e.key,
+  };
 
   factory EvalQuestion.fromJson(Map<String, dynamic> j) {
     String text(String k, [String d = '']) {
@@ -84,7 +114,7 @@ class EvalQuestion {
       question: text('question'),
       expected: [
         for (final e in raw)
-          if (e is Map) EvalExpected(e['documentId'].toString(), e['sequence'].toString())
+          if (e is Map) EvalExpected.parse(e)
           else throw FormatException('دليل متوقع غير صالح في ${j['id']}'),
       ],
       tags: [for (final t in (j['tags'] as List? ?? const [])) t.toString()],
@@ -106,7 +136,7 @@ class EvalQuestion {
         if (ownerNotes.isNotEmpty) 'ownerNotes': ownerNotes,
         'expectedKind': expectedKind,
         if (variants.isNotEmpty) 'variants': variants,
-        'expected': [for (final e in expected) {'documentId': e.documentId, 'sequence': e.sequence}],
+        'expected': [for (final e in expected) e.toJson()],
       };
 }
 
@@ -134,7 +164,14 @@ class EvalSet {
       if (q.id.isEmpty || !seen.add(q.id)) throw FormatException('معرف سؤال فارغ أو مكرر: ${q.id}');
       if (q.question.trim().isEmpty) throw FormatException('نص سؤال فارغ: ${q.id}');
       if (q.expected.isEmpty) throw FormatException('سؤال بلا أدلة متوقعة: ${q.id}');
-      if (q.expected.map((e) => e.key).toSet().length != q.expected.length) {
+      if (q.identified && q.expected.any((e) =>
+          !e.identified || e.segmentId! <= 0 ||
+          e.libraryRevision! < 0 || e.evidenceVersion! <= 0 ||
+          e.libraryId!.trim().isEmpty ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(e.bodySha256!))) {
+        throw FormatException('هوية دليل مرجعي ناقصة أو غير صالحة: ${q.id}');
+      }
+      if (q.expected.map((e) => q.identified ? e.identityKey : e.key).toSet().length != q.expected.length) {
         throw FormatException('أدلة متوقعة مكررة: ${q.id}');
       }
       if (!evalReviewStates.contains(q.review)) throw FormatException('حالة مراجعة غير معروفة: ${q.id}');
@@ -400,6 +437,11 @@ class EvalMethodReport {
       };
 }
 
+String evalSourceIdentity(AiSource source) => jsonEncode([
+  source.documentId, source.sequence, source.segmentId, source.bodySha256,
+  source.libraryId, source.libraryRevision, source.evidenceVersion,
+]);
+
 class EvalLab {
   EvalLab({this.headingKeys = const {}});
   final Set<String> headingKeys;
@@ -414,9 +456,11 @@ class EvalLab {
         final timer = Stopwatch()..start();
         try {
           final found = await method.run(q);
-          final keys = dedupeKeys(found.map(sourceKey).map(_normalizeKey));
+          final keys = dedupeKeys(found.map(q.identified
+              ? evalSourceIdentity : sourceKey).map(_normalizeKey));
           rows.add(EvalQuestionResult(q, keys,
-              computeRetrievalMetrics(keys, q.relevantKeys.map(_normalizeKey).toSet(), headingKeys: headingKeys),
+              computeRetrievalMetrics(keys, q.scoringKeys.map(_normalizeKey).toSet(),
+                headingKeys: q.identified ? const {} : headingKeys),
               timer.elapsedMilliseconds));
         } catch (e) {
           rows.add(EvalQuestionResult(q, const [], null, timer.elapsedMilliseconds, error: e.runtimeType.toString()));
@@ -437,12 +481,12 @@ class EvalLab {
     final out = <String, ReaderMetrics>{};
     for (final q in questions) {
       final found = await pool(q);
-      final poolKeys = found.map(sourceKey).toSet();
+      final poolKeys = found.map(q.identified ? evalSourceIdentity : sourceKey).toSet();
       final chosen = await selector(q, found);
       if (!chosen.every(poolKeys.contains)) {
         throw StateError('القارئ اختار فقرة خارج المجموعة المقدمة له: ${q.id}');
       }
-      out[q.id] = computeReaderMetrics(poolKeys, chosen, q.relevantKeys);
+      out[q.id] = computeReaderMetrics(poolKeys, chosen, q.scoringKeys);
     }
     return out;
   }
@@ -471,6 +515,13 @@ EvalMethod evalFtsMethod(LocalAiStore store, {int limit = 384}) => EvalMethod('f
               score: 0)
       ];
     });
+
+/// Use for approved identity-scored evaluations. A stale, duplicate, heading
+/// or otherwise ambiguous paragraph fails this question; it cannot score as
+/// a matching (document, sequence) merely because those two fields agree.
+EvalMethod evalWithEvidenceIdentity(EvalMethod base, EvidenceIdentityStore identities) =>
+    EvalMethod('${base.id}+identity', '${base.label} — هوية الفقرة', (q) async =>
+      identities.capture(await base.run(q)), simulated: base.simulated);
 
 /// Exact semantic search only (vectors required; no lexical contribution).
 EvalMethod evalSemanticMethod(LocalAiStore store, EvalVectorFor vectorFor,

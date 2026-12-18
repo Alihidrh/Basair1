@@ -113,6 +113,47 @@ void main() {
     });
   });
 
+  group('identified human evidence', () {
+    test('rejects incomplete identity and preserves a complete reviewed reference', () {
+      final digest = 'a' * 64;
+      final approved = file([
+        '{"id":"verified","question":"س","review":"approved",'
+        '"expectedKind":"identified_paragraphs","expected":[{"documentId":"d",'
+        '"sequence":"1","segmentId":7,"bodySha256":"$digest",'
+        '"libraryId":"library-A","libraryRevision":2,"evidenceVersion":1}]}',
+      ]);
+      final set = EvalSet.parse(approved);
+      expect(EvalSet.parse(set.toJsonString()).approved.single.expected.single.segmentId, 7);
+      expect(() => EvalSet.parse(approved.replaceFirst('"segmentId":7,', '')),
+        throwsFormatException);
+      expect(() => EvalSet.parse(approved.replaceFirst(digest, 'bad')),
+        throwsFormatException);
+    });
+
+    test('same document and sequence with changed body or library gets no credit', () async {
+      final digest = 'a' * 64;
+      final set = EvalSet.parse(file([
+        '{"id":"verified","question":"س","review":"approved",'
+        '"expectedKind":"identified_paragraphs","expected":[{"documentId":"d",'
+        '"sequence":"1","segmentId":7,"bodySha256":"$digest",'
+        '"libraryId":"library-A","libraryRevision":2,"evidenceVersion":1}]}',
+      ]));
+      AiSource source(String bodyDigest, String libraryId) => AiSource(
+        documentId:'d',sequence:'1',title:'x',body:'x',score:1,
+        segmentId:7,bodySha256:bodyDigest,libraryId:libraryId,
+        libraryRevision:2,evidenceVersion:1,
+      );
+      final reports = await EvalLab().compare(set.approved, [
+        EvalMethod('match','هوية مطابقة', (_) async => [source(digest,'library-A')]),
+        EvalMethod('changed','متن متغير', (_) async => [source('b' * 64,'library-A')]),
+        EvalMethod('other','مكتبة أخرى', (_) async => [source(digest,'library-B')]),
+      ]);
+      expect(reports[0].recall(1), 1);
+      expect(reports[1].recall(1), 0);
+      expect(reports[2].recall(1), 0);
+    });
+  });
+
   group('lab runner', () {
     test('compares methods, records failures instead of hiding them, and labels simulated ones', () async {
       final set = EvalSet.parse(file([question(id: 'a'), question(id: 'b')]));
