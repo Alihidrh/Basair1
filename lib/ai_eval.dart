@@ -547,12 +547,14 @@ EvalMethod evalHybridMethod(LocalAiStore store, EvalVectorFor vectorFor,
 EvalMethod evalWithVariants(EvalMethod base, {String? label}) => EvalMethod('${base.id}+variants', label ?? '${base.label} + صيغ بديلة', (q) async {
       final lists = <List<AiSource>>[await base.run(q)];
       for (final v in q.variants) {
-        lists.add(await base.run(EvalQuestion(id: q.id, question: v, expected: q.expected)));
+        lists.add(await base.run(EvalQuestion(id: q.id, question: v, expected: q.expected,
+          expectedKind: q.expectedKind, origin: q.origin, review: q.review,
+          reviewedBy: q.reviewedBy, tags: q.tags)));
       }
       final score = <String, double>{}, first = <String, AiSource>{};
       for (final l in lists) {
         for (var i = 0; i < l.length; i++) {
-          final key = sourceKey(l[i]);
+          final key = q.identified ? evalSourceIdentity(l[i]) : sourceKey(l[i]);
           first.putIfAbsent(key, () => l[i]);
           score[key] = (score[key] ?? 0) + 1 / (60 + i);
         }

@@ -130,6 +130,23 @@ void main() {
         throwsFormatException);
     });
 
+    test('human variants keep distinct rows with the same paragraph number', () async {
+      final digest = 'a' * 64;
+      final q = EvalQuestion(id:'q',question:'س',expectedKind:'identified_paragraphs',
+        variants:const ['صيغة أخرى'], expected:[
+          EvalExpected('d','1',segmentId:7,bodySha256:digest,
+            libraryId:'library-A',libraryRevision:2,evidenceVersion:1),
+        ]);
+      final combined = evalWithVariants(EvalMethod('m','m',(question) async => [
+        AiSource(documentId:'d',sequence:'1',title:'x',body:'x',score:1,
+          segmentId: question.question == 'س' ? 7 : 8,
+          bodySha256:digest,libraryId:'library-A',
+          libraryRevision:2,evidenceVersion:1),
+      ]));
+      final found = await combined.run(q);
+      expect(found.map((s) => s.segmentId), [7,8]);
+    });
+
     test('same document and sequence with changed body or library gets no credit', () async {
       final digest = 'a' * 64;
       final set = EvalSet.parse(file([
