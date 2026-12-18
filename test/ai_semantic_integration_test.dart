@@ -76,6 +76,11 @@ class ControlledReview extends ReviewPipe {
       relation['type'] = 'conflicting';
       relation['handled'] = false;
     }
+    // A negative finding must carry a negative overall verdict.
+    // Inconsistent verdicts are tested separately.
+    if (status != 'supported' || !qualifiers || !attribution || conflict) {
+      value['approved'] = false;
+    }
     return jsonEncode(value);
   }
 }

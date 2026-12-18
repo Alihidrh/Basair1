@@ -19,7 +19,8 @@ String semanticReviewFixture(
                 .first,
           )
           as Map;
-  final draft = jsonDecode(data['draft'] as String) as Map;
+  final wireDraft = data['draft'];
+  final draft = (wireDraft is String ? jsonDecode(wireDraft) : wireDraft) as Map;
   final segments = draft['segments'] as List;
   final pairs = <String, List<int>>{};
   for (final s in segments) {
@@ -43,7 +44,7 @@ String semanticReviewFixture(
                   ? <int>[0]
                   : ((segments[i] as Map)['refs'] as List))
             {
-              'segment': i,
+              'segment': (segments[i] as Map)['index'] ?? i,
               'reference': ref,
               'status': 'supported',
               'qualifiersPreserved': true,

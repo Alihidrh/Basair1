@@ -319,12 +319,6 @@ Future<AnswerReviewResult> reviewAnswer({
   for (var attempt = 0; attempt <= config.corrections; attempt++) {
     checkCancelled();
     if(languagePolicyProvider!=null)language=await languagePolicyProvider();
-    final identityIssues=await evidenceCheck?.call(checked.answer)??<SegmentFailure>[];
-    if(identityIssues.isNotEmpty){final f=identityIssues.first;checked=DraftCheck(checked.answer,f,[for(final e in identityIssues)e.message],findings:identityIssues);
-      for(final e in identityIssues) {
-        progress?.failure(StageId.verify,e.code.name,e.detail,segment:e.segment,reference:e.reference,target:StageId.search);
-      }
-      return finish(false,'لم تثبت هوية الأدلة الأصلية');}
     if (!await libraryUnchanged()) {
       checked = DraftCheck(
         null,
@@ -345,6 +339,13 @@ Future<AnswerReviewResult> reviewAnswer({
       synthesis: synthesis,
       checkAxes: true,languagePolicy:language,question:question,
     );
+    final identityIssues=await evidenceCheck?.call(checked.answer)??<SegmentFailure>[];
+    if(identityIssues.isNotEmpty){final f=identityIssues.first;checked=DraftCheck(checked.answer,f,[for(final e in identityIssues)e.message],findings:identityIssues);
+      for(final e in identityIssues) {
+        progress?.failure(StageId.verify,e.code.name,e.detail,segment:e.segment,reference:e.reference,target:StageId.search);
+      }
+      progress?.end(StageId.verify, StageState.failed, 'لم تثبت هوية الأدلة الأصلية');
+      return finish(false,'لم تثبت هوية الأدلة الأصلية');}
     if(checked.failure!=null) {for(final f in checked.findings.isEmpty?[checked.failure!]:checked.findings) {
       progress?.failure(StageId.verify,f.code.name,f.detail,segment:f.segment,reference:f.reference,target:f.responsibleStage==null?(f.code==SegmentFailureCode.corpusChanged?StageId.search:StageId.answer):StageId.values.byName(f.responsibleStage!));
     }}
@@ -457,6 +458,13 @@ Future<AnswerReviewResult> reviewAnswer({
         final replacements = <int, AnswerSegment>{};
         var localPassed = true;
         var relationsPassed = true;
+        final semanticFindings = <SegmentFailure>[];
+        void recordFinding(SegmentFailure finding) {
+          semanticFindings.add(finding);
+          progress?.failure(StageId.review, finding.code.name, finding.detail,
+            segment: finding.segment, reference: finding.reference,
+            target: StageId.values.byName(finding.responsibleStage ?? 'review'));
+        }
         final localAssessments = <Map<String, dynamic>>[];
         final relationAssessments = <Map<String, dynamic>>[];
         final coverageAssessments = <Map<String, dynamic>>[];
@@ -492,7 +500,17 @@ Future<AnswerReviewResult> reviewAnswer({
             0, answer: part, requireDetailed: true,
           );
           localPassed = localPassed && result.approved;
-          if (result.assessment != null) localAssessments.add(result.assessment!.data);
+          if (result.assessment != null) {
+            localAssessments.add(result.assessment!.data);
+            for (final finding in result.assessment!.findings) {
+              recordFinding(finding);
+            }
+          }
+          if (!result.approved && (result.assessment?.findings.isEmpty ?? true)) {
+            recordFinding(SegmentFailure(SegmentFailureCode.semanticUncertain,
+              result.issues.join('؛ '), segment: segment.index,
+              responsibleStage: 'review'));
+          }
           notes.addAll(result.issues);
           progress?.event('partial_semantic_assessment', stage: StageId.review, data: {
             'segment': segment.index,
@@ -588,6 +606,11 @@ Future<AnswerReviewResult> reviewAnswer({
               0,
             );
             relationsPassed = relationsPassed && relation.approved;
+            if (!relation.approved) {
+              recordFinding(SegmentFailure(SegmentFailureCode.semanticUncertain,
+                relation.issues.join('؛ '), segment: pair.first.index,
+                responsibleStage: 'synthesis'));
+            }
             relationAssessments.add({'segments': pair.map((s) => s.index).toList(), 'approved': relation.approved, 'issues': relation.issues});
             notes.addAll(relation.issues);
             progress?.event('cross_segment_review', stage: StageId.review, data: {
@@ -674,7 +697,12 @@ Future<AnswerReviewResult> reviewAnswer({
 
           }
           semanticCoveragePassed = semanticCoveragePassed && verdict.approved;
-          if (!verdict.approved) missingCoverage[i + 1] = verdict.issues;
+          if (!verdict.approved) {
+            missingCoverage[i + 1] = verdict.issues;
+            recordFinding(SegmentFailure(SegmentFailureCode.semanticUncertain,
+              verdict.issues.join('؛ '), reference: i + 1,
+              responsibleStage: 'synthesis'));
+          }
           final record = <String, dynamic>{'reference': i + 1, 'approved': verdict.approved, 'issues': verdict.issues};
           coverageAssessments.add(record);
           notes.addAll(verdict.issues);
@@ -772,7 +800,8 @@ Future<AnswerReviewResult> reviewAnswer({
         checked = DraftCheck(
           StructuredAnswer(lead: answer.lead, segments: answer.segments,
             failure: answer.failure, assessment: assessment),
-          checked.failure, checked.issues, findings: checked.findings,
+          checked.failure ?? semanticFindings.firstOrNull, checked.issues,
+          findings: [...checked.findings, ...semanticFindings],
         );
         progress?.event('semantic_assessment', stage: StageId.review, data: assessment);
         if (!await libraryUnchanged()) return finish(false, 'تغيرت المكتبة قبل الاعتماد');

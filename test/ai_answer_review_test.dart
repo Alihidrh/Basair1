@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:albaynat_true_rebuild/ai_answer_review.dart';
 import 'package:albaynat_true_rebuild/ai_answer_segments.dart';
+import 'package:albaynat_true_rebuild/ai_source.dart' show paragraphDigest;
 import 'package:albaynat_true_rebuild/ai_candidate_pool.dart';
 import 'package:albaynat_true_rebuild/ai_engine_adapter.dart';
 import 'package:albaynat_true_rebuild/ai_evidence_reader.dart';
@@ -123,6 +124,89 @@ class Judge extends FakeAi {
   }
 }
 
+/// Force only the complete review outside the context window. All local
+/// calls still use the production prompt, parser, and checkpoint path.
+class BoundedJudge extends Judge implements AiTokenBudgetBackend {
+  BoundedJudge({this.rejectPart = false, this.rejectPair = false,
+    this.rejectCoverage = false, this.splitCoverage = false});
+  final bool rejectPart, rejectPair, rejectCoverage, splitCoverage;
+  final localCalls = <int>[];
+  int pairCalls = 0, coverageCalls = 0;
+  @override
+  Future<int> contextTokens() async => 4096;
+  @override
+  Future<int> countText(String text) async => text.length;
+  @override
+  Future<int> countPromptTokens(List<Map<String, String>> messages) async {
+    final user = messages.last['content']!;
+    if (user.contains('<answer_review_data>') && user.contains('"draft":"')) {
+      return 100000;
+    }
+    if (splitCoverage && user.contains('<answer_coverage_data>')) {
+      return 100000;
+    }
+    return 100;
+  }
+
+  @override
+  Future<String> complete(List<Map<String, String>> messages, {
+    int maxTokens = 700,
+  }) async {
+    final user = messages.last['content']!;
+    if (user.contains('<answer_review_data>')) {
+      final raw = jsonDecode(semanticReviewFixture(messages)) as Map;
+      final support = ((raw['assessment'] as Map)['supports'] as List).first as Map;
+      final index = support['segment'] as int;
+      localCalls.add(index);
+      if (rejectPart && index == 0 && user.contains('الزكاة فريضة مالية.')) {
+        final payload = jsonDecode(user.split('<answer_review_data>\n').last
+          .split('\n</answer_review_data>').first) as Map;
+        final segment = ((payload['draft'] as Map)['segments'] as List).single as Map;
+        if (segment['text'] == 'الزكاة فريضة مالية.') {
+          support['status'] = 'partial';
+          raw['approved'] = false;
+        }
+      }
+      return jsonEncode(raw);
+    }
+    if (user.contains('<answer_relation_data>')) {
+      pairCalls++;
+      return rejectPair ? reject : approve;
+    }
+    if (user.contains('<answer_coverage_data>')) {
+      coverageCalls++;
+      return rejectCoverage ? reject : approve;
+    }
+    if (splitCoverage) {
+      final payload = jsonDecode(user) as Map;
+      if (payload.containsKey('obligations')) return approve;
+      if (!payload.containsKey('obligation')) {
+        return '{"obligations":["مضمون لازم"]}';
+      }
+      // The model reports coverage only in the segment which lacks the
+      // paragraph's citation. That must never count as covered.
+      final segment = payload['segment'] as Map;
+      final refs = segment['refs'] as List;
+      final body = payload['body'] as String;
+      final expected = body.contains('الزكاة') ? 1 : 2;
+      return jsonEncode({'status': refs.contains(expected) ? 'absent' : 'covered'});
+    }
+    throw StateError('Unexpected bounded review prompt');
+  }
+}
+
+final identifiedSources = [
+  for (var i = 0; i < sources.length; i++)
+    AiSource.fromJson({
+      ...sources[i].toJson(),
+      'segmentId': i + 1,
+      'bodySha256': paragraphDigest(sources[i].body),
+      'libraryId': 'fixture-library',
+      'libraryRevision': 1,
+      'evidenceVersion': 1,
+    }),
+];
+
 class ReviewPipe extends PipeAi {
   ReviewPipe({
     required super.finalText,
@@ -205,11 +289,13 @@ void main() {
       ReviewAdapterFactory? factory,
       int context = 16384,
       PipelineProgress? progress,
+      List<AiSource> reviewSources = sources,
+      Future<List<SegmentFailure>> Function(StructuredAnswer?)? evidenceCheck,
     }) => reviewAnswer(
       question: 'سؤال فقهي',
       userInput: 'مدخل المستخدم',
       draft: raw ?? draft(),
-      sources: sources,
+      sources: reviewSources,
       fidelity: policy,
       requireCitation: true,
       synthesis: synthesis(complete: covered),
@@ -229,7 +315,72 @@ void main() {
       outputTokens: 1024,
       reviewerFor: factory,
       progress: progress,
+      evidenceCheck: evidenceCheck,
     );
+
+    test('bounded negative review keeps typed findings and checks all pairs and sources', () async {
+      for (final judge in [
+        BoundedJudge(rejectPart: true),
+        BoundedJudge(rejectPair: true),
+        BoundedJudge(rejectCoverage: true),
+        BoundedJudge(splitCoverage: true),
+      ]) {
+        final r = await run(judge: judge, reviewSources: identifiedSources,
+          config: const AnswerReviewConfig(maxCorrections: 0));
+        expect(r.approved, isFalse, reason: r.stop);
+        expect(judge.localCalls, [0, 1]);
+        expect(judge.pairCalls, 1);
+        if (!judge.splitCoverage) expect(judge.coverageCalls, 2);
+        expect(r.check.findings, isNotEmpty);
+        expect(r.check.failure!.code, judge.rejectPart
+          ? SegmentFailureCode.partialSupport : SegmentFailureCode.semanticUncertain);
+        expect(r.check.failure!.responsibleStage, judge.rejectPart ? 'answer' : 'synthesis');
+        expect(r.check.answer!.assessment!['globalReviewComplete'], isTrue);
+        expect(r.check.answer!.assessment!['modelApproved'], isFalse);
+      }
+    });
+
+    test('bounded selective correction rechecks edited segment and reuses unchanged one', () async {
+      final judge = BoundedJudge(rejectPart: true);
+      var corrections = 0;
+      final r = await run(judge: judge, reviewSources: identifiedSources,
+        correct: (messages) async {
+          corrections++;
+          final user = messages.last['content']!;
+          expect(user, contains('الزكاة'));
+          expect(user, isNot(contains('الصدقة')));
+          return jsonEncode({'segments': [
+            {'kind': 'quote', 'text': 'الزكاة فريضة مالية', 'refs': [1]},
+          ]});
+        });
+      expect(r.approved, isTrue, reason: r.stop);
+      expect(corrections, 1);
+      expect(judge.localCalls, [0, 1, 0]);
+      expect(r.check.answer!.segments[1].text, 'الصدقة تطوع.');
+      expect(r.check.answer!.assessment!['globalReviewComplete'], isTrue);
+      expect(r.check.findings, isEmpty);
+    });
+
+    test('evidence identity is checked against the corrected draft, not the old references', () async {
+      final judge = Judge(verdict: reject);
+      final checkedReferences = <int>[];
+      final rows = (jsonDecode(draft()) as Map)['segments'] as List;
+      final r = await run(judge: judge,
+        correct: (_) async => jsonEncode({'segments': rows.reversed.toList()}),
+        evidenceCheck: (answer) async {
+          final number = answer!.segments.first.refs.first.number;
+          checkedReferences.add(number);
+          return number == 2
+            ? [const SegmentFailure(SegmentFailureCode.evidenceChanged,
+                'synthetic changed evidence', segment: 0, reference: 2,
+                responsibleStage: 'search')]
+            : [];
+        });
+      expect(checkedReferences, [1, 2]);
+      expect(judge.calls, 1);
+      expect(r.approved, isFalse);
+      expect(r.check.failure!.reference, 2);
+    });
 
     test(
       'first valid draft passes text, axes, policy and model review',
