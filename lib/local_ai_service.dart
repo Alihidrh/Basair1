@@ -24,6 +24,7 @@ import 'ai_answer_segments.dart';
 import 'ai_answer_batches.dart';
 import 'ai_adaptive_input.dart';
 import 'ai_answer_review.dart';
+import 'ai_review_feedback.dart';
 import 'ai_model_registry.dart' show engineLlamaCpp, ModelTask;
 
 class AiReply {
@@ -338,7 +339,8 @@ class LocalAiService {
         _say('العودة الموجهة إلى ${request.target.name} لإعادة المحاولة…');
         try {
           reply=await _answerRun(question,mode:mode,documentIds:documentIds,
-            analysisInput:analysisInput,history:history,onText:onText,resumeTaskId:owner.id);
+            analysisInput:analysisInput,history:history,onText:onText,resumeTaskId:owner.id,
+            returnReview:previousReview);
           progress?.event('automatic_return_attempt_completed',stage:request.target,data:{
             'number':retry+1,'state':reply.state.name,'sameTask':true});
         } on AiCancelled {rethrow;}
@@ -487,7 +489,7 @@ class LocalAiService {
       reference:failure.reference,target:failure.responsibleStage==null?(failure.code==SegmentFailureCode.corpusChanged?StageId.search:StageId.answer):StageId.values.byName(failure.responsibleStage!));
   }
 
-  Future<AiReply> _answerRun(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun,String? resumeTaskId})=>_exclusive((epoch) async {
+  Future<AiReply> _answerRun(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun,String? resumeTaskId,AnswerReviewResult? returnReview})=>_exclusive((epoch) async {
     lastReview=null;
     final originalQuery=question.trim();
     if(originalQuery.isEmpty)throw const FormatException('اكتب سؤالًا أو مهمة تحليل');
@@ -539,7 +541,8 @@ class LocalAiService {
     for(final issue in issues){progress?.notice(issue);}
     coordinator?.assignments(setup?.operation);
     final returned=coordinator?.previousReturn;
-    final synthesisFeedback=returned?.target==StageId.synthesis?returned?.toJson():null;
+    final synthesisFeedback=returned?.target==StageId.synthesis
+      ?synthesisReturnFeedback(returned!,returnReview):null;
     if(needsBrief) {
       final stage=mode=='free'?StageId.read:StageId.understand;
       query=await _stage<String>(stage,checkpoint:'question_input',
