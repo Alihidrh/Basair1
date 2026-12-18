@@ -65,6 +65,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   String jaisModelFile='';
   AiLocalPaths localPaths=const AiLocalPaths();
   bool ready=false,busy=false;
+  double sidebarWidth=250;
   /// Read-only view of the dispatch recovery journal: pending count, or why it could not be read.
   int? recoveryPending;String? recoveryError;
   AiOptions options=const AiOptions();
@@ -243,7 +244,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> chooseSession(int? id) async {
     if(busy)return;
     final request=++selectionEpoch;
-    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;resumable=null;});return;}
+    if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;resumable=null;question.clear();attachment.clear();});return;}
     final rows=await store.messages(id);
     if(!mounted||request!=selectionEpoch)return;
     {final saved=await store.sessionContext(id);if(!mounted||request!=selectionEpoch)return;selectedRuntimeIdentity=parseChatRuntimeIdentity(saved[chatRuntimeContextKey]);mode=['chat','semantic','analysis','reasoning','free'].contains(saved['mode'])?saved['mode'] as String:'chat';scope=AiScope.fromJson(Map<String,dynamic>.from(saved['scope'] as Map? ?? {}));options=AiOptions.fromJson({...options.toJson(),...Map<String,dynamic>.from(saved['answer'] as Map? ?? {})});if(ready){await engine.stop();configure();}}
@@ -446,6 +447,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
             ]),
             ListView(children:[
               SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('فحص هوية المحركات وإصداراتها')),
+              SimpleDialogOption(key:const Key('ai-execution-export'),onPressed:()=>Navigator.pop(ctx,'export'),child:const Text('تصدير سجل التنفيذ والأدلة محليًا')),
               SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'diagnostic'),child:const Text('نسخ تشخيص الأداء دون النصوص')),
               SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'benchmark'),child:const Text('اختبار رد قصير على الجهاز')),
             ]),
@@ -484,6 +486,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(choice=='paths'){await pathSettings();return;}
     if(choice=='pipeline'){await pipelineSettings();return;}
     if(choice=='diagnostic'){await copyDiagnostic();return;}
+    if(choice=='export'){await exportExecution();return;}
     if(choice=='unload'){chat.cancel();store.closeSearch();updateStatus('طُلب تفريغ النماذج وأُغلقت ذاكرة البحث؛ يبقى الحجز حتى تأكيد خروج العمليات، دون حذف الفهرس.');return;}
     if(choice=='benchmark'){
       await run(() async {final result=await service.answer('أجب بكلمة واحدة فقط: جاهز',mode:'free',onText:showPartial);
@@ -579,7 +582,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   Widget sidebar({bool drawer=false}) {
     final filtered=sessions.where((s)=>s['title'].toString().contains(chatFilter.text.trim())).toList();
-    return Material(key:const Key('ai-conversation-sidebar'),color:originalNavy,child:SizedBox(width:250,child:SafeArea(top:false,child:Column(children:[
+    return Material(key:const Key('ai-conversation-sidebar'),color:originalNavy,child:SizedBox(width:drawer?300:sidebarWidth,child:SafeArea(top:false,child:Column(children:[
       Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         const BasairBrand(compact:true),const SizedBox(height:10),
         FilledButton.icon(key:const Key('ai-new-session'),onPressed:busy||!ready?null:(){chooseSession(null);if(drawer)Navigator.pop(context);},icon:const Icon(Icons.add),label:const Text('محادثة جديدة')),
@@ -606,6 +609,12 @@ class _LocalAiPageState extends State<LocalAiPage> {
       const Padding(padding:EdgeInsets.all(10),child:Row(children:[Icon(Icons.lock_outline,size:15,color:originalGold),SizedBox(width:8),Expanded(child:Text('بصائر • يعمل الذكاء على جهازك',style:TextStyle(color:basairMuted,fontSize:12)))])),
     ]))));
   }
+  Widget sidebarHandle()=>MouseRegion(cursor:SystemMouseCursors.resizeColumn,child:GestureDetector(key:const Key('ai-sidebar-resize'),
+    behavior:HitTestBehavior.opaque,onHorizontalDragUpdate:(details){
+      final factor=Directionality.of(context)==TextDirection.rtl?-1.0:1.0;
+      setState(()=>sidebarWidth=(sidebarWidth+factor*details.delta.dx).clamp(220.0,420.0).toDouble());
+    },child:Center(child:Container(width:8,color:Colors.transparent,
+      child:Center(child:Container(width:2,color:const Color(0xFF29464A)))))));
   /// IA-28: a structured answer is drawn as typed segments with the references under each one; a failed one shows the
   /// «غير موثقة» banner above the saved text; any other message (user, quick chat, older rows) is the plain text as before.
   List<Widget> answerBody(Map<String,Object?> message,{required bool user,required bool live,required List<AiSource> sources}) {
@@ -633,6 +642,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
       decoration:BoxDecoration(color:user?const Color(0xFF225448):Colors.white,borderRadius:BorderRadius.circular(12),border:Border.all(color:user?const Color(0xFF377260):basairBorder)),
       child:Material(color:Colors.transparent,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Row(children:[Icon(user?Icons.person_outline:Icons.auto_awesome,size:19,color:user?originalGold:basairAccent),const SizedBox(width:8),Expanded(child:Text(user?'أنت':live?'بصائر يكتب…':'بصائر',style:TextStyle(color:user?originalGold:basairAccent,fontSize:14,fontWeight:FontWeight.w700))),
+          if(user&&!live)IconButton(key:const Key('ai-edit-as-new'),tooltip:'تعديل كرسالة جديدة',visualDensity:VisualDensity.compact,
+            onPressed:busy?null:()async {final draft=message['content'].toString();await chooseSession(null);
+              if(mounted){setState(()=>question.text=draft);}},
+            icon:const Icon(Icons.edit_outlined,size:17,color:originalGold)),
           if(!live)IconButton(tooltip:'نسخ الرسالة',visualDensity:VisualDensity.compact,onPressed:()=>Clipboard.setData(ClipboardData(text:message['content'].toString())),icon:Icon(Icons.copy_outlined,size:17,color:user?originalGold:basairAccent))]),
         const SizedBox(height:8),...answerBody(message,user:user,live:live,sources:sources),
         if(sources.isNotEmpty)...[const SizedBox(height:8),const Divider(),Text('الأدلة المعروضة • ${sources.length} فقرات',style:const TextStyle(color:basairAccent,fontSize:14,fontWeight:FontWeight.w700)),
@@ -789,13 +802,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
         if(Navigator.of(context).canPop())IconButton(tooltip:'رجوع',onPressed:busy?null:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_forward)),
         const Expanded(child:Text('مساعد بصائر',style:TextStyle(fontSize:19,fontWeight:FontWeight.w600))),
       ]),actions:[
-        IconButton(key:const Key('ai-research'),tooltip:'بحث مطول ومراجعة كل المكتبة',onPressed:busy||!ready?null:researchPage,icon:const Icon(Icons.auto_stories_outlined)),
-        IconButton(key:const Key('ai-execution-export'),tooltip:'تصدير سجل التنفيذ والأدلة محليًا',onPressed:ready&&!busy?exportExecution:null,icon:const Icon(Icons.file_download_outlined)),
-        IconButton(tooltip:'نسخ تشخيص الأداء',onPressed:ready?copyDiagnostic:null,icon:const Icon(Icons.speed)),
         IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
       ]),
       bottomNavigationBar:widget.onNavigate==null?null:BasairNavigation(index:2,onSelected:busy?null:(i){if(i!=2)widget.onNavigate!(i);}),
-      body:SafeArea(top:false,child:Row(children:[if(wide)sidebar(),Expanded(child:workspace())])),
+      body:SafeArea(top:false,child:Row(children:[if(wide)...[sidebar(),sidebarHandle()],Expanded(child:workspace())])),
     ));
   }));
 }

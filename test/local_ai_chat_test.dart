@@ -393,6 +393,10 @@ void main() {
         ),
       );
       await tick();
+      final sidebarBefore=tester.getSize(find.byKey(const Key('ai-conversation-sidebar'))).width;
+      await tester.drag(find.byKey(const Key('ai-sidebar-resize')),const Offset(-60,0));
+      await tester.pump();
+      expect(tester.getSize(find.byKey(const Key('ai-conversation-sidebar'))).width,greaterThan(sidebarBefore));
       tester
           .widget<DropdownButton<String>>(find.byKey(const Key('ai-mode')))
           .onChanged!('free');
@@ -439,6 +443,10 @@ void main() {
       );
       expect(await tester.runAsync(() => store.messages(id)), before);
       expect(find.textContaining('لم تُضف الرسالة'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('ai-edit-as-new')).first);
+      await tick();
+      expect(tester.widget<TextField>(find.byKey(const Key('ai-question'))).controller!.text,'أول');
+      expect(await tester.runAsync(() => store.messages(id)),before);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

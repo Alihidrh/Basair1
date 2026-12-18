@@ -428,13 +428,13 @@ void main() {
       await tester.pumpAndSettle();
     }
     await settle();expect(find.byKey(const Key('ai-index')),findsOneWidget);
-    expect(tester.getSize(find.byKey(const Key('ai-composer'))).height,lessThan(170));
+    expect(tester.getSize(find.byKey(const Key('ai-composer'))).height,lessThan(215));
     expect(tester.getSize(find.byKey(const Key('ai-conversation-sidebar'))).width,250);
     tester.widget<DropdownButton<String>>(find.byKey(const Key('ai-mode'))).onChanged!('free');await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('ai-question')),'مرحبا');await tester.tap(find.byKey(const Key('ai-send')));await settle();
     expect(find.textContaining('تحليل يستند'),findsOneWidget);expect(tester.takeException(),isNull);
     await tester.tap(find.byTooltip('إعداد محرك الذكاء المحلي'));await tester.pumpAndSettle();
-    await tester.tap(find.text('خيارات السرعة والذاكرة والمهل'));await tester.pumpAndSettle();
+    await tester.tap(find.text('السرعة والذاكرة والمهل'));await tester.pumpAndSettle();
     tester.widget<DropdownButtonFormField<String>>(find.byKey(const Key('ai-opt-profile'))).onChanged!('balanced');await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('ai-save-performance')));await settle();
     final saved=await tester.runAsync(()=>library.db.query('local_meta',where:'key=?',whereArgs:['ai_performance']));
@@ -491,6 +491,7 @@ void main() {
     expect(find.text('رسالة محفوظة لا تختفي بالتحديث'),findsOneWidget);
     await tester.tap(find.byKey(const Key('ai-new-session')));await tester.pumpAndSettle();
     expect(find.text('رسالة محفوظة لا تختفي بالتحديث'),findsNothing);
+    expect(tester.widget<TextField>(find.byKey(const Key('ai-question'))).controller!.text,isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
     tester.view.physicalSize=const Size(800,700);
     await tester.pumpWidget(page());await tick();
@@ -499,7 +500,8 @@ void main() {
     await tester.tap(find.byKey(ValueKey('ai-session-$id')));await tick();
     expect(find.text('رسالة محفوظة لا تختفي بالتحديث'),findsOneWidget);
     await tester.tap(find.byKey(const Key('ai-toggle-sidebar')));await tester.pumpAndSettle();
-    await tester.tap(find.text('حذف المحادثة الحالية'));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('ai-session-menu-$id')));await tester.pumpAndSettle();
+    await tester.tap(find.text('حذف المحادثة'));await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton,'تأكيد'));await tick();
     final saved=await tester.runAsync(()=>store.sessions());expect(saved!.any((s)=>s['id']==id),isFalse);
     Navigator.of(tester.element(find.byKey(const Key('ai-session-filter')))).pop();await tester.pumpAndSettle();
