@@ -126,7 +126,18 @@ void main() {
     expect(fake.completions,greaterThan(2));
     expect(fake.prompts.expand((m)=>m).any((m)=>m['content']!.contains('TAILEND')),isTrue);
     expect((await library.db.query('documents',where:'id=?',whereArgs:['arabic:ai1'])),isNotEmpty);
-    await expectLater(LocalAiService(store,fake).answer('سؤال',analysisInput:'ا'*60001),throwsFormatException);
+    final longAttachment='${'ا'*60001} END-LONG-ATTACHMENT';
+    final longQuestion='${'مطلب '*800} END-LONG-QUESTION';
+    final service=LocalAiService(store,fake,options:const AiOptions(profile:'fast'));
+    final reply=await service.answer(longQuestion,mode:'free',analysisInput:longAttachment);
+    expect(reply.incomplete,isTrue);
+    expect(reply.text,contains('لم تُثبت بعد تغطية'));
+    expect(fake.prompts.expand((m)=>m).any((m)=>m['content']!.contains('END-LONG-ATTACHMENT')),isTrue);
+    expect(fake.prompts.expand((m)=>m).any((m)=>m['content']!.contains('END-LONG-QUESTION')),isTrue);
+    final task=(await library.db.query('ai_execution_tasks',where:'id=?',whereArgs:[service.lastTaskId])).single;
+    final input=jsonDecode(task['input_json'] as String) as Map;
+    expect(input['query'],longQuestion);
+    expect(input['input'],longAttachment);
   });
   test('cancellation prevents committing the currently computing paragraph',() async {
     final fake=FakeAi()..blocked=Completer<List<double>>();

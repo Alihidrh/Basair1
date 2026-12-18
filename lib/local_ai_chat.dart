@@ -40,17 +40,8 @@ class LocalAiChat {
   }) async {
     if (_busy) throw StateError('هناك طلب محادثة قيد التنفيذ');
     final query = question.trim();
-    if (query.isEmpty ||
-        query.runes.length > 3000 ||
-        analysisInput.runes.length > 60000) {
-      throw const FormatException(
-        'حد السؤال 1–3000 حرف، والمرفق حتى 60000 حرف',
-      );
-    }
-    if (service.options.profile == 'fast' && query.runes.length > 1600) {
-      throw const FormatException(
-        'السؤال طويل للوضع السريع؛ اختر متوازن أو موسع',
-      );
+    if (query.isEmpty) {
+      throw const FormatException('اكتب سؤالًا أو مهمة تحليل');
     }
     _busy = true;
     service.lastTaskId=null;

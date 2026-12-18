@@ -77,10 +77,13 @@ class QuestionPlan {
     j['question'] as String,j['mainTopic'] as String,
     List<String>.from(j['subTopics'] as List),
     [for(final a in j['axes'] as List)PlanAxis(a['title'] as String,List<String>.from(a['queries'] as List))],
-    List<String>.from(j['concepts'] as List),List<String>.from(j['searchQueries'] as List),
+    List<String>.from(j['concepts'] as List),
+    List<String>.from(j['searchQueries'] as List)
+      .where((q) => !(j['inputParts'] as List? ?? const []).contains(q)).toList(),
     PlanSource.values.byName(j['source'] as String),
     j['fallbackReason']==null?null:PlanFallbackReason.values.byName(j['fallbackReason'] as String),
-    j['fallbackDetail'] as String,List<String>.from(j['notes'] as List));
+    j['fallbackDetail'] as String,List<String>.from(j['notes'] as List),
+    inputParts: List<String>.from(j['inputParts'] as List? ?? const []));
   QuestionPlan._(
     this.question,
     this.mainTopic,
@@ -91,17 +94,20 @@ class QuestionPlan {
     this.source,
     this.fallbackReason,
     this.fallbackDetail,
-    List<String> notes,
-  ) : subTopics = List.unmodifiable(subTopics),
+    List<String> notes, {
+    List<String> inputParts = const [],
+  }) : inputParts = List.unmodifiable(inputParts),
+      subTopics = List.unmodifiable(subTopics),
       axes = List.unmodifiable(axes),
       concepts = List.unmodifiable(concepts),
       modelQueries = List.unmodifiable(modelQueries),
       searchQueries = List.unmodifiable(
-        _compose(question, axes, modelQueries, notes),
+        _withInputParts(_compose(question, axes, modelQueries, notes), inputParts),
       ),
       notes = List.unmodifiable(notes);
 
-  /// The user's question, byte for byte.
+  /// Original question for ordinary plans; working brief for an adaptive plan.
+  /// The original user input is separately preserved in the execution task.
   final String question;
   final String mainTopic;
   final List<String> subTopics;
@@ -110,13 +116,20 @@ class QuestionPlan {
 
   /// Top-level queries proposed by the model (empty for rule plans).
   final List<String> modelQueries;
+  /// Original user fragments, not generated model queries. All distinct
+  /// fragments participate in retrieval even beyond the single-plan cap.
+  final List<String> inputParts;
+  QuestionPlan withInputParts(List<String> parts) => QuestionPlan._(
+    question, mainTopic, subTopics, axes, concepts, modelQueries, source,
+    fallbackReason, fallbackDetail, [...notes], inputParts: parts);
   final PlanSource source;
   final PlanFallbackReason? fallbackReason;
   final String fallbackDetail;
   final List<String> notes;
 
   /// What the search runs, in order: the question first, then axis queries,
-  /// then the other queries; de-duplicated; capped with a note.
+  /// then the other model queries; de-duplicated; model queries are capped.
+  /// Original user fragments are appended independently.
   final List<String> searchQueries;
   bool get fromModel => source == PlanSource.model;
 
@@ -127,11 +140,22 @@ class QuestionPlan {
     'axes': [for (final a in axes) a.toJson()],
     'concepts': concepts,
     'searchQueries': searchQueries,
+    if (inputParts.isNotEmpty) 'inputParts': inputParts,
     'source': source.name,
     'fallbackReason': fallbackReason?.name,
     'fallbackDetail': fallbackDetail,
     'notes': notes,
   };
+}
+
+List<String> _withInputParts(List<String> queries, List<String> parts) {
+  final result = [...queries];
+  final seen = queries.map((q) => normalizeArabic(q).trim()).toSet();
+  for (final part in parts) {
+    final key = normalizeArabic(part).trim();
+    if (key.isNotEmpty && seen.add(key)) result.add(part);
+  }
+  return result;
 }
 
 List<String> _compose(

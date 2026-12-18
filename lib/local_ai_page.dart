@@ -200,7 +200,6 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> send()=>run(() async {
     final text=question.text.trim();
     if(text.isEmpty){updateStatus('اكتب سؤالًا أو مهمة تحليل أولًا');return;}
-    if(text.runes.length>3000||attachment.text.runes.length>60000){updateStatus('حد السؤال 3000 حرف، والنص المرفق 60000 حرف');return;}
     partialText='';
     final scopeKey=EvidenceCheckpoints.scopeKey(sourceIds);
     // Resume ONLY the same question, mode and scope as the interrupted run; the reader itself still refuses a changed library.
@@ -622,9 +621,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
     ]),
     if(mode=='analysis'||mode=='reasoning')fidelityPicker(),
     const SizedBox(height:8),
-    TextField(key:const Key('ai-question'),controller:question,enabled:!busy,minLines:1,maxLines:3,style:const TextStyle(fontSize:18),decoration:const InputDecoration(hintText:'اكتب سؤالك أو مهمتك هنا… حتى 3000 حرف',border:InputBorder.none,enabledBorder:InputBorder.none,fillColor:Colors.white)),
+    TextField(key:const Key('ai-question'),controller:question,enabled:!busy,minLines:1,maxLines:3,style:const TextStyle(fontSize:18),decoration:const InputDecoration(hintText:'اكتب سؤالك أو مهمتك هنا…',border:InputBorder.none,enabledBorder:InputBorder.none,fillColor:Colors.white)),
     ExpansionTile(dense:true,minTileHeight:32,visualDensity:VisualDensity.compact,tilePadding:const EdgeInsets.symmetric(horizontal:4),title:const Text('إرفاق نص أو محادثة للتحليل',style:TextStyle(fontSize:13)),children:[
-      TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص هنا — حتى 60000 حرف؛ يُحفظ مع السؤال')),
+      TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص هنا — يُحفظ مع السؤال ويُحلل على دفعات عند الحاجة')),
     ]),
   ])));
   IconData stageIcon(StageState st)=>switch(st){
