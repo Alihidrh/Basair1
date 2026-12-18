@@ -350,6 +350,26 @@ void main() {
         expect(r.check.failure!.responsibleStage, judge.rejectPart ? 'answer' : 'synthesis');
         expect(r.check.answer!.assessment!['globalReviewComplete'], isTrue);
         expect(r.check.answer!.assessment!['modelApproved'], isFalse);
+        final coverage = r.check.answer!.assessment!['coverageAssessments'] as List;
+        expect(coverage.length, 2);
+        for (var i = 0; i < coverage.length; i++) {
+          final row = coverage[i] as Map;
+          final identity = row['sourceIdentity'] as Map;
+          expect(identity['segmentId'], identifiedSources[i].segmentId);
+          expect(identity['bodySha256'], identifiedSources[i].bodySha256);
+          expect(identity['libraryId'], identifiedSources[i].libraryId);
+          expect(row['method'], judge.splitCoverage ? 'bounded_obligations' : 'full_draft');
+          if (judge.splitCoverage) {
+            expect(row['extractionApproved'], isTrue);
+            final obligation = (row['obligations'] as List).single as Map;
+            expect(obligation['text'], 'مضمون لازم');
+            expect(obligation['modelApproved'], isFalse);
+            expect(obligation['citedSegments'], isEmpty);
+            expect(obligation['uncitedSegments'], [1 - i]);
+          } else {
+            expect(row.containsKey('obligations'), isFalse);
+          }
+        }
       }
     });
 

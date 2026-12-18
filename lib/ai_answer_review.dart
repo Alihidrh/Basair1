@@ -621,9 +621,9 @@ Future<AnswerReviewResult> reviewAnswer({
             });
           }
         }
-        // Check every original passage against the entire draft. If even one
-        // coverage prompt cannot fit, the outer budget guard refuses approval.
-        // Do not silently substitute excerpts or infer coverage from citations.
+        // Review each original passage against the draft. If that cannot fit,
+        // enumerate and validate its obligations against individual segments.
+        // Never silently substitute excerpts or infer coverage from citations.
         var semanticCoveragePassed = true;
         final missingCoverage = <int, List<String>>{};
         for (var i = 0; i < sources.length; i++) {
@@ -646,6 +646,17 @@ Future<AnswerReviewResult> reviewAnswer({
             },
           ];
           ReviewVerdict verdict;
+          final source = sources[i];
+          final record = <String, dynamic>{
+            'reference': i + 1,
+            'sourceIdentity': {
+              'documentId': source.documentId, 'sequence': source.sequence,
+              'segmentId': source.segmentId, 'bodySha256': source.bodySha256,
+              'libraryId': source.libraryId, 'libraryRevision': source.libraryRevision,
+              'evidenceVersion': source.evidenceVersion,
+            },
+            'method': 'full_draft',
+          };
           try {
             verdict = parseReviewVerdict(
               await runVerdict('coverage-$attempt-${i + 1}', coverageMessages), 0,
@@ -660,9 +671,13 @@ Future<AnswerReviewResult> reviewAnswer({
             final obligations = parseCoverageObligations(await runVerdict(
               'coverage-obligations-$attempt-${i + 1}', extraction));
             final diagnostics = <String>[];
+            final obligationRecords = <Map<String, dynamic>>[];
+            record['method'] = 'bounded_obligations';
             for (var k = 0; k < obligations.length; k++) {
-              var covered = false;
-              var contradicted = false;
+              final supported = <int>[];
+              final uncited = <int>[];
+              final contradicted = <int>[];
+              final uncertain = <int>[];
               for (final segment in answer.segments) {
                 checkCancelled();
                 if (!await libraryUnchanged()) return finish(false, 'تغيرت المكتبة أثناء فحص التغطية');
@@ -676,14 +691,31 @@ Future<AnswerReviewResult> reviewAnswer({
                 ];
                 final status = parseCoverageStatus(await runVerdict(
                   'coverage-obligation-$attempt-${i + 1}-$k-${segment.index}', localMessages));
-                covered = covered || (status == 'covered' &&
-                    segment.refs.any((ref) => ref.number == i + 1));
-                contradicted = contradicted || status == 'contradicted' || status == 'uncertain';
+                switch (status) {
+                  case 'covered':
+                    if (segment.refs.any((ref) => ref.number == i + 1)) {
+                      supported.add(segment.index);
+                    } else {
+                      uncited.add(segment.index);
+                    }
+                  case 'contradicted':
+                    contradicted.add(segment.index);
+                  case 'uncertain':
+                    uncertain.add(segment.index);
+                  case 'absent':
+                    break;
+                }
                 progress?.event('coverage_obligation_checked', stage: StageId.review, data: {
                   'reference': i + 1, 'obligation': k, 'segment': segment.index, 'status': status,
                 });
               }
-              if (!covered || contradicted) diagnostics.add('المضمون ${k + 1}: ${obligations[k]} — غير مكتمل أو متعارض');
+              final passed = supported.isNotEmpty && contradicted.isEmpty && uncertain.isEmpty;
+              obligationRecords.add({
+                'index': k, 'text': obligations[k], 'modelApproved': passed,
+                'citedSegments': supported, 'uncitedSegments': uncited,
+                'contradictedSegments': contradicted, 'uncertainSegments': uncertain,
+              });
+              if (!passed) diagnostics.add('المضمون ${k + 1}: ${obligations[k]} — غير مكتمل أو متعارض');
             }
             // Independently check that extraction did not omit relevant content.
             final extractionCheck = <Map<String, String>>[
@@ -692,6 +724,9 @@ Future<AnswerReviewResult> reviewAnswer({
             ];
             final completeness = parseReviewVerdict(await runVerdict(
               'coverage-extraction-check-$attempt-${i + 1}', extractionCheck), 0);
+            record['obligations'] = obligationRecords;
+            record['extractionApproved'] = completeness.approved;
+            record['extractionIssues'] = completeness.issues;
             diagnostics.addAll(completeness.issues);
             verdict = ReviewVerdict(completeness.approved && diagnostics.isEmpty, diagnostics);
 
@@ -703,7 +738,8 @@ Future<AnswerReviewResult> reviewAnswer({
               verdict.issues.join('؛ '), reference: i + 1,
               responsibleStage: 'synthesis'));
           }
-          final record = <String, dynamic>{'reference': i + 1, 'approved': verdict.approved, 'issues': verdict.issues};
+          record['approved'] = verdict.approved;
+          record['issues'] = verdict.issues;
           coverageAssessments.add(record);
           notes.addAll(verdict.issues);
           progress?.event('semantic_coverage_review', stage: StageId.review, data: record);
