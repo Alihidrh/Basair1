@@ -195,13 +195,15 @@ class ExecutionStore {
       if(event.type=='directed_return') {
         final name=event.data['target'];
         for(final stage in StageId.values) {
-          if(stage.name==name)return ExecutionReturn(stage,
+          if(stage.name==name) {
+            return ExecutionReturn(stage,
             event.data['code'] as String? ?? 'review_rejected',
             segment:event.data['segment'] as int?,
             reference:event.data['reference'] as int?,
             detail:event.data['detail'] as String? ?? '',
             sourceIdentity:event.data['sourceIdentity'] is Map
               ?Map<String,Object?>.from(event.data['sourceIdentity'] as Map):null);
+          }
         }
         return null;
       }

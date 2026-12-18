@@ -14,6 +14,7 @@ import 'ai_retrieval.dart';
 import 'ai_candidate_pool.dart';
 import 'ai_pool_rerank.dart';
 import 'ai_evidence_reader.dart';
+import 'ai_evidence_projection.dart';
 import 'ai_supplementary_search.dart';
 import 'ai_synthesis.dart';
 import 'ai_question_plan.dart';
@@ -320,7 +321,9 @@ class LocalAiService {
         if(reply.state.approved||owner==null||request==null||
             !request.mayRetryAutomatically||_executionIdentity==null||
             (mode!='analysis'&&mode!='reasoning')||
-            _questionReduced||_attachmentReduced)break;
+            _questionReduced||_attachmentReduced) {
+          break;
+        }
         try {await owner.validate();}
         on AiCancelled {rethrow;}
         catch(e) {
@@ -408,6 +411,11 @@ class LocalAiService {
   Future<void> _preserveReply(TaskCoordinator owner,AiReply reply)=>owner.preserveResult({
     'text':reply.text,'coverage':reply.coverage,'state':reply.state.name,
     'sources':reply.sources.map((s)=>s.toJson()).toList(),'structured':reply.structured?.toJson(),
+    if(reply.reading!=null)'evidenceLedger':projectEvidenceLedger(
+      ledger:reply.reading!.ledger,sources:reply.sources,synthesis:reply.synthesis,
+      draft:reply.structured?.segments.isNotEmpty==true
+        ?reply.structured:lastReview?.check.answer??reply.structured,
+      answerApproved:reply.state.approved),
   },reply.state.approved?StageState.done:StageState.partial);
 
   Map<String,Object?> _assignmentSnapshot(EvidenceReaderSetup? setup)=>{
