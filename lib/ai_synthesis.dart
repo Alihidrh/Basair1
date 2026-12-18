@@ -356,6 +356,7 @@ Future<SynthesisResult> runSynthesis({
   SynthesisConfig config = const SynthesisConfig(),
   String scope = '',
   FidelityPolicy fidelity = FidelityPolicy.off,
+  Map<String,Object?>? reviewFeedback,
   bool resume = false,
   bool Function()? cancelled,
   void Function(String)? onStatus,
@@ -479,11 +480,34 @@ Future<SynthesisResult> runSynthesis({
   await cps.ensure();
   final revision = await EvidenceCheckpoints(store.db).revision();
   final key = synthesisKey(plan.question, revision, fidelity.scope(scope));
+  // Review findings are diagnostic data, not evidence. Use a content identity
+  // when translating an old reference into this synthesis numbering.
+  final feedback=reviewFeedback==null?null:Map<String,Object?>.from(reviewFeedback);
+  if(feedback!=null) {
+    final identity=feedback['sourceIdentity'];
+    final oldReference=feedback.remove('reference');
+    if(oldReference!=null)feedback['previousReference']=oldReference;
+    if(identity is Map) {
+      for(final e in usable) {
+        final c=e.candidate;
+        if(identity['segmentId']==c.segmentId&&identity['bodySha256']==sha256.convert(utf8.encode(c.body)).toString()) {
+          feedback['currentReference']=globalOf[c.segmentId];
+          break;
+        }
+      }
+    }
+  }
+  final feedbackWire=feedback==null?'':jsonEncode(feedback);
+  List<Map<String,String>> withFeedback(List<Map<String,String>> messages) =>
+    feedback==null?messages:[
+      ...messages.take(messages.length-1),
+      {...messages.last,'content':'${messages.last['content']}\n<review_feedback>\n$feedbackWire\n</review_feedback>\nملاحظات غير ملزمة؛ تحقق منها على المتون الأصلية ولا تستشهد بها كدليل.'},
+    ];
 
   // ---- budgets (a probe prompt with no passages gives the fixed overhead)
   int fixed(List<Map<String, String>> m) => measure(m.map((x) => x['content']!).join('\n')) + 16;
-  final mapOverhead = fixed(mapMessages(plan.question, 'محور', false, const [], fidelity: fidelity));
-  final reduceOverhead = fixed(reduceMessages(plan.question, 'محور', false, const [], fidelity: fidelity));
+  final mapOverhead = fixed(withFeedback(mapMessages(plan.question, 'محور', false, const [], fidelity: fidelity)));
+  final reduceOverhead = fixed(withFeedback(reduceMessages(plan.question, 'محور', false, const [], fidelity: fidelity)));
   final mapBudget = context - mapOverhead - config.mapTokens - config.margin;
   final reduceBudget = context - reduceOverhead - config.reduceTokens - config.margin;
   if (mapBudget < 64 || reduceBudget < 64) {
@@ -549,7 +573,7 @@ Future<SynthesisResult> runSynthesis({
     }
     await selectRole(ModelTask.analyze);
     final rendered = [for (final it in items) renderSynthesisItem(globalOf[it.candidate.segmentId]!, it, labelOf(ledger.bySegment(it.candidate.segmentId)!))];
-    final msgs = mapMessages(plan.question, ax.title, ax.isQuestion, rendered, fidelity: fidelity);
+    final msgs = withFeedback(mapMessages(plan.question, ax.title, ax.isQuestion, rendered, fidelity: fidelity));
     if (exactPromptTokens != null) {
       final n = await exactPromptTokens(msgs);
       if (n + config.mapTokens + config.margin > context) {
@@ -575,7 +599,7 @@ Future<SynthesisResult> runSynthesis({
         return;
       }
     }
-    final hash = _hash([plan.question, ax.title, for (final it in items) '${globalOf[it.candidate.segmentId]}:${it.part.start}:${it.part.end}:${it.candidate.body.length}']);
+    final hash = _hash([plan.question, ax.title, if(feedbackWire.isNotEmpty)feedbackWire, for (final it in items) '${globalOf[it.candidate.segmentId]}:${it.part.start}:${it.part.end}:${it.candidate.body.length}']);
     final reusedBefore = ax.reusedStages;
     final raw = await step(stage, hash, msgs, config.mapTokens, ax);
     if (raw == null) {
@@ -681,9 +705,9 @@ Future<SynthesisResult> runSynthesis({
         }
         onStatus?.call('تجميع ملاحظات المحور ${axIdx + 1} — مرحلة ${level + 1}: ${part + 1}/${chunks.length}');
         final texts = [for (final n in ch) n.text];
-        final hash = _hash([plan.question, ax.title, ...texts]);
+        final hash = _hash([plan.question, ax.title, if(feedbackWire.isNotEmpty)feedbackWire, ...texts]);
         final before = ax.reusedStages;
-        final raw = await step(stage, hash, reduceMessages(plan.question, ax.title, ax.isQuestion, texts, fidelity: fidelity), config.reduceTokens, ax);
+        final raw = await step(stage, hash, withFeedback(reduceMessages(plan.question, ax.title, ax.isQuestion, texts, fidelity: fidelity)), config.reduceTokens, ax);
         ax.reduceCalls++;
         if (raw == null) {
           next.add(concat('خطوة الاختزال $stage لم تتم؛ بقيت ملاحظاتها كما هي'));

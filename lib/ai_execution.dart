@@ -183,7 +183,10 @@ class ExecutionStore {
   /// The persisted return request is read on resume; successful upstream
   /// checkpoints remain available while downstream review checkpoints cannot
   /// silently reapprove an old verdict.
-  Future<StageId?> lastReturnTarget(String taskId) async {
+  Future<StageId?> lastReturnTarget(String taskId) async =>
+      (await lastReturn(taskId))?.target;
+
+  Future<ExecutionReturn?> lastReturn(String taskId) async {
     await ensure();
     final rows=await db.query('ai_execution_events',columns:['event'],where:'task_id=?',
       whereArgs:[taskId],orderBy:'attempt DESC,sequence DESC');
@@ -191,7 +194,15 @@ class ExecutionStore {
       final event=ExecutionEvent.fromJson(Map<String,dynamic>.from(jsonDecode(row['event'] as String) as Map));
       if(event.type=='directed_return') {
         final name=event.data['target'];
-        for(final stage in StageId.values) {if(stage.name==name)return stage;}
+        for(final stage in StageId.values) {
+          if(stage.name==name)return ExecutionReturn(stage,
+            event.data['code'] as String? ?? 'review_rejected',
+            segment:event.data['segment'] as int?,
+            reference:event.data['reference'] as int?,
+            detail:event.data['detail'] as String? ?? '',
+            sourceIdentity:event.data['sourceIdentity'] is Map
+              ?Map<String,Object?>.from(event.data['sourceIdentity'] as Map):null);
+        }
         return null;
       }
     }
@@ -378,15 +389,25 @@ class ExecutionInputChanged extends StateError {
 /// dependent products; it does not silently rerun the whole question or weaken
 /// the IA-27/28/29/30 acceptance gates.
 class ExecutionReturn {
-  const ExecutionReturn(this.target, this.code, {this.segment, this.reference});
+  const ExecutionReturn(this.target, this.code, {this.segment, this.reference,
+    this.detail='', this.sourceIdentity});
   final StageId target;
-  final String code;
+  final String code, detail;
   final int? segment, reference;
+  final Map<String,Object?>? sourceIdentity;
+  /// A bounded retry is allowed only inside a stable execution. Corpus and
+  /// identity errors must remain explicit; changing the library is not repair.
+  bool get mayRetryAutomatically =>
+      {StageId.answer,StageId.review,StageId.synthesis}.contains(target) &&
+      !{'corpusChanged','evidenceChanged','missingEvidence','ambiguousEvidence',
+        'libraryMismatch','evidenceIdentity','languagePolicy'}.contains(code);
   Map<String, Object?> toJson() => {
     'target': target.name,
     'code': code,
     'segment': segment,
     'reference': reference,
+    if(detail.isNotEmpty)'detail':detail,
+    if(sourceIdentity!=null)'sourceIdentity':sourceIdentity,
   };
 }
 
@@ -421,6 +442,7 @@ class TaskCoordinator {
       false;
   bool _closed = false;
   StageId? returnTarget;
+  ExecutionReturn? previousReturn, requestedReturn;
   Future<void> open({
     required Object input,
     required ExecutionPlan plan,
@@ -466,7 +488,8 @@ class TaskCoordinator {
     }
     resumed = old != null;
     id = resumeId ?? 'task-${DateTime.now().microsecondsSinceEpoch}';
-    returnTarget=old==null?null:await store.lastReturnTarget(id);
+    previousReturn=old==null?null:await store.lastReturn(id);
+    returnTarget=previousReturn?.target;
     attempt = (old?['attempt'] as int? ?? 0) + 1;
     await store.db.insert('ai_execution_tasks', {
       'id': id,
@@ -721,6 +744,7 @@ class TaskCoordinator {
 
   Future<void> returnTo(ExecutionReturn request) async {
     checkCancelled?.call();
+    requestedReturn=request;
     returnTarget=request.target;
     final affected = plan.affectedBy(request.target);
     for (final s in affected) {

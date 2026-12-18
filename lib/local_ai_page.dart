@@ -166,6 +166,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
       enableBatchedAnswers:engine is AiRoleRuntime||engine is LocalAiEngine,
+      automaticReturnLimit:1,
       readerSetup:()=>loadReaderSetup(widget.library.db,operationOverride:engine is AiRoleRuntime?(engine as AiRoleRuntime).operation:null,adapters:engine is AiRoleRuntime?(engine as AiRoleRuntime).adapters:const {}),
       supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig,
       review:pipeline.reviewConfig,

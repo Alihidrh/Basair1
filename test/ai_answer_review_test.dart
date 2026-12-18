@@ -884,6 +884,7 @@ void main() {
       ReviewPipe ai, {
       PipelineProgress? progress,
       int corrections = 2,
+      int automaticReturns = 0,
     }) => LocalAiService(
       store,
       ai,
@@ -897,6 +898,7 @@ void main() {
       synthesis: cfg2,
       progress: progress,
       review: AnswerReviewConfig(maxCorrections: corrections),
+      automaticReturnLimit: automaticReturns,
     );
 
     test(
@@ -916,6 +918,32 @@ void main() {
         expect(p.stateOf(StageId.result), StageState.done);
       },
     );
+    test('one automatic directed retry stays in the task and reuses upstream checkpoints', () async {
+      final ai=ReviewPipe(finalText:answer(),verdict:reject);
+      ai.onReview=() {if(ai.reviews>1)ai.verdict=approve;};
+      final svc=service(ai,corrections:0,automaticReturns:1);
+      final r=await svc.answer(qc,mode:'reasoning',executionIdentity:'directed-return-fixture');
+      expect(r.state,AnswerState.complete,reason:r.text);
+      expect(ai.reviews,2);
+      final report=await svc.exportExecution(includeArtifacts:true);
+      final task=report['task'] as Map;
+      expect(task['attempt'],2);
+      final events=(report['events'] as List).cast<Map>();
+      expect(events.where((e)=>e['type']=='automatic_return_started').length,1);
+      expect(events.any((e)=>e['attempt']==2&&e['type']=='checkpoint_reused'&&e['stage']=='search'),isTrue);
+      expect((report['artifactHistory'] as List).any((row)=>(row as Map)['stage']=='result'),isTrue);
+    });
+
+    test('automatic directed retry limit preserves rejection if review still fails', () async {
+      final ai=ReviewPipe(finalText:answer(),verdict:reject);
+      final svc=service(ai,corrections:0,automaticReturns:1);
+      final r=await svc.answer(qc,mode:'reasoning',executionIdentity:'directed-return-rejected-fixture');
+      expect(r.state.approved,isFalse);
+      expect(ai.reviews,2);
+      final report=await svc.exportExecution(includeArtifacts:true);
+      expect((report['task'] as Map)['attempt'],2);
+    });
+
     test(
       'failed review is stored as unapproved with sources and excluded from assistant history',
       () async {

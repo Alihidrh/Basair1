@@ -297,6 +297,8 @@ void main() {
           'missing_axis',
           segment: 2,
           reference: 4,
+          detail: 'راجع حكم القيد',
+          sourceIdentity: {'segmentId': 45,'bodySha256':'fixture'},
         ),
       );
       expect(await store.artifact(c.id, StageId.search), isNotNull);
@@ -308,6 +310,11 @@ void main() {
       expect(await store.lastReturnTarget(c.id), StageId.synthesis);
       final resumed=await start(resume:c.id,mode:'analysis');
       expect(resumed.returnTarget,StageId.synthesis);
+      expect(resumed.previousReturn!.detail,'راجع حكم القيد');
+      expect(resumed.previousReturn!.sourceIdentity!['segmentId'],45);
+      expect(resumed.requestedReturn,isNull);
+      expect(resumed.previousReturn!.mayRetryAutomatically,isTrue);
+      expect(const ExecutionReturn(StageId.search,'corpusChanged').mayRetryAutomatically,isFalse);
       expect(await store.artifact(c.id,StageId.read),isNotNull);
       expect(await store.artifact(c.id,StageId.answer),isNull);
       await resumed.finish('partial');
