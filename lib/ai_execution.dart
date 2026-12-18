@@ -400,7 +400,7 @@ class ExecutionReturn {
   /// A bounded retry is allowed only inside a stable execution. Corpus and
   /// identity errors must remain explicit; changing the library is not repair.
   bool get mayRetryAutomatically =>
-      {StageId.answer,StageId.review,StageId.synthesis}.contains(target) &&
+      {StageId.answer,StageId.review,StageId.synthesis,StageId.supplementary}.contains(target) &&
       !{'corpusChanged','evidenceChanged','missingEvidence','ambiguousEvidence',
         'libraryMismatch','evidenceIdentity','languagePolicy'}.contains(code);
   Map<String, Object?> toJson() => {

@@ -411,6 +411,24 @@ void main() {
       expect(rows.single.source, 'model');
     });
 
+    test('directed review query reads new paragraphs even when lexical gap is unrelated', () async {
+      final m = _Model((_, __) => queriesJson([]));
+      final s = await start(store, m);
+      final before = s.initial.ledger.length;
+      final r = await runSupplementarySearch(
+        search: s.search, plan: s.plan, initial: s.initial, reread: s.reread,
+        operation: s.op, adapters: s.adapters,
+        config: const SupplementaryConfig(maxRounds: 1, useModel: false),
+        directedQueries: ['عطاء الخير'],
+      );
+      expect(r.queries, ['عطاء الخير']);
+      expect(r.rounds.single.source, 'review');
+      expect(r.newCandidates, 2);
+      expect(r.reading.ledger.length, before + 2);
+      expect(r.stop, SupplementaryStop.roundLimit);
+      expect((await SupplementaryCheckpoints(store.db).queries(s.initial.runId)).single.source, 'review');
+    });
+
     test('the gap prompt the model received carries no library text', () async {
       final m = _Model((_, __) => attributed('الإنفاق التطوعي'));
       final s = await start(store, m);

@@ -515,6 +515,7 @@ Future<SupplementaryResult> runSupplementarySearch({
   Map<String, EngineAdapter> adapters = const {},
   SupplementaryConfig config = const SupplementaryConfig(),
   Future<void> Function()? rescore,
+  List<String> directedQueries = const [],
   bool Function()? cancelled,
   void Function(String)? onStatus,
 }) async {
@@ -580,6 +581,7 @@ Future<SupplementaryResult> runSupplementarySearch({
     if (prior.isNotEmpty) notes.add('استُؤنف: $roundsDone جولة و$queriesDone استعلامًا سابقًا مُحتسبة من الحد');
   }
   var round = roundsDone, widened = false;
+  var directedPending = directedQueries.isNotEmpty;
   final model = config.useModel ? resolveGapModel(operation, adapters) : (adapter: null as EngineAdapter?, reason: 'النموذج معطّل في الإعداد');
   SupplementaryRound? current;
 
@@ -591,7 +593,7 @@ Future<SupplementaryResult> runSupplementarySearch({
         final n = 'محاور بلا مصطلح بحث لا تُقيَّم: ${assessment.unassessable.join('، ')}';
         if (!notes.contains(n)) notes.add(n);
       }
-      if (assessment.gaps.isEmpty) return finish(SupplementaryStop.noGaps);
+      if (assessment.gaps.isEmpty && !directedPending) return finish(SupplementaryStop.noGaps);
       if (round >= config.effectiveRounds) return finish(SupplementaryStop.roundLimit);
       final queryRoom = [config.maxTotalQueries - queriesDone, search.maxQueries - search.queries.length].reduce((a, b) => a < b ? a : b);
       if (queryRoom <= 0) return finish(SupplementaryStop.queryLimit);
@@ -604,7 +606,21 @@ Future<SupplementaryResult> runSupplementarySearch({
       final limit = queryRoom < config.maxQueriesPerRound ? queryRoom : config.maxQueriesPerRound;
       var queries = <GapQuery>[];
       var source = 'rules';
-      if (model.adapter != null) {
+      if (directedPending) {
+        directedPending = false;
+        source = 'review';
+        for (final q in directedQueries) {
+          if (queries.length >= limit) {
+            break;
+          }
+          final parsed = parseGapQueries(jsonEncode({'queries': [q]}),
+            max: 1, gapCount: 1, done: {...done, ...queries.map((e) => _norm(e.text))});
+          if (parsed.ok && parsed.queries.isNotEmpty) {
+            queries.add(GapQuery(parsed.queries.single.text));
+          }
+        }
+        current.notes.add('استعلامات موجّهة من مراجعة تغطية مرفوضة؛ تُقرأ النتائج قبل أي اعتماد');
+      } else if (model.adapter != null) {
         modelCalls++;
         try {
           final raw = (await model.adapter!.generate(GenerationRequest(
@@ -632,7 +648,9 @@ Future<SupplementaryResult> runSupplementarySearch({
       } else if (config.useModel) {
         current.notes.add('لا نموذج يقترح الاستعلامات (${model.reason}); استُعملت استعلامات القواعد');
       }
-      if (queries.isEmpty) queries = pickRuleQueries(assessment.gaps, done, limit, maxTerms: config.maxTermsPerGap, notes: current.notes);
+      if (queries.isEmpty && assessment.gaps.isNotEmpty) {
+        queries = pickRuleQueries(assessment.gaps, done, limit, maxTerms: config.maxTermsPerGap, notes: current.notes);
+      }
       current.source = source;
 
       final before = {for (final c in pool.candidates) c.segmentId};

@@ -1,6 +1,10 @@
+import 'dart:convert' show jsonEncode;
+
 import 'ai_answer_review.dart';
 import 'ai_execution.dart';
 import 'ai_pipeline_progress.dart' show StageId;
+import 'ai_retrieval.dart' show retrievalTerms;
+import 'ai_supplementary_search.dart' show parseGapQueries;
 
 /// Diagnostic feedback for the same-task synthesis retry. Only a review row
 /// with the exact source identity of the directed return is attached. Model
@@ -10,7 +14,7 @@ Map<String, Object?> synthesisReturnFeedback(
   AnswerReviewResult? previousReview,
 ) {
   final result = <String, Object?>{...request.toJson()};
-  if (request.target != StageId.synthesis ||
+  if (!{StageId.synthesis, StageId.supplementary}.contains(request.target) ||
       request.sourceIdentity == null ||
       ['segmentId','bodySha256','libraryId','libraryRevision'].any(
         (key) => request.sourceIdentity![key] == null)) {
@@ -41,4 +45,41 @@ Map<String, Object?> synthesisReturnFeedback(
     break;
   }
   return result;
+}
+
+/// Search hints from an identity-bound rejected coverage obligation. These are
+/// advisory queries, never evidence. Invalid, duplicate or oversized queries
+/// are discarded by the same parser used for ordinary supplementary search.
+List<String> reviewDirectedQueries(
+  ExecutionReturn request,
+  AnswerReviewResult? previousReview,
+) {
+  if (request.code != 'semanticUncertain') {
+    return const [];
+  }
+  final finding = synthesisReturnFeedback(request, previousReview)['coverageFinding'];
+  if (finding is! Map || finding['method'] != 'bounded_obligations' ||
+      finding['obligations'] is! List) {
+    return const [];
+  }
+  final out = <String>[];
+  final done = <String>{};
+  for (final raw in finding['obligations'] as List) {
+    if (raw is! Map || raw['modelApproved'] != false || raw['text'] is! String) {
+      continue;
+    }
+    final query = retrievalTerms(raw['text'] as String).take(8).join(' ');
+    final parsed = parseGapQueries(
+      jsonEncode({'queries': [{'gap': 1, 'query': query}]}),
+      max: 1, gapCount: 1, done: done,
+    );
+    if (parsed.ok && parsed.queries.isNotEmpty) {
+      out.add(parsed.queries.single.text);
+      done.add(parsed.queries.single.text);
+    }
+    if (out.length == 2) {
+      break;
+    }
+  }
+  return out;
 }

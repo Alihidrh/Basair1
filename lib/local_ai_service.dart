@@ -541,8 +541,10 @@ class LocalAiService {
     for(final issue in issues){progress?.notice(issue);}
     coordinator?.assignments(setup?.operation);
     final returned=coordinator?.previousReturn;
-    final synthesisFeedback=returned?.target==StageId.synthesis
-      ?synthesisReturnFeedback(returned!,returnReview):null;
+    final directedQueries=returned==null?const <String>[]:reviewDirectedQueries(returned,returnReview);
+    final synthesisFeedback=returned!=null &&
+      {StageId.synthesis, StageId.supplementary}.contains(returned.target)
+      ?synthesisReturnFeedback(returned,returnReview):null;
     if(needsBrief) {
       final stage=mode=='free'?StageId.read:StageId.understand;
       query=await _stage<String>(stage,checkpoint:'question_input',
@@ -580,6 +582,9 @@ class LocalAiService {
       // stages (supplementary, synthesis) is recorded and the evidence already read is kept.
       final supp=supplementary!=null&&supplementary!.modes.contains(mode)?supplementary:null;
       final suppOn=supp!=null&&supp.enabled;
+      final directedSearch=suppOn&&returned?.target==StageId.supplementary&&directedQueries.isNotEmpty;
+      final directedSupp=directedSearch?supp!.copyWith(
+        maxRounds:supp.effectiveRounds+1,maxTotalQueries:supp.maxTotalQueries+2):supp;
       // A new run never inherits a reading from an earlier question (the page would mistake it for a checkpoint to resume).
       lastReading=null;lastSupplementary=null;lastSynthesis=null;
       final synthCfg=synthesis!=null&&synthesis!.enabled&&synthesis!.modes.contains(mode)?synthesis:null;
@@ -606,7 +611,7 @@ class LocalAiService {
         vectorFor:counts.chunks>0?(q)async=>q==query&&queryVector!=null?queryVector:await _embedQuery(q,epoch):null,
         lexicalLimit:options.retrieval=='semantic'?0:400,cacheMegabytes:options.cacheMegabytes,cancelled:()=>epoch!=_epoch,
         // Room for the plan's queries AND the supplementary ones: the pool's own cap must never cut a query silently.
-        maxQueries:plan.searchQueries.length+(suppOn?supp.maxTotalQueries:0));
+        maxQueries:plan.searchQueries.length+(suppOn?directedSupp!.maxTotalQueries:0));
       var search=makeSearch();
       search=await _stage<PoolSearch>(StageId.search,input:{'plan':plan.toJson(),'identity':_executionIdentity,'options':options.toJson(),'revision':revision},model:counts.chunks>0||options.reranking,partial:true,
         encode:(v)=>{'pool':poolCheckpoint(v.pool),'search':v.executionCheckpoint()},
@@ -657,13 +662,14 @@ class LocalAiService {
           progress?.begin(StageId.supplementary);
           try {
             final result=await _stage<SupplementaryResult>(StageId.supplementary,
-              input:{'reading':readingSemanticInput(reading),'plan':plan.toJson(),'identity':_executionIdentity,'config':_pipelineSnapshot()},model:true,partial:true,
+              input:{'reading':readingSemanticInput(reading),'plan':plan.toJson(),'identity':_executionIdentity,'config':_pipelineSnapshot(),
+              if(directedSearch)'directedQueries':directedQueries},model:true,partial:true,
               encode:supplementaryCheckpoint,decode:restoreSupplementary,outcome:(v)=>v.stop==SupplementaryStop.cancelled?StageState.cancelled:v.remaining.isEmpty&&_supplementaryIssues(v).isEmpty?StageState.done:StageState.partial,action:()async {
               var initial=reading!;
               // The completed initial search/reader keep their original inputs. Only
               // an unfinished supplementary stage replays its own prior queries.
               // Complete supplementary artifacts bypass this action entirely.
-              if(coordinator!.resumed&&coordinator!.componentReusable(StageId.supplementary)&&initial.runId.isNotEmpty) {
+              if(coordinator!.resumed&&initial.runId.isNotEmpty) {
                 final replayed=await replaySupplementaryQueries(search,initial.runId);
                 if(replayed>0) {
                   if(options.reranking)await applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch);
@@ -673,7 +679,8 @@ class LocalAiService {
                 }
               }
               return runSupplementarySearch(search:search,plan:plan,initial:initial,reread:readAll,operation:setup?.operation,adapters:adapters,
-              config:supp,rescore:options.reranking?()=>applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch).then((_){}):null,
+              config:directedSupp!,directedQueries:directedSearch?directedQueries:const [],
+              rescore:options.reranking?()=>applyRerankHints(pool,backend,query,cancelled:()=>epoch!=_epoch).then((_){}):null,
               cancelled:()=>epoch!=_epoch,onStatus:_say).then((value)async {lastReading=value.reading;lastSupplementary=value;await coordinator?.readingCheckpoint(value.reading.runId);return value;});});
             reading=result.reading;lastReading=reading;lastSupplementary=result;supplementaryResult=result;
             final problems=_supplementaryIssues(result);
@@ -1141,14 +1148,23 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
             StageId.answer;
           final n=failure?.reference;
           final source=n!=null&&n>0&&n<=sources.length?sources[n-1]:null;
-          await coordinator?.returnTo(ExecutionReturn(target,failure?.code.name??'review_rejected',
+          final identity=source==null?null:<String,Object?>{
+            'documentId':source.documentId,'sequence':source.sequence,
+            'segmentId':source.segmentId,'bodySha256':source.bodySha256,
+            'libraryId':source.libraryId,'libraryRevision':source.libraryRevision,
+          };
+          final request=ExecutionReturn(target,failure?.code.name??'review_rejected',
             segment:failure?.segment,reference:n,
             detail:failure?.message??[reviewed.stop,...reviewed.notes].join('؛ '),
-            sourceIdentity:source==null?null:{
-              'documentId':source.documentId,'sequence':source.sequence,
-              'segmentId':source.segmentId,'bodySha256':source.bodySha256,
-              'libraryId':source.libraryId,'libraryRevision':source.libraryRevision,
-            }));
+            sourceIdentity:identity);
+          final searchReturn=target==StageId.synthesis&&supplementary!=null&&
+              supplementary!.enabled&&supplementary!.modes.contains(mode)&&
+              reviewDirectedQueries(request,lastReview).isNotEmpty;
+          await coordinator?.returnTo(searchReturn
+            ?ExecutionReturn(StageId.supplementary,request.code,
+              segment:request.segment,reference:request.reference,
+              detail:request.detail,sourceIdentity:identity)
+            :request);
         }
         if (!unchanged) progress?.end(StageId.review, StageState.failed, detail);
         final lead = '$fullCoverage\n\n${failure==null?'مراجعة قبل التسليم':'إجابة غير موثقة — ${failure.message}'}\n$detail';

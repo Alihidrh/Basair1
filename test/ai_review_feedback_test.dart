@@ -30,5 +30,13 @@ void main() {
     expect(synthesisReturnFeedback(ExecutionReturn(StageId.answer,'x',
       reference:1,sourceIdentity:identity),review)['coverageFinding'],isNull);
     expect(synthesisReturnFeedback(request,null)['coverageFinding'],isNull);
+    expect(reviewDirectedQueries(request,review), ['قيد مفقود']);
+    final directed=ExecutionReturn(StageId.supplementary,'semanticUncertain',
+      reference:1,sourceIdentity:identity);
+    expect(reviewDirectedQueries(directed,review), ['قيد مفقود']);
+    expect(reviewDirectedQueries(ExecutionReturn(StageId.supplementary,
+      'semanticUncertain',reference:1,sourceIdentity:{...identity,'segmentId':8}),review),isEmpty);
+    expect(reviewDirectedQueries(ExecutionReturn(StageId.supplementary,
+      'corpusChanged',reference:1,sourceIdentity:identity),review),isEmpty);
   });
 }
