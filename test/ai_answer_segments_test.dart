@@ -11,6 +11,7 @@ import 'package:albaynat_true_rebuild/database.dart';
 import 'package:albaynat_true_rebuild/local_ai_chat.dart';
 import 'package:albaynat_true_rebuild/local_ai_page.dart';
 import 'package:albaynat_true_rebuild/local_ai_service.dart';
+import 'package:albaynat_true_rebuild/local_ai_engine.dart' show AiTokenBudgetBackend;
 import 'package:albaynat_true_rebuild/local_ai_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,6 +65,40 @@ class _BatchAnswerAi extends PipeAi {
       for (final match in matches)
         {'kind': 'paraphrase', 'text': match.group(2)!, 'refs': [int.parse(match.group(1)!)]},
     ]);
+  }
+}
+
+class _WindowAnswerAi extends _BatchAnswerAi implements AiTokenBudgetBackend {
+  final windows = <String>[];
+  int oversized = 0;
+
+  @override
+  Future<int> contextTokens() async => 4096;
+
+  @override
+  Future<int> countText(String text) async => (text.length / 2).ceil();
+
+  @override
+  Future<int> countPromptTokens(List<Map<String, String>> messages) async {
+    final user = messages.last['content']!;
+    if (user.contains('اكتب مضامين هذا المحور') &&
+        !user.contains('هذه نافذة من فقرة واحدة') &&
+        RegExp(r'مخصوصة رقم 1$', multiLine: true).hasMatch(user)) {
+      oversized++;
+      return 4096;
+    }
+    return countText(messages.map((item) => item['content']!).join('\n'));
+  }
+
+  @override
+  Future<String> completeAnalysis(List<Map<String, String>> messages,
+      {int maxTokens = 1024, void Function(String)? onText}) async {
+    final user = messages.last['content']!;
+    if (user.contains('هذه نافذة من فقرة واحدة')) {
+      windows.add(RegExp(r'<library_data>\n\[\d+\] (.*)\n</library_data>',
+        dotAll: true).firstMatch(user)!.group(1)!);
+    }
+    return super.completeAnalysis(messages, maxTokens: maxTokens, onText: onText);
   }
 }
 
@@ -428,6 +463,20 @@ void main() {
       expect(reply.structured!.documented, isTrue);
       expect(reply.structured!.segments.length, greaterThan(4));
       expect(p.stateOf(StageId.answer), StageState.done);
+    });
+
+    test('X4-07 drafts all windows of a measured oversized paragraph without approving coverage', () async {
+      final ai = _WindowAnswerAi();
+      final progress = PipelineProgress()..start('analysis');
+      final reply = await svc(ai, batches: true, progress: progress)
+          .answer(qc, mode: 'analysis');
+      const original = 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة رقم 1';
+      expect(ai.oversized, greaterThan(0));
+      expect(ai.windows, hasLength(2));
+      expect(ai.windows.join(), original);
+      expect(reply.sources.singleWhere((source) => source.body == original).hasEvidenceIdentity, isTrue);
+      expect(reply.state, AnswerState.partial, reason: reply.text);
+      expect(reply.text, contains('لم يُتحقق من تغطية مضامينها مجتمعة'));
     });
 
     test('IA-12 corrects one malformed batch and preserves the other batch outputs', () async {

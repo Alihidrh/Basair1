@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'ai_answer_segments.dart';
+import 'ai_answer_text_verifier.dart' show literalQuoteRanges;
 import 'ai_source.dart';
 import 'ai_synthesis.dart';
 
@@ -8,21 +9,83 @@ import 'ai_synthesis.dart';
 /// the complete answer's evidence list, even when an axis uses the same paragraph
 /// as another axis. This is a drafting schedule, not a semantic coverage verdict.
 class AnswerDraftBatch {
-  AnswerDraftBatch(this.axis, Iterable<int> numbers, {this.checkpointPath = ''})
-    : numbers = List.unmodifiable(numbers);
+  AnswerDraftBatch(
+    this.axis,
+    Iterable<int> numbers, {
+    this.checkpointPath = '',
+    this.span,
+  }) : numbers = List.unmodifiable(numbers);
 
   final String axis;
   final List<int> numbers;
   final String checkpointPath;
 
-  /// Split only between original paragraphs. A singleton cannot be safely
-  /// subdivided by pretending a partial paragraph is a full source.
-  List<AnswerDraftBatch> split() {
-    if (numbers.length <= 1) return const [];
-    final middle = numbers.length ~/ 2;
+  /// A drafting window into one original paragraph. The source itself and
+  /// its global reference number are never replaced by this window.
+  final ({int start, int end})? span;
+
+  String textFor(int number, List<AiSource> sources) {
+    final body = sources[number - 1].body;
+    final window = span;
+    if (window == null) return body;
+    if (numbers.length != 1 || numbers.single != number) {
+      throw StateError('نافذة الصياغة لا تطابق رقم الفقرة');
+    }
+    return body.substring(window.start, window.end);
+  }
+
+  List<AnswerDraftBatch> split({String? singletonBody}) {
+    if (numbers.length > 1) {
+      final middle = numbers.length ~/ 2;
+      return [
+        AnswerDraftBatch(
+          axis,
+          numbers.take(middle),
+          checkpointPath: '$checkpointPath-L',
+        ),
+        AnswerDraftBatch(
+          axis,
+          numbers.skip(middle),
+          checkpointPath: '$checkpointPath-R',
+        ),
+      ];
+    }
+    if (numbers.isEmpty || singletonBody == null) return const [];
+    final start = span?.start ?? 0;
+    final end = span?.end ?? singletonBody.length;
+    final window = singletonBody.substring(start, end);
+    final runes = window.runes.toList();
+    if (runes.length < 2) return const [];
+
+    final midpoint = runes.length ~/ 2;
+    final naturalBoundary = RegExp(r'\s|[،؛.!؟]')
+        .allMatches(window)
+        .map((m) => m.end)
+        .where((i) => i >= window.length / 4 && i <= 3 * window.length / 4);
+    final target = String.fromCharCodes(runes.take(midpoint)).length;
+    final nearest = naturalBoundary.fold<int?>(
+      null,
+      (best, i) =>
+          best == null || (i - target).abs() < (best - target).abs() ? i : best,
+    );
+    final offset = nearest ?? target;
+    final cut = start + offset;
+    final left = singletonBody.substring(start, cut);
+    final right = singletonBody.substring(cut, end);
+    if (left.trim().isEmpty || right.trim().isEmpty) return const [];
     return [
-      AnswerDraftBatch(axis, numbers.take(middle), checkpointPath: '$checkpointPath-L'),
-      AnswerDraftBatch(axis, numbers.skip(middle), checkpointPath: '$checkpointPath-R'),
+      AnswerDraftBatch(
+        axis,
+        numbers,
+        checkpointPath: '$checkpointPath-L',
+        span: (start: start, end: cut),
+      ),
+      AnswerDraftBatch(
+        axis,
+        numbers,
+        checkpointPath: '$checkpointPath-R',
+        span: (start: cut, end: end),
+      ),
     ];
   }
 }
@@ -41,8 +104,13 @@ List<AnswerDraftBatch> planAnswerBatches(
 
   void add(String axis, List<int> numbers) {
     for (var i = 0; i < numbers.length; i += sourcesPerCall) {
-      batches.add(AnswerDraftBatch(axis, numbers.skip(i).take(sourcesPerCall),
-        checkpointPath: '${batches.length}'));
+      batches.add(
+        AnswerDraftBatch(
+          axis,
+          numbers.skip(i).take(sourcesPerCall),
+          checkpointPath: '${batches.length}',
+        ),
+      );
     }
     used.addAll(numbers);
   }
@@ -79,19 +147,36 @@ class AnswerBatchFailure implements Exception {
   String toString() => 'دفعة الصياغة ${batch + 1}: $detail';
 }
 
+/// Only a window may explicitly report that it contributes no relevant text.
+bool emptyAnswerWindow(String raw, AnswerDraftBatch batch) {
+  if (batch.span == null) return false;
+  try {
+    final value = jsonDecode(raw);
+    return value is Map &&
+        value.length == 1 &&
+        value['segments'] is List &&
+        (value['segments'] as List).isEmpty;
+  } on FormatException {
+    return false;
+  }
+}
+
 /// Every batch must be valid IA-28 JSON with references to paragraphs it saw.
 /// IA-30, IA-29, library identity and IA-27 still check the combined draft.
 /// No failed or truncated batch is turned into a partially approved answer.
 String assembleAnswerBatches(
   List<String> raws,
   List<AnswerDraftBatch> batches,
-  List<AiSource> sources,
-) {
+  List<AiSource> sources, {
+  bool allowEmptyWindow = false,
+}) {
   if (raws.length != batches.length || raws.isEmpty) {
     throw StateError('دفعات الإجابة غير مكتملة');
   }
   final segments = <Map<String, Object?>>[];
   for (var i = 0; i < raws.length; i++) {
+    final batch = batches[i];
+    if (emptyAnswerWindow(raws[i], batch)) continue;
     final parsed = parseAnswerSegments(raws[i], sources, requireCitation: true);
     if (!parsed.ok) throw AnswerBatchFailure(i, parsed.failure!.message);
     final allowed = batches[i].numbers.toSet();
@@ -101,6 +186,23 @@ String assembleAnswerBatches(
         throw AnswerBatchFailure(
           i,
           'استشهدت المسودة بفقرة لم تُعرض لهذه الدفعة',
+        );
+      }
+      final span = batch.span;
+      if (span != null &&
+          segment.kind.isQuotation &&
+          !segment.refs.any(
+            (ref) =>
+                literalQuoteRanges(
+                  segment.text,
+                  sources[ref.number - 1].body,
+                ).any(
+                  (range) => range.start >= span.start && range.end <= span.end,
+                ),
+          )) {
+        throw AnswerBatchFailure(
+          i,
+          'الاقتباس ليس داخل نافذة الفقرة المعروضة لهذه الدفعة',
         );
       }
       cited.addAll(segment.refs.map((ref) => ref.number));
@@ -117,6 +219,12 @@ String assembleAnswerBatches(
         'لم تُستعمل الفقرات المعروضة لهذه الدفعة: ${missing.toList()..sort()}؛ هذا فحص إحالات لا يثبت اكتمال المضامين',
       );
     }
+  }
+  if (segments.isEmpty &&
+      !(allowEmptyWindow &&
+          batches.length == 1 &&
+          batches.single.span != null)) {
+    throw AnswerBatchFailure(0, 'لم تُنتج نوافذ الفقرة أي مضمون مسند');
   }
   return jsonEncode({'segments': segments});
 }

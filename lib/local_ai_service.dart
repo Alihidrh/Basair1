@@ -872,7 +872,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     // Display-only reading/resume counters must not invalidate a saved draft.
     final cacheMessages=[for(final m in generationMessages)
       {...m,'content':m['content']!.replaceAll(fullCoverage,coverage)}];
-    // IA-12 splits only whole paragraphs that were actually present in the
+    // IA-12 schedules only original paragraphs that were actually present in the
     // answer prompt. A placeholder for an omitted/partial body is not evidence.
     final answerBatches=enableBatchedAnswers&&structured&&deepMode&&(shown.length>4||batchScopeExpanded)&&
       evidenceTexts.length==shown.length&&
@@ -887,7 +887,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       'executionSource':executionSourceCommit,'executionContract':executionContractVersion,
       'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
       'messages':cacheMessages,'sources':[for(final s in sources)s.toJson()],
-      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/2','path':b.checkpointPath}],
+      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/3','path':b.checkpointPath}],
       'options':options.toJson(),'corrections':review!.corrections,
       'reviewIdentity':setup?.reviewIdentity,
       'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
@@ -918,6 +918,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     var streamed='';
     String response;
     String? produced;
+    var fragmentedDraft=false;
     try {
       Future<String> generate()async {
         if(answerBatches.isNotEmpty) {
@@ -929,12 +930,16 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
               await (backend as AiAssignedTaskBackend).selectTask(ModelTask.write);
             }
             bool splitBatch(String reason, {Map<String,Object?> metrics=const {}}) {
-              final children=batch.split();
+              final children=batch.split(singletonBody:batch.numbers.length==1
+                ?sources[batch.numbers.single-1].body:null);
               if(children.isEmpty)return false;
+              fragmentedDraft=fragmentedDraft||children.any((child)=>child.span!=null);
               answerBatches.replaceRange(i,i+1,children);
               progress?.event('answer_batch_split',stage:StageId.answer,data:{
                 'batch':i+1,'path':batch.checkpointPath,'reason':reason,
-                'sourceNumbers':batch.numbers,'newCount':answerBatches.length,...metrics});
+                'sourceNumbers':batch.numbers,'newCount':answerBatches.length,
+                 'windows':[for(final child in children)if(child.span case final span?)
+                   {'start':span.start,'end':span.end}],...metrics});
               return true;
             }
             final batchMessages=[...generationMessages.take(generationMessages.length-1),{
@@ -943,8 +948,9 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
                 'اكتب مضامين هذا المحور من متون الفقرات أدناه في JSON بالمقاطع المنظمة فقط. '
                 'استخدم أرقام المراجع المعطاة كما هي، ولا تكتب ملخصًا نهائيًا لبقية المحاور. '
                 'لا تستخدم عنوان المادة دليلًا.\n'
+                '${batch.span==null?'':'هذه نافذة من فقرة واحدة تحت رقمها الأصلي. استند إلى النص الظاهر فقط. إن لم تحتوِ النافذة دليلًا ذا صلة فأعد {"segments":[]} ولا تخترع مضمونًا.\n'}'
                 '${external.isEmpty?'':'<user_conversation_data>\n$external\n</user_conversation_data>\n'}<library_data>\n'
-                '${[for(final n in batch.numbers)'[$n] ${sources[n-1].body}'].join('\n\n')}\n</library_data>$feedbackText',
+                '${[for(final n in batch.numbers)'[$n] ${batch.textFor(n,sources)}'].join('\n\n')}\n</library_data>$feedbackText',
             }];
             final measured=backend is AiTokenBudgetBackend;
             final promptSize=measured?await (backend as AiTokenBudgetBackend).countPromptTokens(batchMessages)
@@ -992,7 +998,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
                 {'role':'user','content':jsonEncode({
                   'question':query,'axis':batch.axis,'failure':problem,'draft':raw,
                   if(external.isNotEmpty)'userInput':external,
-                  'sources':[for(final n in batch.numbers){'number':n,'body':sources[n-1].body}],
+                  'sources':[for(final n in batch.numbers){'number':n,'body':batch.textFor(n,sources)}],
                 })},
               ];
               if(backend is AiAssignedTaskBackend) {
@@ -1045,10 +1051,10 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
           onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});return produced!;
       }
       response=await _stage<String>(StageId.answer,input:{'messages':cacheMessages,'identity':_executionIdentity,'options':options.toJson(),
-        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/2','path':b.checkpointPath}]},model:true,
-        encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason']},
-        decode:(v){final j=Map<String,dynamic>.from(v as Map);progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});return j['text'] as String;},
-        action:()async=>reviewSession==null?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch)));
+        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/3','path':b.checkpointPath}]},model:true,
+        encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason'],'fragmented':fragmentedDraft},
+        decode:(v){final j=Map<String,dynamic>.from(v as Map);fragmentedDraft=j['fragmented']==true;progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});return j['text'] as String;},
+        action:()async=>reviewSession==null||answerBatches.isNotEmpty?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch)));
     } on AiCancelled {rethrow;}
     catch(e) {
       if(epoch!=_epoch)throw AiCancelled();
@@ -1080,6 +1086,9 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
     final synthState=synthesisResult;
     final unverified=deepMode&&(synthState==null||!synthState.ran||!synthState.complete);
+    final fragmentNotice=fragmentedDraft
+      ?'قُرئت نوافذ متتابعة من فقرة طويلة في الصياغة؛ لم يُتحقق من تغطية مضامينها مجتمعة، فلا تُعتمد الإجابة كاملة.'
+      :'';
     final coverageNote=deepMode?(synthState==null||synthState.skip!=null?'؛ فحص اكتمال المحاور لم يُجرَ':synthState.complete?'؛ فحص اكتمال المحاور اجتاز شروط التطبيق (لا يعني شمول المكتبة)':'؛ إجابة ناقصة: ${synthState.reasons.length} سببًا'):'';
     if(structured) {
       if (reviewSession != null) {
@@ -1128,9 +1137,10 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
                 'تغيرت المكتبة قبل التسليم',
               ));
         if(failure!=null)_verificationFailure(failure);
-        final approved = reviewed.approved && unchanged && failure==null;
+        final reviewPassed = reviewed.approved && unchanged && failure==null;
+        final approved = reviewPassed && !fragmentedDraft;
         final detail =
-            '${unchanged ? '${reviewed.stop}${reviewed.notes.isEmpty ? '' : '\n${reviewed.notes.join('\n')}'}' : 'تغيرت المكتبة قبل التسليم؛ أعد السؤال للتحقق من الأدلة الجديدة'}\nفحص التطبيق نصّي وبنيوي، وتقدير النموذج لا يثبت الأمانة الدلالية.';
+            '${unchanged ? '${reviewed.stop}${reviewed.notes.isEmpty ? '' : '\n${reviewed.notes.join('\n')}'}' : 'تغيرت المكتبة قبل التسليم؛ أعد السؤال للتحقق من الأدلة الجديدة'}\nفحص التطبيق نصّي وبنيوي، وتقدير النموذج لا يثبت الأمانة الدلالية.${fragmentNotice.isEmpty?'':'\n$fragmentNotice'}';
         lastReview = approved
             ? reviewed
             : AnswerReviewResult(
@@ -1142,7 +1152,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
                 reviewed.reused,
                 reviewed.notes,
               );
-        if(!approved) {
+        if(!reviewPassed) {
           final responsible=failure?.responsibleStage;
           final target=StageId.values.where((s)=>s.name==responsible).firstOrNull??
             StageId.answer;
@@ -1218,10 +1228,10 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
         return AiReply('$fullCoverage\n\nإجابة غير موثقة: ${failure.message}$note. لم تُعتمد ولا تُعرض مقاطع منها؛ الأدلة والمراجع محفوظة أدناه، ونص النموذج كما وصل محفوظ للمراجعة فقط.\n\nنص النموذج الخام (غير موثق):\n$response',sources,fullCoverage,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:AnswerState.undocumented,
           structured:StructuredAnswer(lead:fullCoverage,failure:failure));
       }
-      final hint=draft.issues.join('؛ ');
+      final hint=[...draft.issues,if(fragmentNotice.isNotEmpty)fragmentNotice].join('؛ ');
       final lead=hint.isEmpty?fullCoverage:'$fullCoverage\n\n$hint';
       final answer=StructuredAnswer(lead:lead,segments:draft.answer!.segments);
-      final partial=unverified||draft.issues.isNotEmpty||sources.any((s)=>s.hasEvidenceIdentity);
+      final partial=fragmentedDraft||unverified||draft.issues.isNotEmpty||sources.any((s)=>s.hasEvidenceIdentity);
       if(sources.any((s)=>s.hasEvidenceIdentity))progress?.failure(StageId.verify,'semantic_review_missing','لم تُنفذ مراجعة دعم المضمون؛ لم تعتمد الإجابة البحثية',target:StageId.review);
       progress?.end(StageId.verify,partial?StageState.partial:StageState.done,'${answer.segments.length} مقطعًا؛ فُحصت هوية المراجع وحرفية الاقتباس في متن الفقرة وقواعد نسبة الاستنتاج${fidelity.enabled?' وأسلوب ${fidelity.label}':''}؛ هذا فحص نصّي، لا فحص صحة دلالة الاستشهاد أو أمانة إعادة الصياغة$coverageNote${hint.isEmpty?'':'؛ $hint'}');
       return AiReply('$lead\n\n${answer.plainText}',sources,lead,reading:reading,supplementary:supplementaryResult,synthesis:synthesisResult,state:partial?AnswerState.partial:AnswerState.complete,structured:answer);
