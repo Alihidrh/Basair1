@@ -161,6 +161,142 @@ bool emptyAnswerWindow(String raw, AnswerDraftBatch batch) {
   }
 }
 
+/// Diagnostic-only coverage ledger. Coordinates are UTF-16 offsets in the
+/// immutable original paragraph. A non-zero count means the window contributed
+/// structurally valid segments, not that every statement was covered.
+typedef AnswerDraftWindow = ({
+  String path,
+  int reference,
+  int start,
+  int end,
+  int segments,
+});
+
+class AnswerWindowAudit {
+  const AnswerWindowAudit._(this.windows);
+  static const empty = AnswerWindowAudit._([]);
+  final List<AnswerDraftWindow> windows;
+  bool get fragmented => windows.isNotEmpty;
+  int get contributing => windows.where((window) => window.segments > 0).length;
+  int get withoutEvidence => windows.length - contributing;
+
+  List<Map<String, Object>> toJson() => [
+    for (final w in windows)
+      {
+        'path': w.path,
+        'reference': w.reference,
+        'start': w.start,
+        'end': w.end,
+        'segments': w.segments,
+      },
+  ];
+
+  static AnswerWindowAudit fromJson(Object? raw, List<AiSource> sources) {
+    if (raw is! List) {
+      throw const FormatException('سجل نوافذ الصياغة غير صالح');
+    }
+    final windows = <AnswerDraftWindow>[];
+    for (final item in raw) {
+      if (item case {
+        'path': final String path,
+        'reference': final int reference,
+        'start': final int start,
+        'end': final int end,
+        'segments': final int segments,
+      }) {
+        windows.add((
+          path: path,
+          reference: reference,
+          start: start,
+          end: end,
+          segments: segments,
+        ));
+      } else {
+        throw const FormatException('بيانات نافذة الصياغة غير صالحة');
+      }
+    }
+    return _validated(windows, sources);
+  }
+
+  static AnswerWindowAudit _validated(
+    List<AnswerDraftWindow> windows,
+    List<AiSource> sources,
+  ) {
+    if (windows.isEmpty) return empty;
+    final paths = <String>{};
+    final groups = <(String, int), List<AnswerDraftWindow>>{};
+    for (final w in windows) {
+      if (!RegExp(r'^\d+(?:-[LR])+$').hasMatch(w.path) ||
+          !paths.add(w.path) ||
+          w.reference < 1 ||
+          w.reference > sources.length ||
+          w.start < 0 ||
+          w.end <= w.start ||
+          w.end > sources[w.reference - 1].body.length ||
+          w.segments < 0) {
+        throw const FormatException(
+          'يتعذر ربط نافذة الصياغة بحدود فقرتها الأصلية',
+        );
+      }
+      (groups[(w.path.split('-').first, w.reference)] ??= []).add(w);
+    }
+    for (final g in groups.values) {
+      g.sort((a, b) => a.start.compareTo(b.start));
+      var end = 0;
+      for (final w in g) {
+        if (w.start != end) {
+          throw const FormatException('فجوة أو تداخل في نوافذ الفقرة');
+        }
+        end = w.end;
+      }
+      if (g.length < 2 || end != sources[g.first.reference - 1].body.length) {
+        throw const FormatException('لم تُغطِّ نوافذ الصياغة كامل متن الفقرة');
+      }
+    }
+    return AnswerWindowAudit._(List.unmodifiable(windows));
+  }
+}
+
+/// Capture only counts and source coordinates after the combined draft passed
+/// assembly. No answer text, paths on disk, or new source identities are saved.
+AnswerWindowAudit measureAnswerWindows(
+  List<AnswerDraftBatch> batches,
+  List<String> raws,
+  List<AiSource> sources,
+) {
+  if (batches.length != raws.length) {
+    throw const FormatException('نوافذ الإجابة غير مكتملة');
+  }
+  final windows = <AnswerDraftWindow>[];
+  for (var i = 0; i < batches.length; i++) {
+    final batch = batches[i];
+    final span = batch.span;
+    if (span == null) continue;
+    final int count;
+    if (emptyAnswerWindow(raws[i], batch)) {
+      count = 0;
+    } else {
+      final parsed = parseAnswerSegments(
+        raws[i],
+        sources,
+        requireCitation: true,
+      );
+      if (!parsed.ok) {
+        throw AnswerBatchFailure(i, parsed.failure!.message);
+      }
+      count = parsed.answer!.segments.length;
+    }
+    windows.add((
+      path: batch.checkpointPath,
+      reference: batch.numbers.single,
+      start: span.start,
+      end: span.end,
+      segments: count,
+    ));
+  }
+  return AnswerWindowAudit._validated(windows, sources);
+}
+
 /// Every batch must be valid IA-28 JSON with references to paragraphs it saw.
 /// IA-30, IA-29, library identity and IA-27 still check the combined draft.
 /// No failed or truncated batch is turned into a partially approved answer.

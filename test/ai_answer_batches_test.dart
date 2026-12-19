@@ -117,6 +117,48 @@ void main() {
     },
   );
 
+  test(
+    'window coverage survives a checkpoint and rejects a gap or overlap',
+    () {
+      final source = paragraphs.first.copyBody('شاهد أول واضح. شاهد ثان واضح.');
+      final batch = AnswerDraftBatch('محور', [1], checkpointPath: '0');
+      final windows = batch.split(singletonBody: source.body);
+      final audit = measureAnswerWindows(
+        windows,
+        [part(1), '{"segments":[]}'],
+        [source],
+      );
+      final saved = jsonDecode(jsonEncode(audit.toJson()));
+      final resumed = AnswerWindowAudit.fromJson(saved, [source]);
+      expect(resumed.windows, audit.windows);
+      expect(resumed.contributing, 1);
+      expect(resumed.withoutEvidence, 1);
+      expect(jsonEncode(saved), isNot(contains(source.body)));
+      final first = audit.toJson().first;
+      final second = audit.toJson().last;
+      for (final shift in [-1, 1]) {
+        expect(
+          () => AnswerWindowAudit.fromJson(
+            [
+              first,
+              {...second, 'start': (second['start']! as int) + shift},
+            ],
+            [source],
+          ),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => AnswerWindowAudit.fromJson([first], [source]),
+        throwsFormatException,
+      );
+      expect(
+        () => AnswerWindowAudit.fromJson([first, first], [source]),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('IA-12 visits all selected paragraphs without a final segment cap', () {
     final batches = planAnswerBatches(paragraphs, null);
     expect(batches.map((b) => b.numbers), [

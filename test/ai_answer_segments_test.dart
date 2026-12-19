@@ -468,8 +468,9 @@ void main() {
     test('X4-07 drafts all windows of a measured oversized paragraph without approving coverage', () async {
       final ai = _WindowAnswerAi();
       final progress = PipelineProgress()..start('analysis');
-      final reply = await svc(ai, batches: true, progress: progress)
-          .answer(qc, mode: 'analysis');
+      final service = svc(ai, batches: true, progress: progress);
+      final reply = await service.answer(qc, mode: 'analysis',
+          executionIdentity: 'fragment-window-fixture');
       const original = 'الزكاة فريضة مالية مقدرة تجب في أموال مخصوصة رقم 1';
       expect(ai.oversized, greaterThan(0));
       expect(ai.windows, hasLength(2));
@@ -477,6 +478,23 @@ void main() {
       expect(reply.sources.singleWhere((source) => source.body == original).hasEvidenceIdentity, isTrue);
       expect(reply.state, AnswerState.partial, reason: reply.text);
       expect(reply.text, contains('لم يُتحقق من تغطية مضامينها مجتمعة'));
+      final metrics = progress.stage(StageId.answer)!.measurements;
+      expect(metrics['draftWindows'], 2);
+      expect(metrics['windowsContributingSegments'], 2);
+      expect(metrics['windowsWithoutEvidence'], 0);
+      expect(metrics['windowSemanticCoverageCertified'], isFalse);
+      final execution = await service.exportExecution(includeArtifacts: true);
+      final row = (execution['artifacts']! as List).cast<Map>().singleWhere(
+        (row) => row['stage'] == 'answer',
+      );
+      final saved = jsonDecode(row['output'] as String) as Map;
+      expect(saved['fragmented'], isTrue);
+      final windows = (saved['windowAudit']! as List).cast<Map>();
+      expect(windows, hasLength(2));
+      expect(windows.first['start'], 0);
+      expect(windows.first['end'], windows.last['start']);
+      expect(windows.last['end'], original.length);
+      expect(jsonEncode(windows), isNot(contains(original)));
     });
 
     test('IA-12 corrects one malformed batch and preserves the other batch outputs', () async {

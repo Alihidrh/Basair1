@@ -887,7 +887,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
       'executionSource':executionSourceCommit,'executionContract':executionContractVersion,
       'run':reading?.runId,'revision':revision,'scope':documentIds,'mode':mode,
       'messages':cacheMessages,'sources':[for(final s in sources)s.toJson()],
-      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/3','path':b.checkpointPath}],
+      'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/4','path':b.checkpointPath}],
       'options':options.toJson(),'corrections':review!.corrections,
       'reviewIdentity':setup?.reviewIdentity,
       'assignment':setup?.operation?.assignments.map((k,v)=>MapEntry(k.name,v.entry?.toJson())),
@@ -918,7 +918,7 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     var streamed='';
     String response;
     String? produced;
-    var fragmentedDraft=false;
+    var draftAudit=AnswerWindowAudit.empty;
     try {
       Future<String> generate()async {
         if(answerBatches.isNotEmpty) {
@@ -933,7 +933,6 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
               final children=batch.split(singletonBody:batch.numbers.length==1
                 ?sources[batch.numbers.single-1].body:null);
               if(children.isEmpty)return false;
-              fragmentedDraft=fragmentedDraft||children.any((child)=>child.span!=null);
               answerBatches.replaceRange(i,i+1,children);
               progress?.event('answer_batch_split',stage:StageId.answer,data:{
                 'batch':i+1,'path':batch.checkpointPath,'reason':reason,
@@ -1044,16 +1043,26 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
               'sourceNumbers':batch.numbers,'corrections':corrections,'reused':reviewSession?.reused,
               'semanticCoverageCertified':false});
           }
-          produced=assembleAnswerBatches(parts,answerBatches,sources);
+          final assembled=assembleAnswerBatches(parts,answerBatches,sources);
+          draftAudit=measureAnswerWindows(answerBatches,parts,sources);
+          produced=assembled;
           return produced!;
         }
         produced=await _generate(generationMessages,maxTokens:deepMode?options.analysisTokens:options.outputTokens,analysis:deepMode,
           onText:(t){streamed=t;if(!reviewOn)onText?.call(t);});return produced!;
       }
       response=await _stage<String>(StageId.answer,input:{'messages':cacheMessages,'identity':_executionIdentity,'options':options.toJson(),
-        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/3','path':b.checkpointPath}]},model:true,
-        encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason'],'fragmented':fragmentedDraft},
-        decode:(v){final j=Map<String,dynamic>.from(v as Map);fragmentedDraft=j['fragmented']==true;progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});return j['text'] as String;},
+        'draftBatches':[for(final b in answerBatches){'axis':b.axis,'numbers':b.numbers,'contract':'ia12/4','path':b.checkpointPath}]},model:true,
+        encode:(v)=>{'text':v,'finishReason':progress?.stage(StageId.answer)?.measurements['finishReason'],'fragmented':draftAudit.fragmented,'windowAudit':draftAudit.toJson()},
+        decode:(v){
+          final j=Map<String,dynamic>.from(v as Map);
+          draftAudit=AnswerWindowAudit.fromJson(j['windowAudit']??const [],sources);
+          if((j['fragmented']==true)!=draftAudit.fragmented) {
+            throw const FormatException('سجل أجزاء الفقرة الموقوفة لا يطابق المسودة');
+          }
+          progress?.metric(StageId.answer,{'finishReason':j['finishReason'],'checkpointObservation':true});
+          return j['text'] as String;
+        },
         action:()async=>reviewSession==null||answerBatches.isNotEmpty?await generate():await reviewSession.step('draft',cacheMessages,generate,()=>_check(epoch)));
     } on AiCancelled {rethrow;}
     catch(e) {
@@ -1086,8 +1095,17 @@ ${language==null?'':'سياسة لغة المكتبة المعتمدة (لا ت�
     timingReport='العملية ${totalTimer.elapsedMilliseconds} ms؛ ${store.lastSearchInfo}';
     final synthState=synthesisResult;
     final unverified=deepMode&&(synthState==null||!synthState.ran||!synthState.complete);
+    final fragmentedDraft=draftAudit.fragmented;
+    if(fragmentedDraft) {
+      progress?.metric(StageId.answer,{
+        'draftWindows':draftAudit.windows.length,
+        'windowsContributingSegments':draftAudit.contributing,
+        'windowsWithoutEvidence':draftAudit.withoutEvidence,
+        'windowSemanticCoverageCertified':false,
+      });
+    }
     final fragmentNotice=fragmentedDraft
-      ?'قُرئت نوافذ متتابعة من فقرة طويلة في الصياغة؛ لم يُتحقق من تغطية مضامينها مجتمعة، فلا تُعتمد الإجابة كاملة.'
+      ?'فُحصت حدود ${draftAudit.windows.length} جزءًا من المتون الأصلية دون فجوات؛ ساهم ${draftAudit.contributing} منها بمقاطع مسندة، ولم تقدّم ${draftAudit.withoutEvidence} دليلًا للسؤال. لم يُتحقق من تغطية مضامينها مجتمعة، فلا تُعتمد الإجابة كاملة.'
       :'';
     final coverageNote=deepMode?(synthState==null||synthState.skip!=null?'؛ فحص اكتمال المحاور لم يُجرَ':synthState.complete?'؛ فحص اكتمال المحاور اجتاز شروط التطبيق (لا يعني شمول المكتبة)':'؛ إجابة ناقصة: ${synthState.reasons.length} سببًا'):'';
     if(structured) {
