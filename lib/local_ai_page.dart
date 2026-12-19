@@ -1,4 +1,5 @@
 import 'ai_library_language_page.dart';
+import 'ai_chat_attachments.dart';
 import 'ai_role_runtime.dart';
 import 'dart:async';
 import 'dart:io';
@@ -65,6 +66,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   String jaisModelFile='';
   AiLocalPaths localPaths=const AiLocalPaths();
   bool ready=false,busy=false;
+  bool importingAttachments = false;
   double sidebarWidth=250;
   /// Read-only view of the dispatch recovery journal: pending count, or why it could not be read.
   int? recoveryPending;String? recoveryError;
@@ -563,22 +565,41 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(session==id){await chooseSession(null);}
     await refresh();
   }
-  Future<void> importTextAttachments() async {
-    if(busy||!ready)return;
+  Future<void> importAttachments() async {
+    if (busy || !ready || importingAttachments) {
+      return;
+    }
+    final attachmentSelection = selectionEpoch;
+    final attachmentSession = session;
+    final attachmentBefore = attachment.text;
+    setState(() => importingAttachments = true);
     try {
-      final files=await openFiles(acceptedTypeGroups:[const XTypeGroup(label:'ملفات نصية',extensions:['txt','md','csv','json','log'])]);
-      if(files.isEmpty)return;
-      final parts=<String>[];
-      for(final file in files){
-        final content=await file.readAsString();
-        parts.add('[ملف: ${file.name}]\n$content');
+      final files = await openFiles(acceptedTypeGroups: [aiChatAttachmentTypes]);
+      if (files.isEmpty) {
+        return;
       }
-      if(!mounted)return;
-      final previous=attachment.text.trim();
-      attachment.text=[if(previous.isNotEmpty)previous,...parts].join('\n\n');
-      setState((){});
-      updateStatus('أُضيف ${files.length} ملف نصي للتحليل؛ يُحفظ نصه مع السؤال عند الإرسال.');
-    }catch(e){updateStatus('تعذر قراءة المرفق النصي: $e');}
+      final parts = <String>[];
+      for (final file in files) {
+        parts.add(await readAiChatAttachment(file));
+      }
+      if (!mounted || busy || selectionEpoch != attachmentSelection ||
+          session != attachmentSession ||
+          attachment.text != attachmentBefore) {
+        return;
+      }
+      final previous = attachment.text.trim();
+      attachment.text = [if (previous.isNotEmpty) previous, ...parts].join('\n\n');
+      updateStatus('أُضيف ${files.length} ملف للتحليل؛ يُحفظ النص مع السؤال عند الإرسال.');
+    } catch (error) {
+      if (mounted && selectionEpoch == attachmentSelection &&
+          session == attachmentSession) {
+        updateStatus('تعذر قراءة المرفقات: $error');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => importingAttachments = false);
+      }
+    }
   }
   Widget sidebar({bool drawer=false}) {
     final filtered=sessions.where((s)=>s['title'].toString().contains(chatFilter.text.trim())).toList();
@@ -704,7 +725,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة')),DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي')),
       DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة')),
     ],onChanged:busy?null:(v)=>setState(()=>mode=v!)))),const SizedBox(width:8),
-      FilledButton(key:Key(busy?'ai-cancel':'ai-send'),onPressed:busy?(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');}:ready?send:null,
+      FilledButton(key:Key(busy?'ai-cancel':'ai-send'),onPressed:busy?(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');}:ready&&!importingAttachments?send:null,
         style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8)),
         child:Row(mainAxisSize:MainAxisSize.min,children:[Text(busy?'إيقاف':canResumeCurrent?'استئناف':'إرسال'),const SizedBox(width:6),Icon(busy?Icons.stop:canResumeCurrent?Icons.play_arrow:Icons.arrow_upward,size:19)])),
     ]),
@@ -716,8 +737,8 @@ class _LocalAiPageState extends State<LocalAiPage> {
     TextField(key:const Key('ai-question'),controller:question,enabled:!busy,minLines:1,maxLines:3,style:const TextStyle(fontSize:18),decoration:const InputDecoration(hintText:'اكتب سؤالك أو مهمتك هنا…',border:InputBorder.none,enabledBorder:InputBorder.none,fillColor:Colors.white)),
     ExpansionTile(dense:true,minTileHeight:32,visualDensity:VisualDensity.compact,tilePadding:const EdgeInsets.symmetric(horizontal:4),
       title:const Text('نص أو ملفات للتحليل',style:TextStyle(fontSize:13)),trailing:TextButton.icon(
-        key:const Key('ai-add-text-files'),onPressed:busy?null:importTextAttachments,
-        icon:const Icon(Icons.attach_file,size:17),label:const Text('إضافة ملفات نصية')),children:[
+        key:const Key('ai-add-text-files'),onPressed:busy||importingAttachments?null:importAttachments,
+        icon:const Icon(Icons.attach_file,size:17),label:Text(importingAttachments?'جارٍ قراءة الملفات…':'إضافة ملفات')),children:[
       TextField(key:const Key('ai-attachment'),controller:attachment,enabled:!busy,minLines:2,maxLines:3,decoration:const InputDecoration(hintText:'الصق النص هنا — يُحفظ مع السؤال ويُحلل على دفعات عند الحاجة')),
     ]),
   ])));
