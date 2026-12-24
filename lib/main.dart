@@ -130,6 +130,7 @@ class _DesktopHomeState extends State<DesktopHome> {
         IconButton(onPressed:()=>load(),tooltip:'تحديث العرض',icon:const Icon(Icons.refresh)),
       ])),
       bottomNavigationBar:NavigationBar(key:const Key('basair-workbench-navigation'),selectedIndex:page,
+        height:basairNavigationHeight(context),labelBehavior:basairCompactNavigation(context)?NavigationDestinationLabelBehavior.onlyShowSelected:NavigationDestinationLabelBehavior.alwaysShow,
         onDestinationSelected:(value)=>setState(()=>page=value),destinations:const [
           NavigationDestination(icon:Icon(Icons.menu_book_outlined),selectedIcon:Icon(Icons.menu_book),label:'المكتبة والمحرر'),
           NavigationDestination(icon:Icon(Icons.category_outlined),selectedIcon:Icon(Icons.category),label:'تهيئات التصنيفات'),
@@ -143,12 +144,17 @@ class _DesktopHomeState extends State<DesktopHome> {
   }
 
   Widget _pageHeading(String title,String subtitle,[Widget? trailing])=>Padding(
-    padding:const EdgeInsets.fromLTRB(12,8,12,6),child:Row(children:[
-      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    padding:const EdgeInsets.fromLTRB(12,8,12,6),child:LayoutBuilder(builder:(context,box){
+      final heading=Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(title,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
-        const SizedBox(height:4),Text(subtitle,style:const TextStyle(fontSize:12,color:inkGrey))])),
-      if(trailing!=null)trailing,
-    ]));
+        const SizedBox(height:4),Text(subtitle,style:const TextStyle(fontSize:12,color:inkGrey))]);
+      if(box.maxWidth<540||MediaQuery.textScalerOf(context).scale(12)>15){
+        return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          heading,if(trailing!=null)...[const SizedBox(height:6),trailing],
+        ]);
+      }
+      return Row(children:[Expanded(child:heading),if(trailing!=null)trailing]);
+    }));
 
   Widget _library(){
     return Column(children:[
@@ -164,9 +170,9 @@ class _DesktopHomeState extends State<DesktopHome> {
         return box.maxWidth>=960?Row(children:[search,const SizedBox(width:8),Expanded(child:filters)]):Column(children:[search,filters]);
       })),
       if(selectedIds.isNotEmpty)Padding(padding:const EdgeInsets.fromLTRB(20,6,20,0),child:Card(color:soft,child:Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:6),
-        child:Row(children:[Text('تم تحديد ${selectedIds.length} مادة'),const SizedBox(width:12),
+        child:Wrap(spacing:8,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[Text('تم تحديد ${selectedIds.length} مادة'),
           FilledButton.tonalIcon(onPressed:bulkAssign,icon:const Icon(Icons.sell_outlined),label:const Text('ربط جماعي بتصنيف')),
-          const Spacer(),TextButton(onPressed:()=>setState(()=>selectedIds.clear()),child:const Text('إلغاء التحديد'))])))),
+          TextButton(onPressed:()=>setState(()=>selectedIds.clear()),child:const Text('إلغاء التحديد'))])))),
       if(busy)const LinearProgressIndicator(minHeight:2,color:golden),
       Expanded(child:LayoutBuilder(builder:(ctx,box){
         final slim=box.maxWidth<740;

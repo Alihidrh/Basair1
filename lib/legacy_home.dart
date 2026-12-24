@@ -108,7 +108,7 @@ class _LegacyHomeState extends State<LegacyHome> {
   Widget header(){
     final title=switch(page){'content'=>'المكتبة','concepts'=>'المفاهيم القرآنية','bookmarks'=>'محفوظاتي','history'=>'سجل القراءة','month'=>'مواد هذا الشهر','search'=>'نتائج البحث',_=>'مساحتك للمعرفة'};
     return Container(color:originalNavy,padding:const EdgeInsets.fromLTRB(12,6,12,8),child:Column(children:[
-      Row(children:[const BasairBrand(compact:true),const SizedBox(width:12),Expanded(child:Text(title,style:const TextStyle(color:basairMuted,fontSize:15))),
+      Row(children:[const BasairBrand(compact:true),const SizedBox(width:12),Expanded(child:Text(title,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:basairMuted,fontSize:15))),
         IconButton(tooltip:page=='home'?'الإعدادات':'الرئيسية',onPressed:()=>navigate(page=='home'?'settings':'home'),icon:Icon(page=='home'?Icons.tune:Icons.home_outlined,color:originalGold)),
         IconButton(tooltip:'البث المباشر',onPressed:()=>navigate('live'),icon:const Icon(Icons.live_tv_outlined,color:basairMuted))]),
       const SizedBox(height:6),TextField(key:const Key('original-search'),controller:search,onSubmitted:(_)=>runSearch(),style:const TextStyle(fontSize:17,color:originalNavy),
@@ -123,7 +123,7 @@ class _LegacyHomeState extends State<LegacyHome> {
         const Icon(Icons.chevron_left,color:basairMuted,size:18),
       ]))));
     return LayoutBuilder(builder:(context,box){
-      final columns=box.maxWidth>=640?2:1;
+      final columns=box.maxWidth>=640&&MediaQuery.textScalerOf(context).scale(14)<=18?2:1;
       return ListView(key:const Key('basair-home-content'),padding:const EdgeInsets.all(12),children:[
         Container(padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:const Color(0xFF17433E),borderRadius:BorderRadius.circular(12),border:Border.all(color:originalGold.withValues(alpha:.2))),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           const Text('بصائر • اقرأ لتفهم، وابحث لتتبصّر',style:TextStyle(fontSize:23,fontWeight:FontWeight.w700,color:Colors.white)),

@@ -19,19 +19,50 @@ class BasairBrand extends StatelessWidget {
   @override Widget build(BuildContext context)=>Semantics(label:'بصائر',child:Row(mainAxisSize:MainAxisSize.min,children:[
     Container(width:compact?30:38,height:compact?30:38,decoration:BoxDecoration(
       gradient:const LinearGradient(colors:[Color(0xFF73D8B2),Color(0xFF35A78B)],begin:Alignment.topRight,end:Alignment.bottomLeft),
-      borderRadius:BorderRadius.circular(14)),child:const Icon(Icons.auto_stories_rounded,color:originalNavy,size:25)),
+      borderRadius:BorderRadius.circular(compact?9:12)),child:Icon(Icons.auto_stories_rounded,color:originalNavy,size:compact?19:25)),
     const SizedBox(width:8),Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
       Text('بصائر',style:TextStyle(fontFamily:'Greta Arabic',fontSize:compact?20:24,fontWeight:FontWeight.w700,color:light?Colors.white:originalNavy)),
       if(!compact)Text('اقرأ. تدبّر. ابحث.',style:TextStyle(color:light?basairMuted:basairAccent,fontSize:13)),
     ]),
   ]));
 }
+/// Shared compact navigation adapts to logical screen width (including DPI)
+/// and accessible text scaling. Labels of hidden destinations remain semantic.
+bool basairCompactNavigation(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 720 ||
+    MediaQuery.textScalerOf(context).scale(12) > 15;
+double basairNavigationHeight(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(12) > 15 ? 72 :
+    MediaQuery.sizeOf(context).width >= 1100 ? 56 : 60;
+
+/// Keeps the conversation viewport available when controls expand or a short
+/// screen/high text scale reduces usable height. Every control remains scrollable.
+class BasairWorkspace extends StatelessWidget {
+  const BasairWorkspace({super.key, required this.controls, required this.conversation,
+    required this.composer, required this.footer});
+  final Widget controls, conversation, composer, footer;
+  @override Widget build(BuildContext context) => LayoutBuilder(builder:(context,box){
+    if (!box.hasBoundedHeight) return Column(mainAxisSize:MainAxisSize.min,
+      children:[controls,conversation,composer,footer]);
+    final height=box.maxHeight;
+    Widget bounded(Widget child,double fraction,String key) => ConstrainedBox(
+      constraints:BoxConstraints(maxHeight:height*fraction),
+      child:SingleChildScrollView(key:Key(key),primary:false,child:child));
+    return Column(children:[
+      bounded(controls,height < 650 ? .30 : .36,'basair-workspace-controls'),
+      Expanded(child:conversation),
+      bounded(composer,height < 650 ? .46 : .42,'basair-workspace-composer'),
+      bounded(footer,.10,'basair-workspace-footer'),
+    ]);
+  });
+}
 class BasairNavigation extends StatelessWidget {
   const BasairNavigation({super.key,required this.index,required this.onSelected});
   final int index;
   final ValueChanged<int>? onSelected;
   static const pages=['home','content','ai','bookmarks','settings'];
-  @override Widget build(BuildContext context)=>NavigationBar(key:const Key('basair-bottom-navigation'),selectedIndex:index,onDestinationSelected:onSelected,destinations:const [
+  @override Widget build(BuildContext context)=>NavigationBar(key:const Key('basair-bottom-navigation'),selectedIndex:index,onDestinationSelected:onSelected,
+    height:basairNavigationHeight(context),labelBehavior:basairCompactNavigation(context)?NavigationDestinationLabelBehavior.onlyShowSelected:NavigationDestinationLabelBehavior.alwaysShow,destinations:const [
     NavigationDestination(icon:Icon(Icons.home_outlined),selectedIcon:Icon(Icons.home_rounded),label:'الرئيسية'),
     NavigationDestination(icon:Icon(Icons.menu_book_outlined),selectedIcon:Icon(Icons.menu_book_rounded),label:'المكتبة'),
     NavigationDestination(icon:Icon(Icons.auto_awesome_outlined),selectedIcon:Icon(Icons.auto_awesome),label:'المساعد'),

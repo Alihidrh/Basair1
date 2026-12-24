@@ -423,10 +423,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final choice=await showDialog<String>(context:context,builder:(ctx)=>DefaultTabController(length:3,child:AlertDialog(
       title:const Text('إعدادات مساعد بصائر'),
       content:SizedBox(
-        width:MediaQuery.sizeOf(ctx).width<680?MediaQuery.sizeOf(ctx).width-80:560,
-        height:MediaQuery.sizeOf(ctx).height*0.62,
+        width:(MediaQuery.sizeOf(ctx).width-80).clamp(0.0,560.0).toDouble(),
+        height:(MediaQuery.sizeOf(ctx).height*0.56).clamp(0.0,420.0).toDouble(),
         child:Column(children:[
-          const TabBar(isScrollable:true,tabs:[Tab(text:'المكتبة والمسار'),Tab(text:'المحرك'),Tab(text:'أدوات الفحص')]),
+          const TabBar(isScrollable:true,tabs:[Tab(height:40,text:'المكتبة والمسار'),Tab(height:40,text:'المحرك'),Tab(height:40,text:'أدوات الفحص')]),
           Expanded(child:TabBarView(children:[
             ListView(children:[
               SimpleDialogOption(key:const Key('ai-library-language'),onPressed:()=>Navigator.pop(ctx,'library-language'),child:const Text('هوية المكتبة ولغتها ومعجمها')),
@@ -721,9 +721,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
 
   Widget composer()=>Container(key:const Key('ai-composer'),margin:const EdgeInsets.fromLTRB(10,4,10,6),padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:originalCard,borderRadius:BorderRadius.circular(12),border:Border.all(color:basairBorder)),child:Material(color:Colors.transparent,child:Column(mainAxisSize:MainAxisSize.min,children:[
     Row(children:[const Icon(Icons.tune,size:18,color:basairAccent),const SizedBox(width:8),Expanded(child:DropdownButtonHideUnderline(child:DropdownButton<String>(key:const Key('ai-mode'),value:mode,isExpanded:true,isDense:true,items:const [
-      DropdownMenuItem(value:'chat',child:Text('محادثة مع المكتبة')),DropdownMenuItem(value:'semantic',child:Text('بحث دلالي — عرض المقاطع')),
-      DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة')),DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي')),
-      DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة')),
+      DropdownMenuItem(value:'chat',child:Text('محادثة مع المكتبة',maxLines:1,overflow:TextOverflow.ellipsis)),DropdownMenuItem(value:'semantic',child:Text('بحث دلالي — عرض المقاطع',maxLines:1,overflow:TextOverflow.ellipsis)),
+      DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة',maxLines:1,overflow:TextOverflow.ellipsis)),DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي',maxLines:1,overflow:TextOverflow.ellipsis)),
+      DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة',maxLines:1,overflow:TextOverflow.ellipsis)),
     ],onChanged:busy?null:(v)=>setState(()=>mode=v!)))),const SizedBox(width:8),
       FilledButton(key:Key(busy?'ai-cancel':'ai-send'),onPressed:busy?(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');}:ready&&!importingAttachments?send:null,
         style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8)),
@@ -792,7 +792,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     pipeline=result;buildService();
     if(mounted)updateStatus('حُفظ إعداد المسار: البحث التكميلي ${result.supplementary?'مفعّل':'معطّل'}، التركيب ${result.synthesis?'مفعّل':'معطّل'}. لم يتغير النموذج ولا الفهرس.');
   }
-  Widget workspace()=>Column(children:[
+  Widget workspace()=>BasairWorkspace(controls:Column(mainAxisSize:MainAxisSize.min,children:[
     Padding(padding:const EdgeInsets.fromLTRB(10,4,10,0),child:Wrap(spacing:10,runSpacing:6,crossAxisAlignment:WrapCrossAlignment.center,children:[
       TextButton.icon(key:const Key('ai-scope'),onPressed:busy||!ready?null:selectSources,icon:const Icon(Icons.filter_alt_outlined,color:originalGold,size:18),label:Text(mode=='free'?'دردشة عامة: لا تستخدم المصادر':scope.restricted?'المصادر: ${sourceIds?.length??0} مواد':'المصادر: كل المكتبة',style:const TextStyle(color:originalGold,fontSize:12))),
       Text('${options.usesGeneric?'نموذج عام مُتحقق منه':options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
@@ -811,17 +811,16 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(recoveryError!=null)Padding(padding:const EdgeInsets.only(top:4,left:12,right:12),child:Text('تعذّرت قراءة سجل التعافي: $recoveryError — لا يُعدّ هذا «لا معلّق».',key:const Key('ai-recovery-error'),style:const TextStyle(color:originalGold,fontSize:12)))
     else if((recoveryPending??0)>0)Padding(padding:const EdgeInsets.only(top:4,left:12,right:12),child:Text('يوجد ${recoveryPending!} إرسال(ات) معلّقة في سجل التعافي تنتظر قرارك الصريح — افتح إعداد المحرك ← مركز النماذج ← مراجعة سجل التعافي. لا يُعاد إرسال شيء تلقائيًا.',key:const Key('ai-recovery-pending'),style:const TextStyle(color:originalGold,fontSize:12))),
     if(mode!='free'&&indexed<total)const Padding(padding:EdgeInsets.only(top:4),child:Text('الفهرس جزئي؛ استكمل الفهرسة أو استخدم المراجعة الشاملة في مختبر البحوث.',style:TextStyle(color:originalGold,fontSize:12))),
-    Expanded(child:conversation()),composer(),
-    const Padding(padding:EdgeInsets.only(bottom:4),child:Text('قد يخطئ بصائر. راجع المصادر قبل اعتماد الإجابة.',style:TextStyle(color:basairMuted,fontSize:11))),
-  ]);
+    ]),conversation:conversation(),composer:composer(),
+    footer:const Padding(padding:EdgeInsets.only(bottom:4),child:Text('قد يخطئ بصائر. راجع المصادر قبل اعتماد الإجابة.',style:TextStyle(color:basairMuted,fontSize:11))));
   @override Widget build(BuildContext context)=>Theme(data:originalTheme(),child:LayoutBuilder(builder:(context,box){
     final wide=box.maxWidth>=980;
     return PopScope(canPop:!busy,child:Scaffold(key:scaffoldKey,backgroundColor:originalBlue,
-      drawer:wide?null:Drawer(width:300,child:sidebar(drawer:true)),
+      drawer:wide?null:Drawer(width:box.maxWidth.clamp(0.0,300.0).toDouble(),child:sidebar(drawer:true)),
       appBar:AppBar(automaticallyImplyLeading:false,titleSpacing:12,title:Row(children:[
         if(!wide)IconButton(key:const Key('ai-toggle-sidebar'),tooltip:'المحادثات',onPressed:()=>scaffoldKey.currentState?.openDrawer(),icon:const Icon(Icons.menu)),
         if(Navigator.of(context).canPop())IconButton(tooltip:'رجوع',onPressed:busy?null:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_forward)),
-        const Expanded(child:Text('مساعد بصائر',style:TextStyle(fontSize:19,fontWeight:FontWeight.w600))),
+        const Expanded(child:Text('مساعد بصائر',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:19,fontWeight:FontWeight.w600))),
       ]),actions:[
         IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
       ]),
