@@ -20,9 +20,9 @@ class Fake {
     calls.add(route);expect(base.host,'127.0.0.1');
     if(route=='/api/accounts/login'){
       expect(token,isNull);
-      return {'token':'alg-account-'+'a'*43,'expires':DateTime.now().millisecondsSinceEpoch~/1000+600,'account':account()};
+      return {'token':'alg-account-${'a'*43}','expires':DateTime.now().millisecondsSinceEpoch~/1000+600,'account':account()};
     }
-    expect(token,'alg-account-'+'a'*43);
+    expect(token,'alg-account-${'a'*43}');
     if(route=='/api/accounts/me')return {'account':account()};
     if(route=='/api/accounts/logout')return {'ok':true};
     if(route=='/api/status')return {'engine':'llama.cpp-direct','tools':['documents','ocr','stt-wav']};

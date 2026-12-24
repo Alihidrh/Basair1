@@ -74,7 +74,7 @@ class AlgomaryAttachmentSession {
     required bool ownerConfirmedInternalServer,AttachmentRequest transport=_request,
   })async{
     if(!ownerConfirmedInternalServer||username.trim().isEmpty||password.isEmpty||
-        password.length>256||username.length>64)throw const FormatException('حدد الخادم الداخلي ووافق عليه');
+        password.length>256||username.length>64){throw const FormatException('حدد الخادم الداخلي ووافق عليه');}
     final base=privateAttachmentEndpoint(endpoint);
     String? token;
     try{
@@ -157,7 +157,7 @@ class AlgomaryAttachmentSession {
         final duration=r['duration'],parts=r['audio'];
         if(duration is! num||!duration.isFinite||duration<=0||duration>480||
             r['has_audio']!=true||r['audio_error']!=null||parts is! List||
-            parts.isEmpty||parts.length>12)throw StateError('لم يكتمل تجهيز الصوت');
+            parts.isEmpty||parts.length>12){throw StateError('لم يكتمل تجهيز الصوت');}
         var position=0.0;final lines=<String>[];
         for(final p in parts){
           if(p is! Map||p['start'] is! num||p['end'] is! num||p['data'] is! String){
@@ -165,10 +165,10 @@ class AlgomaryAttachmentSession {
           }
           final start=(p['start'] as num).toDouble(),end=(p['end'] as num).toDouble();
           if(!start.isFinite||!end.isFinite||(start-position).abs()>.25||end<=start||end-start>46||
-              (p['data'] as String).length>2800000)throw StateError('مقاطع الصوت غير متصلة');
+              (p['data'] as String).length>2800000){throw StateError('مقاطع الصوت غير متصلة');}
           final wav=base64Decode(p['data'] as String);
           if(wav.length<44||wav.length>2*1024*1024||ascii.decode(wav.sublist(0,4),allowInvalid:true)!='RIFF'||
-              ascii.decode(wav.sublist(8,12),allowInvalid:true)!='WAVE')throw StateError('مقطع WAV غير صالح');
+              ascii.decode(wav.sublist(8,12),allowInvalid:true)!='WAVE'){throw StateError('مقطع WAV غير صالح');}
           final part=_text(await _call('/api/stt',{'data':p['data']}));
           lines.add('[${start.toStringAsFixed(2)}–${end.toStringAsFixed(2)} ثانية] $part');
           position=end;
