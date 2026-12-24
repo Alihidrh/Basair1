@@ -1,4 +1,5 @@
 import 'ai_library_language_page.dart';
+import 'ai_local_research_bridge.dart';
 import 'ai_chat_attachments.dart';
 import 'ai_role_runtime.dart';
 import 'dart:async';
@@ -53,6 +54,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   late AiBackend engine;
   late LocalAiService service;
   late LocalAiChat chat;
+  AiLocalResearchBridge? researchBridge;
   String? selectedRuntimeIdentity;
   final question=TextEditingController(),attachment=TextEditingController();
   final scroll=ScrollController();
@@ -168,6 +170,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   }
   /// The service is rebuilt on its own when only the pipeline switches change (the engine is not touched).
   void buildService() {
+    revokeResearchBridge();
     // IA-27: analysis/reasoning get the reader (IA-24), the supplementary loop (IA-25) and the synthesis (IA-26);
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
     service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
@@ -202,6 +205,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     finally{heartbeat?.cancel();operationTime.stop();if(mounted){setState(()=>busy=false);await refresh();}}
   }
   Future<void> index()=>run(() async {
+    revokeResearchBridge();
     await service.indexLibrary(progress:(done,count,parts){if(mounted)setState((){indexed=done;total=count;chunks=parts;});});
   });
   Future<void> send()=>run(() async {
@@ -245,6 +249,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   });
   Future<void> chooseSession(int? id) async {
     if(busy)return;
+    revokeResearchBridge();
     final request=++selectionEpoch;
     if(id==null){if(mounted)setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;resumable=null;question.clear();attachment.clear();});return;}
     final rows=await store.messages(id);
@@ -257,6 +262,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,conversationContext());}
   Future<void> selectSources() async {
     if(busy||!ready)return;
+    revokeResearchBridge();
     final result=await chooseAiScope(context,widget.library,scope);if(result==null||!mounted)return;
     if(messages.isNotEmpty){await chooseSession(null);}
     setState((){scope=result;messages=[];session=null;partialText='';});await refresh();
@@ -419,7 +425,77 @@ class _LocalAiPageState extends State<LocalAiPage> {
       genericChatBinding=binding;options=nextOptions;
     } finally {if(mounted){configure();setState((){});}}
   }
+  /// Explicit opt-in, bound to this window's actual runtime + selected scope.
+  /// No service starts on launch; no tokens are saved in the library.
+  void revokeResearchBridge() {
+    final previous=researchBridge;
+    researchBridge=null;
+    if(previous!=null)unawaited(previous.close());
+  }
+
+  Future<void> toggleResearchBridge() async {
+    if(busy||!ready||!mounted)return;
+    if(researchBridge?.active==true){
+      setState(revokeResearchBridge);
+      updateStatus('أُلغي تفويض الربط المحلي مع Cherry.');
+      return;
+    }
+    revokeResearchBridge();
+    if(!scope.restricted||sourceIds==null||sourceIds!.isEmpty){
+      updateStatus('حدد مواد البحث صراحة من «المصادر» قبل السماح بالربط المحلي.');
+      return;
+    }
+    if(!store.initializedForResearchBridge||store.ftsAvailable!=true){
+      updateStatus('الفهرس اللفظي غير جاهز. نفّذ بحثًا محليًا معتادًا أولًا؛ لم يبدأ الربط أو بناء الفهرس.');
+      return;
+    }
+    final selectedService=service, selectedChat=chat;
+    final grant=List<String>.of(sourceIds!);
+    final approved=await confirm('السماح لـ Cherry بالبحث في ${grant.length} مواد محددة لمدة عشر دقائق؟ '
+      'يُحفظ سجل المهمة والجلسة ونقاط الاستئناف محليًا في قاعدة بصائر الأصلية كالمعتاد. '
+      'لا تُعاد فهرسة المكتبة ولا يُرسل النص إلى خدمة سحابية. يمكنك إلغاء التفويض من زر الربط.');
+    if(!approved||!mounted||busy||!identical(service,selectedService)||!identical(chat,selectedChat))return;
+    try{
+      final candidate=await AiLocalResearchBridge.start(
+        service:selectedService,chat:selectedChat,authorizedDocumentIds:grant,
+        ownerAcceptedExistingJournalAndChatWrites:true,
+        activeScope:() async {
+          if(!mounted||!identical(service,selectedService)||!identical(chat,selectedChat)||!scope.restricted)return null;
+          return scope.resolve(widget.library);
+        },
+        ownerLease:(action) async {
+          if(!mounted||!ready||busy||!identical(service,selectedService)||!identical(chat,selectedChat))throw StateError('busy');
+          Map<String,Object?>? result;
+          Object? failure;
+          await run(() async {
+            try{result=await action();}catch(e){failure=e;rethrow;}
+          });
+          if(failure!=null||result==null)throw StateError('research_not_completed');
+          return result!;
+        });
+      if(!mounted||busy||!identical(service,selectedService)||!identical(chat,selectedChat)){
+        await candidate.close();return;
+      }
+      setState(()=>researchBridge=candidate);
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('ربط Cherry المحلي — تفويض مؤقت'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          const Text('أدخل العنوان والرمز فقط في إعداد اتصال بصائر المحلي في Cherry. الرمز لا يوضع في المحادثة ولا يُرسل إلى أحد.'),
+          const SizedBox(height:8),SelectableText(candidate.endpoint,textDirection:TextDirection.ltr),
+          const SizedBox(height:8),SelectableText(candidate.bearerToken,textDirection:TextDirection.ltr),
+          const SizedBox(height:8),const Text('يقتصر الطلب على المواد المحددة. أي تغيير في المحرك أو النطاق أو مغادرة الشاشة يلغي التفويض.'),
+        ])),actions:[
+          TextButton(onPressed:()=>Clipboard.setData(ClipboardData(text:candidate.endpoint)),child:const Text('نسخ العنوان')),
+          TextButton(onPressed:()=>Clipboard.setData(ClipboardData(text:candidate.bearerToken)),child:const Text('نسخ الرمز')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق')),
+        ]));
+      if(mounted)updateStatus('رابط بصائر المحلي مفوّض مؤقتًا للمواد المحددة؛ لا تنقل الرمز إلى المحادثة.');
+    }catch(_){
+      if(mounted)updateStatus('تعذر إنشاء جلسة الربط. تحقق من جاهزية الفهرس المحلي وإعداد مسار التحليل والمراجعة.');
+    }
+  }
   Future<void> settings() async {
+    revokeResearchBridge();
     final choice=await showDialog<String>(context:context,builder:(ctx)=>DefaultTabController(length:3,child:AlertDialog(
       title:const Text('إعدادات مساعد بصائر'),
       content:SizedBox(
@@ -530,10 +606,11 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await persistContext();
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
-  @override void dispose(){heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
+  @override void dispose(){revokeResearchBridge();heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
+    revokeResearchBridge();
     await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes,initialDocumentIds:sourceIds,initialGrounding:options.grounding,initialReranking:options.reranking)));
     if(mounted)await refresh();
   }
@@ -797,7 +874,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       TextButton.icon(key:const Key('ai-scope'),onPressed:busy||!ready?null:selectSources,icon:const Icon(Icons.filter_alt_outlined,color:originalGold,size:18),label:Text(mode=='free'?'دردشة عامة: لا تستخدم المصادر':scope.restricted?'المصادر: ${sourceIds?.length??0} مواد':'المصادر: كل المكتبة',style:const TextStyle(color:originalGold,fontSize:12))),
       Text('${options.usesGeneric?'نموذج عام مُتحقق منه':options.usesJais?'Jais 3 7B':'Qwen3 4B'}${options.reranking?' + Reranker':''} • الفهرس: $indexed / $total فقرة • $chunks جزء',key:const Key('ai-index-count'),style:const TextStyle(color:basairMuted,fontSize:13)),
       TextButton.icon(key:const Key('ai-index'),onPressed:busy||!ready?null:index,icon:const Icon(Icons.manage_search,color:originalGold,size:19),label:const Text('فهرسة/استكمال المكتبة',style:TextStyle(color:originalGold,fontSize:13))),
-      IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
+      IconButton(tooltip:'إعادة الفهرسة',onPressed:busy||!ready?null:() async {if(await confirm('حذف الفهرس الدلالي فقط؟ لا تُحذف مواد المكتبة أو المحادثات.')){revokeResearchBridge();await store.clearIndex();await refresh();}},icon:const Icon(Icons.restart_alt,color:basairMuted,size:19)),
     ])),
     if(session!=null)Align(alignment:AlignmentDirectional.centerStart,child:TextButton.icon(
       key:const Key('ai-chat-runtime'),style:TextButton.styleFrom(foregroundColor:originalGold),icon:const Icon(Icons.fingerprint,size:17),
@@ -822,6 +899,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         if(Navigator.of(context).canPop())IconButton(tooltip:'رجوع',onPressed:busy?null:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_forward)),
         const Expanded(child:Text('مساعد بصائر',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:19,fontWeight:FontWeight.w600))),
       ]),actions:[
+        IconButton(key:const Key('ai-toggle-cherry-research'),tooltip:researchBridge?.active==true?'إيقاف ربط Cherry المحلي':'السماح بربط Cherry المحلي',onPressed:busy||!ready?null:toggleResearchBridge,icon:Icon(researchBridge?.active==true?Icons.link_off:Icons.link,size:20)),
         IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
       ]),
       bottomNavigationBar:widget.onNavigate==null?null:BasairNavigation(index:2,onSelected:busy?null:(i){if(i!=2)widget.onNavigate!(i);}),

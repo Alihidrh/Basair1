@@ -69,6 +69,8 @@ class LocalAiStore {
   final LibraryDatabase library;
   Database get db=>library.db;
   bool _initialized=false;
+  /// Allows the opt-in research bridge to refuse uninitialized stores without writes.
+  bool get initializedForResearchBridge=>_initialized;
   final _worker=AiVectorWorker();
   String lastSearchInfo='';
   void closeSearch()=>_worker.close();
