@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/original_theme.dart';
+import 'package:albaynat_true_rebuild/original_theme.dart';
 
 void main(){
   testWidgets('compact Arabic navigation remains accessible and ordered RTL',(tester)async{

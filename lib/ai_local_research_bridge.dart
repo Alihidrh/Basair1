@@ -39,7 +39,7 @@ StructuredAnswer? verifyResearchReply(AiReply reply, List<AiSource> exact,
       exact.isEmpty || exact.length!=reply.sources.length ||
       exact.any((e)=>!authorized.contains(e.documentId) ||
           !e.hasEvidenceIdentity || e.bodyIsExcerpt ||
-          e.bodySha256!=paragraphDigest(e.body))) return null;
+          e.bodySha256!=paragraphDigest(e.body))) {return null;}
   final check=verifyAnswerText(answer,exact);
   if (check.failures.isNotEmpty || !check.answer.documented) return null;
   return check.answer;
@@ -80,7 +80,7 @@ class AiLocalResearchBridge {
         service.review==null || service.readerSetup==null ||
         service.supplementary==null || service.synthesis==null ||
         !service.store.initializedForResearchBridge || service.store.ftsAvailable!=true || ttl<=Duration.zero ||
-        ttl>const Duration(minutes:30)) throw StateError('research_not_ready');
+        ttl>const Duration(minutes:30)) {throw StateError('research_not_ready');}
     final grant=List<String>.unmodifiable(authorizedDocumentIds);
     if(!isAuthorizedScope(grant,await activeScope(),grant)) {
       throw StateError('scope_not_authorized');
@@ -114,7 +114,7 @@ class AiLocalResearchBridge {
     final m={for(final row in meta)row['key']:row['value']};
     final id=m[libraryIdentityKey];
     if(id is! String||!id.startsWith('basair-library-v1:')||
-        m['ai_fts_v1_ready']!='1')throw StateError('index_not_ready');
+        m['ai_fts_v1_ready']!='1'){throw StateError('index_not_ready');}
     final corpus=(await db.rawQuery('SELECT value FROM ai_corpus_revision WHERE id=1')).single['value'];
     final index=(await db.rawQuery('SELECT value FROM ai_search_revision WHERE id=1')).single['value'];
     if(corpus is! int||index is! int)throw StateError('index_not_ready');
@@ -125,7 +125,7 @@ class AiLocalResearchBridge {
     final expected='Bearer $_token';
     if(value==null||value.length!=expected.length)return false;
     var different=0;
-    for(var i=0;i<expected.length;i++)different|=value.codeUnitAt(i)^expected.codeUnitAt(i);
+    for(var i=0;i<expected.length;i++){different|=value.codeUnitAt(i)^expected.codeUnitAt(i);}
     return different==0;
   }
 
@@ -169,7 +169,7 @@ class AiLocalResearchBridge {
       if(data is! Map<String,dynamic>||
           data.keys.toSet().difference({'query','documentIds'}).isNotEmpty||
           data['query'] is! String||data['documentIds'] is! List||
-          (data['documentIds'] as List).any((x)=>x is! String))throw const FormatException();
+          (data['documentIds'] as List).any((x)=>x is! String)){throw const FormatException();}
       final query=(data['query'] as String).trim();
       final ids=List<String>.unmodifiable((data['documentIds'] as List).cast<String>());
       if(query.isEmpty||query.runes.length>1600)throw const FormatException();
@@ -178,8 +178,8 @@ class AiLocalResearchBridge {
       }
       final result=await _lease(()=>_answer(query,ids));
       if(utf8.encode(jsonEncode(result)).length>4*1024*1024)throw StateError('response_too_large');
-      if(_valid)await _reply(res,200,result);
-      else await _reply(res,403,{'error':'revoked'});
+      if(_valid){await _reply(res,200,result);}
+      else {await _reply(res,403,{'error':'revoked'});}
     }on FormatException{await _reply(res,400,{'error':'invalid_request'});}
     catch(_){await _reply(res,503,{'error':'research_not_completed'});}
     finally{_busy=false;}
@@ -203,7 +203,7 @@ class AiLocalResearchBridge {
     }
     final reply=_service.lastReply;
     if(reply==null||!_valid||before!=await _revisions()||
-        !isAuthorizedScope(_grant,await _scope(),ids))throw StateError('changed');
+        !isAuthorizedScope(_grant,await _scope(),ids)){throw StateError('changed');}
     final exact=<AiSource>[];
     final sources=<Map<String,Object?>>[];
     for(final source in reply.sources){
@@ -214,7 +214,7 @@ class AiLocalResearchBridge {
       final resolved=await EvidenceIdentityStore(_store.db).resolve(source);
       final fresh=resolved.source;
       if(!resolved.usable||fresh==null||fresh.bodySha256!=paragraphDigest(fresh.body)||
-          fresh.bodyIsExcerpt||fresh.body.length>24000)throw StateError('source_changed');
+          fresh.bodyIsExcerpt||fresh.body.length>24000){throw StateError('source_changed');}
       exact.add(fresh);
       final rows=await _store.db.query('documents',columns:['audio_url','video_url'],
           where:'id=?',whereArgs:[fresh.documentId],limit:1);
@@ -225,7 +225,7 @@ class AiLocalResearchBridge {
         if(value is String&&value.length<=4096){
           final url=Uri.tryParse(value);
           if(url!=null&&['http','https'].contains(url.scheme)&&url.host.isNotEmpty&&
-              url.userInfo.isEmpty&&!value.contains(RegExp(r'[\x00-\x1f\x7f]')))links[kind]=value;
+              url.userInfo.isEmpty&&!value.contains(RegExp(r'[\x00-\x1f\x7f]'))){links[kind]=value;}
         }
       }
       sources.add({'documentId':fresh.documentId,'sequence':fresh.sequence,
@@ -235,12 +235,12 @@ class AiLocalResearchBridge {
         'evidenceVersion':fresh.evidenceVersion,'originalMediaLinks':links});
     }
     if(before!=await _revisions()||!_valid||
-        !isAuthorizedScope(_grant,await _scope(),ids))throw StateError('changed');
+        !isAuthorizedScope(_grant,await _scope(),ids)){throw StateError('changed');}
     final approved=verifyResearchReply(reply,exact,ids.toSet());
-    if(approved==null)return {'contract':'basair-research/v1',
+    if(approved==null){return {'contract':'basair-research/v1',
       'status':reply.sources.isEmpty?'no_verified_evidence':'not_approved',
       'state':reply.state.name,'sources':sources,'segments':const [],
-      'semanticTruthVerified':false};
+      'semanticTruthVerified':false};}
     return {'contract':'basair-research/v1','status':'approved_grounded',
       'state':reply.state.name,'sources':sources,
       'segments':approved.segments.map((s)=>s.toJson()).toList(),

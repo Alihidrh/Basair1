@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/ai_local_research_bridge.dart';
-import '../lib/ai_answer_segments.dart';
-import '../lib/ai_source.dart';
-import '../lib/local_ai_service.dart';
+import 'package:albaynat_true_rebuild/ai_local_research_bridge.dart';
+import 'package:albaynat_true_rebuild/ai_answer_segments.dart';
+import 'package:albaynat_true_rebuild/ai_source.dart';
+import 'package:albaynat_true_rebuild/local_ai_service.dart';
 
 void main(){
   const body='التكافل وإطعام المحتاجين';

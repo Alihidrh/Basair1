@@ -42,8 +42,9 @@ class BasairWorkspace extends StatelessWidget {
     required this.composer, required this.footer});
   final Widget controls, conversation, composer, footer;
   @override Widget build(BuildContext context) => LayoutBuilder(builder:(context,box){
-    if (!box.hasBoundedHeight) return Column(mainAxisSize:MainAxisSize.min,
-      children:[controls,conversation,composer,footer]);
+    if (!box.hasBoundedHeight) {
+      return Column(mainAxisSize:MainAxisSize.min,children:[controls,conversation,composer,footer]);
+    }
     final height=box.maxHeight;
     Widget bounded(Widget child,double fraction,String key) => ConstrainedBox(
       constraints:BoxConstraints(maxHeight:height*fraction),
