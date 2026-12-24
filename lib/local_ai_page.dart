@@ -1,5 +1,6 @@
 import 'ai_library_language_page.dart';
 import 'ai_local_research_bridge.dart';
+import 'algomary_attachment_tools.dart';
 import 'ai_chat_attachments.dart';
 import 'ai_role_runtime.dart';
 import 'dart:async';
@@ -55,6 +56,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   late LocalAiService service;
   late LocalAiChat chat;
   AiLocalResearchBridge? researchBridge;
+  AlgomaryAttachmentSession? attachmentTools;
   String? selectedRuntimeIdentity;
   final question=TextEditingController(),attachment=TextEditingController();
   final scroll=ScrollController();
@@ -494,6 +496,41 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(mounted)updateStatus('تعذر إنشاء جلسة الربط. تحقق من جاهزية الفهرس المحلي وإعداد مسار التحليل والمراجعة.');
     }
   }
+  Future<void> configureAttachmentTools() async {
+    if(busy||importingAttachments)return;
+    final previous=attachmentTools;
+    if(previous?.active==true){
+      if(await confirm('قطع اتصال أدوات الغماري؟ لن تُحذف المرفقات المحفوظة.')){
+        setState(()=>attachmentTools=null);
+        await previous!.close();
+      }
+      return;
+    }
+    final endpoint=TextEditingController(),username=TextEditingController(),password=TextEditingController();
+    try{
+      final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('اتصال خادم الغماري الداخلي'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+          const Text('اختياري للملفات المحددة (PDF وصور وصوت). يتطلب HTTPS موثوقًا أو اتصالًا محليًا بنفس الجهاز وحسابًا مصرحًا. لا تحفظ كلمة المرور ولا تُرفع المكتبة آليًا.'),
+          TextField(controller:endpoint,decoration:const InputDecoration(labelText:'عنوان HTTPS للخادم الداخلي'),textDirection:TextDirection.ltr),
+          TextField(controller:username,decoration:const InputDecoration(labelText:'اسم الحساب'),textDirection:TextDirection.ltr),
+          TextField(controller:password,obscureText:true,enableSuggestions:false,autocorrect:false,decoration:const InputDecoration(labelText:'كلمة المرور'),textDirection:TextDirection.ltr),
+        ])),actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('أوافق على الاتصال بالخادم الداخلي')),
+        ]));
+      if(approved!=true||!mounted)return;
+      await run(() async {
+        final connected=await AlgomaryAttachmentSession.login(endpoint:endpoint.text,
+          username:username.text,password:password.text,ownerConfirmedInternalServer:true);
+        password.clear();
+        if(!mounted){await connected.close();return;}
+        if(previous!=null)await previous.close();
+        setState(()=>attachmentTools=connected);
+        updateStatus('اتصلت أدوات الغماري بالحساب الداخلي. تُرسل الملفات بعد اختيارها والموافقة الصريحة فقط.');
+      });
+    }finally{endpoint.dispose();username.dispose();password.dispose();}
+  }
   Future<void> settings() async {
     revokeResearchBridge();
     final choice=await showDialog<String>(context:context,builder:(ctx)=>DefaultTabController(length:3,child:AlertDialog(
@@ -505,6 +542,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
           const TabBar(isScrollable:true,tabs:[Tab(height:40,text:'المكتبة والمسار'),Tab(height:40,text:'المحرك'),Tab(height:40,text:'أدوات الفحص')]),
           Expanded(child:TabBarView(children:[
             ListView(children:[
+              SimpleDialogOption(key:const Key('ai-algomary-attachments'),onPressed:()=>Navigator.pop(ctx,'algomary-attachments'),child:Text(attachmentTools?.active==true?'أدوات الغماري — الاتصال مفعل':'اتصال اختياري بأدوات الغماري (PDF وصور وصوت)')),
               SimpleDialogOption(key:const Key('ai-library-language'),onPressed:()=>Navigator.pop(ctx,'library-language'),child:const Text('هوية المكتبة ولغتها ومعجمها')),
               SimpleDialogOption(key:const Key('ai-operation-modes'),onPressed:()=>Navigator.pop(ctx,'operation'),child:const Text('أوضاع التشغيل وإسناد النماذج')),
               SimpleDialogOption(key:const Key('ai-pipeline-settings'),onPressed:()=>Navigator.pop(ctx,'pipeline'),child:const Text('مسار التحليل والمقارنة')),
@@ -535,6 +573,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))],
     )));
     if(choice==null||!mounted)return;
+    if(choice=='algomary-attachments'){await configureAttachmentTools();return;}
     if(choice=='environment') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEnvironmentPage(
         store:AiEnvironmentStore(widget.library.db),
@@ -606,7 +645,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await persistContext();
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
-  @override void dispose(){revokeResearchBridge();heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
+  @override void dispose(){revokeResearchBridge();final remote=attachmentTools;attachmentTools=null;if(remote!=null)unawaited(remote.close());heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
@@ -651,13 +690,27 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final attachmentBefore = attachment.text;
     setState(() => importingAttachments = true);
     try {
-      final files = await openFiles(acceptedTypeGroups: [aiChatAttachmentTypes]);
+      final remote=attachmentTools;
+      final files = await openFiles(acceptedTypeGroups: [aiChatAttachmentTypes,if(remote?.active==true)algomaryAttachmentTypes]);
       if (files.isEmpty) {
         return;
       }
+      final selectedForServer=files.where((f)=>algomaryAttachmentKind(f.name).isNotEmpty).toList();
+      if(selectedForServer.isNotEmpty){
+        if(remote==null||!remote.active)throw StateError('اتصل بأدوات الغماري الداخلية أولاً');
+        final names=selectedForServer.map((f)=>f.name).join('، ');
+        final allowed=await confirm('إرسال الملفات المحددة التالية فقط إلى خادم الغماري الداخلي ${remote.base.host}: $names؟ '
+          'لا تُرسل مواد المكتبة أو سجل المحادثة. سيعود النص المستخرج إلى محرر المرفق لتراجعه، ولن يُرسل للنموذج تلقائيًا.');
+        if(!allowed||!mounted||!identical(attachmentTools,remote))return;
+      }
       final parts = <String>[];
       for (final file in files) {
-        parts.add(await readAiChatAttachment(file));
+        if(algomaryAttachmentKind(file.name).isNotEmpty){
+          if(remote==null||!identical(attachmentTools,remote))throw StateError('تغيرت جلسة الغماري');
+          parts.add(await remote.read(file,approvedSelectedFileUpload:true));
+        }else{
+          parts.add(await readAiChatAttachment(file));
+        }
       }
       if (!mounted || busy || selectionEpoch != attachmentSelection ||
           session != attachmentSession ||
