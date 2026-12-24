@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'package:excel/excel.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
+import 'ai_word_attachment.dart';
 
 const aiChatAttachmentTypes = XTypeGroup(
-  label: 'ملفات نصية وجداول Excel',
-  extensions: ['txt', 'md', 'csv', 'json', 'log', 'xlsx'],
+  label: 'ملفات نصية وWord وجداول Excel',
+  extensions: ['txt', 'md', 'csv', 'json', 'log', 'xlsx', 'docx'],
 );
 
 /// Converts the workbook into evidence text, not a library import.
@@ -63,10 +64,15 @@ Future<String> readAiChatAttachment(XFile file) async {
       (aiChatAttachmentTypes.extensions?.contains(extension) != true)) {
     throw FormatException('نوع الملف غير مدعوم: ${file.name}');
   }
-  if (extension == 'xlsx') {
+  final size=await file.length();
+  if(size<=0||size>16*1024*1024)throw const FormatException('حجم الملف غير مدعوم؛ قسّمه إلى أجزاء أصغر.');
+  if (extension == 'docx') {
+    content = await compute(aiWordAttachmentText, await file.readAsBytes());
+  } else if (extension == 'xlsx') {
     content = await compute(aiExcelAttachmentText, await file.readAsBytes());
   } else {
     content = await file.readAsString();
   }
+  if(content.trim().isEmpty)throw const FormatException('الملف لا يحتوي على نص.');
   return '[ملف: ${file.name}]\n$content';
 }
