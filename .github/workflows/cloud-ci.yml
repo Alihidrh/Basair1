@@ -108,7 +108,7 @@ jobs:
       - name: Preserve the release package for owner review only
         uses: actions/upload-artifact@v4
         with:
-          name: Basair-Windows-${{ github.ref_name }}
+          name: Basair-Windows-${{ github.sha }}
           path: |
             Releases/Basair_Windows_x64.zip
             Releases/Basair_Windows_x64.zip.sha256
