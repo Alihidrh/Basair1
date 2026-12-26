@@ -83,6 +83,17 @@ abstract interface class AiAssignedTaskBackend {
   Future<void> selectTask(ModelTask task);
   Future<GenerationOutput> generateTask(ModelTask task,GenerationRequest request);
 }
+/// The only exception to a generic external-provider denial is the current,
+/// explicitly granted private Algomary role lease. Implementations must check
+/// the actual entry and task against that lease, never merely a provider name.
+abstract interface class AuthorizedPrivateRoleAdapter {
+  bool authorizesPrivateRole(ModelEntry entry, ModelTask task);
+}
+bool permitsAuthorizedPrivateRole(ModelEntry entry,ModelTask task,EngineAdapter? adapter) =>
+  entry.external&&entry.engine==engineExternal&&entry.providerRef=='algomary-verified-roles-v1'&&
+  adapter is AuthorizedPrivateRoleAdapter&&
+  (adapter as AuthorizedPrivateRoleAdapter).authorizesPrivateRole(entry,task);
+
 abstract interface class EngineTokenBudgetAdapter {
   AiTokenBudgetBackend get tokens;
 }

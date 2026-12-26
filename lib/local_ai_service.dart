@@ -7,6 +7,7 @@ import 'ai_execution_event.dart';
 import 'ai_execution_snapshots.dart';
 import 'ai_resource_manager.dart';
 import 'local_ai_engine.dart';
+import 'algomary_role_runtime.dart';
 import 'local_ai_store.dart';
 import 'local_ai_options.dart';
 import 'ai_scope.dart';
@@ -138,6 +139,7 @@ class LocalAiService {
     finally{_busy=false;}
   }
   Future<void> indexLibrary({void Function(int indexed,int total,int chunks)? progress})=>_exclusive((epoch) async {
+    if(backend is AlgomaryRoleRuntime)throw const AlgomaryRoleFailure('remote_index_disabled');
     await store.initialize();
     var counts=await store.counts();
     progress?.call(counts.indexed,counts.total,counts.chunks);
@@ -299,6 +301,7 @@ class LocalAiService {
   /// IA-27: every stage the run reached reports its real outcome to [progress]; a cancel or an error marks the
   /// stage that was running (earlier stages keep their state) and the evidence read so far stays in [lastReading].
   Future<AiReply> answer(String question,{String mode='chat',List<String>? documentIds,String analysisInput='',List<Map<String,String>> history=const [],void Function(String)? onText,String? resumeReadingRun,String? resumeTaskId,String? executionIdentity,int runtimePreparationMs=0,int? conversationId}) async {
+    if(backend is AlgomaryRoleRuntime)(backend as AlgomaryRoleRuntime).verifyAuthorizedScope(mode,documentIds);
     if(_answerActive)throw StateError('توجد إجابة قيد التنفيذ');
     _answerActive=true;_answerEpoch=_epoch;lastReply=null;coordinator=null;lastTaskId=null;_executionIdentity=executionIdentity;
     _conversationId=conversationId;

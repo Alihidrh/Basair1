@@ -1,0 +1,256 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:albaynat_true_rebuild/algomary_role_runtime.dart';
+import 'package:albaynat_true_rebuild/algomary_role_settings.dart';
+import 'package:albaynat_true_rebuild/ai_engine_adapter.dart';
+import 'package:albaynat_true_rebuild/ai_model_registry.dart';
+import 'package:albaynat_true_rebuild/ai_operation_mode.dart';
+import 'package:albaynat_true_rebuild/ai_runtime_identity.dart';
+import 'package:albaynat_true_rebuild/ai_execution_event.dart';
+import 'package:albaynat_true_rebuild/local_ai_engine.dart';
+import 'package:albaynat_true_rebuild/local_ai_options.dart';
+import 'package:albaynat_true_rebuild/local_ai_store.dart';
+import 'package:albaynat_true_rebuild/local_ai_service.dart';
+import 'package:albaynat_true_rebuild/local_ai_chat.dart';
+import 'package:albaynat_true_rebuild/ai_local_research_bridge.dart';
+import 'package:albaynat_true_rebuild/ai_role_runtime.dart';
+import 'package:albaynat_true_rebuild/ai_pipeline_setup.dart';
+import 'package:albaynat_true_rebuild/ai_evidence_identity.dart';
+import 'package:albaynat_true_rebuild/ai_evidence_reader.dart';
+import 'package:albaynat_true_rebuild/database.dart';
+
+String hex(String ch)=>List.filled(64,ch).join();
+String get bearer=>'basair-role-'+hex('f');
+Map<String,dynamic> capabilities({String? chatPin,bool embedding=true,String? embeddingHash})=>{
+  'version':1,'enabled':true,'lease_ttl_seconds':900,'remote_tls_required':true,'max_embedding_batch':16,'max_calls_per_lease':256,
+  'context_envelope':{'tokens':4096,'max_output_tokens':1024,'reserved_prompt_margin':64,'max_messages':64,
+    'max_request_bytes':262144,'max_text_bytes':131072},
+  'roles':{
+    'chat':{'available':true,'model':'local-chat','identity':chatPin??hex('a'),'context_tokens':4096,
+      'weights_sha256':'a8caa7fecf38d064f216f66d3d59641c1fbefdca9756af0703f4a872ab852eeb','weights_bytes':5592226016,
+      'runtime_verified':true,'tokenizer_verified':true,'task_roles':['chat','plan','read','query','analyze','synthesize','write','review','correct']},
+    'embedding':embedding?{'available':true,'model':'local-embedding','identity':hex('b'),'context_tokens':4096,
+      'weights_sha256':embeddingHash??'06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439','weights_bytes':639150592,
+      'runtime_verified':true,'tokenizer_verified':true,'semantic_model_id':'qwen3-embedding-0.6b-q8_0-1024-chunk650-v1',
+      'dimension':1024,'pooling':'last','normalization':'l2','golden_compared':true}:
+      {'available':false,'model':'local-embedding','reason':'role_runtime_unverified'},
+    'reranker':{'available':false,'model':'local-reranker','reason':'unverified_identity'}
+  }
+};
+class Fixture{
+  late HttpServer server;
+  final calls=<String>[];
+  final tasks=<String>[];
+  final posted=<Map<String,dynamic>>[];
+  Map<String,String> leased={};
+  String chatPin=hex('a');
+  bool wrongResultIdentity=false,wrongEmbedding=false,redirect=false;
+  int tokens=10,releases=0;
+  Completer<void>? holdCompletion;
+  String get url=>'http://127.0.0.1:'+server.port.toString();
+  Future<void> start()async{
+    server=await HttpServer.bind(InternetAddress.loopbackIPv4,0);
+    server.listen((req)async{
+      try{
+        final path=req.uri.path;calls.add(path);
+        Future<void> send(int status,Map<String,Object?> data)async{
+          req.response.statusCode=status;req.response.headers.contentType=ContentType.json;req.response.write(jsonEncode(data));await req.response.close();
+        }
+        if(req.headers.value('authorization')!='Bearer '+bearer){await send(401,{'error':{'message':'role_auth_required'}});return;}
+        if(redirect){
+          req.response.statusCode=302;req.response.headers.set('location',url+'/unexpected');await req.response.close();return;
+        }
+        Map<String,dynamic> body={};if(req.method=='POST'){
+          body=jsonDecode(await utf8.decoder.bind(req).join()) as Map<String,dynamic>;posted.add(body);
+        }
+        if(path.endsWith('/capabilities')){await send(200,capabilities(chatPin:chatPin));return;}
+        if(path.endsWith('/lease')){
+          leased=Map<String,String>.from(body['expected_identities'] as Map);
+          await send(200,{'lease_id':hex('c'),'expires_in_seconds':900,'identities':leased});return;
+        }
+        if(req.headers.value('X-Basair-Role-Lease')!=hex('c')){await send(403,{'error':{'message':'role_invalid_lease'}});return;}
+        if(path.endsWith('/lease/status')){await send(200,{'lease_id':hex('c'),'active':true,'identities':leased,'expires_in_seconds':890});return;}
+        if(path.endsWith('/lease/release')){releases++;await send(200,{'released':true,'inflight_result_discarded':false});return;}
+        if(path.endsWith('/tokenize')){await send(200,{'role':'chat','model':'local-chat','basair_identity':leased['chat'],'actual_context':4096,'tokens':tokens});return;}
+        if(path.endsWith('/complete')){
+          tasks.add(body['role'] as String);await holdCompletion?.future;
+          await send(200,{'role':body['role'],'model':'local-chat','basair_identity':wrongResultIdentity?hex('d'):leased['chat'],
+            'actual_context':4096,'text':'إجابة اختبارية','finish_reason':'stop'});return;
+        }
+        if(path=='/v1/embeddings'){
+          final items=body['input'] as List;
+          await send(200,{'object':'list','model':'local-embedding','basair_identity':leased['embedding'],'actual_context':4096,
+            'data':[for(var i=0;i<items.length;i++){'object':'embedding','index':wrongEmbedding?i+1:i,
+              'embedding':[1.0,...List.filled(1023,0.0)]}]});return;
+        }
+        await send(404,{'error':{'message':'role_not_found'}});
+      }catch(_){try{await req.response.close();}catch(_){}}
+    });
+  }
+  Future<AlgomaryRoleRuntime> runtime()async{
+    final c=AlgomaryRoleConnection(url,bearer);return AlgomaryRoleRuntime(AlgomaryRoleSelection(c,await c.discover()));
+  }
+  Future<void> close()=>server.close(force:true).then((_) {});
+}
+Future<void> until(bool Function() ready)async{
+  final stop=DateTime.now().add(const Duration(seconds:5));
+  while(!ready()&&DateTime.now().isBefore(stop)){await Future<void>.delayed(const Duration(milliseconds:10));}
+  expect(ready(),isTrue);
+}
+final prompt=[{'role':'user','content':'سؤال اصطناعي'}];
+
+class _RealLoopbackHttp extends HttpOverrides {}
+void main(){
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final prior=HttpOverrides.current;
+  setUpAll((){HttpOverrides.global=_RealLoopbackHttp();});
+  tearDownAll((){HttpOverrides.global=prior;});
+  test('reject remote cleartext / owner key / untrusted URL components',(){
+    for(final bad in ['http://106.168.2.174:18110','https://user:pass@host','https://host/path','https://host?x=y','http://localhost:1']){
+      expect(()=>algomaryRoleEndpoint(bad),throwsA(isA<AlgomaryRoleFailure>()));
+    }
+    expect(()=>AlgomaryRoleConnection('http://127.0.0.1:1','owner-key'),throwsA(isA<AlgomaryRoleFailure>()));
+    expect(algomaryRoleEndpoint('https://internal.example:443').scheme,'https');
+  });
+  test('capabilities require exact index and model identities; no reranker claim',(){
+    final good=AlgomaryRoleCapabilities.parse(capabilities());
+    expect(good.ready,isTrue);expect(good.reranker.available,isFalse);
+    expect(()=>AlgomaryRoleCapabilities.parse(capabilities(embeddingHash:hex('d'))),throwsA(isA<AlgomaryRoleFailure>()));
+    expect(AlgomaryRoleCapabilities.parse(capabilities(embedding:false)).ready,isFalse);
+    final wire=good.bridgeMetadata(Uri.parse('https://internal.example'));
+    expect((wire['roles'] as Map).keys.toSet(),{'planner','reader','reasoner','reviewer','composer','embedding','tokenization','reranker'});
+    expect(jsonEncode(wire),isNot(contains(bearer)));
+  });
+  test('scope, lease, roles, tokenizer, vectors, and genuine completion request',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final r=await f.runtime();addTearDown(r.stop);
+    final count=f.calls.length;
+    await expectLater(r.prepareChatRuntime(),throwsA(isA<AlgomaryRoleFailure>()));expect(f.calls.length,count);
+    expect(()=>r.authorizeSend(mode:'analysis',documentIds:null,ownerApproved:true),throwsA(isA<AlgomaryRoleFailure>()));
+    r.authorizeSend(mode:'analysis',documentIds:['A'],ownerApproved:true);
+    expect(()=>r.verifyAuthorizedScope('analysis',['B']),throwsA(isA<AlgomaryRoleFailure>()));
+    r.verifyAuthorizedScope('analysis',['A']);await r.prepareTask('سؤال','analysis');
+    final id=await r.prepareChatRuntime();expect(parseChatRuntimeIdentity(id),startsWith('basair-chat-algomary-runtime-v1:'));
+    expect(id,isNot(startsWith('basair-chat-runtime-v1:')));
+    await r.validateChatRuntime();
+    final entry=r.operation.of(ModelTask.read).entry!;
+    expect(permitsAuthorizedPrivateRole(entry,ModelTask.read,r.adapters[engineExternal]),isTrue);
+    expect(permitsAuthorizedPrivateRole(entry,ModelTask.read,LlamaCppAdapter(r)),isFalse);
+    expect(await r.countPromptTokens(prompt),10);expect(await r.contextTokens(),4096);
+    for(final task in [ModelTask.plan,ModelTask.read,ModelTask.analyze,ModelTask.synthesize,ModelTask.write,ModelTask.review,ModelTask.correct]){
+      final output=await r.generateTask(task,GenerationRequest(prompt,maxTokens:128));expect(output.text,'إجابة اختبارية');expect(output.streamed,isFalse);
+    }
+    expect(f.tasks,['plan','read','analyze','synthesize','write','review','correct']);
+    final embeddings=await r.embedMany(['نص 1','نص 2']);
+    expect(embeddings.map((x)=>x.length).toList(),[1024,1024]);expect(embeddings.first.first,1);
+    final lease=f.posted.firstWhere((x)=>x.containsKey('scope_id'));
+    expect(lease['scope_id'],matches(RegExp(r'^[a-f0-9]{48}$')));
+    expect(jsonEncode(lease),isNot(contains('وثيقة')));
+    expect(r is AiRerankBackend,isFalse);
+    r.clearAuthorization();await until(()=>f.releases==1);
+    expect(permitsAuthorizedPrivateRole(entry,ModelTask.read,r.adapters[engineExternal]),isFalse);
+  });
+  test('budget and identity refusal stop before sending or never approve changed identity',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final r=await f.runtime();addTearDown(r.stop);
+    r.authorizeSend(mode:'free',documentIds:null,ownerApproved:true);await r.prepareChatRuntime(includeRetrieval:false);
+    f.tokens=4070;
+    await expectLater(r.complete(prompt,maxTokens:128),throwsA(isA<ExecutionBudgetFailure>()));
+    expect(f.tasks,isEmpty);f.tokens=10;f.wrongResultIdentity=true;
+    await expectLater(r.complete(prompt),throwsA(isA<AlgomaryRoleFailure>()));await until(()=>f.releases==1);
+    final before=f.tasks.length;await expectLater(r.complete(prompt),throwsA(isA<AlgomaryRoleFailure>()));expect(f.tasks.length,before);
+  });
+  test('model pin change before lease, redirect and embedding index changes fail closed',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final r=await f.runtime();addTearDown(r.stop);
+    f.chatPin=hex('d');r.authorizeSend(mode:'analysis',documentIds:['A'],ownerApproved:true);
+    await expectLater(r.prepareChatRuntime(),throwsA(isA<AlgomaryRoleFailure>()));expect(f.calls.where((x)=>x.endsWith('/lease')),isEmpty);
+    r.clearAuthorization();f.chatPin=hex('a');r.authorizeSend(mode:'analysis',documentIds:['A'],ownerApproved:true);
+    await r.prepareChatRuntime();f.wrongEmbedding=true;
+    await expectLater(r.embedMany(['a','b']),throwsA(isA<AlgomaryRoleFailure>()));
+    f.redirect=true;final c=AlgomaryRoleConnection(f.url,bearer);
+    await expectLater(c.discover(),throwsA(isA<AlgomaryRoleFailure>()));expect(f.calls, isNot(contains('/unexpected')));
+  });
+  test('cancelled in-flight response discarded, lease released',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final r=await f.runtime();addTearDown(r.stop);
+    r.authorizeSend(mode:'free',documentIds:null,ownerApproved:true);await r.prepareChatRuntime(includeRetrieval:false);
+    f.holdCompletion=Completer<void>();
+    final pending=r.complete(prompt);final assertion=expectLater(pending,throwsA(isA<AiCancelled>()));
+    await until(()=>f.tasks.isNotEmpty);r.cancel();f.holdCompletion!.complete();
+    await assertion;await until(()=>f.releases==1);
+  });
+  testWidgets('Arabic settings require explicit endpoint confirmation and tested identities',(tester)async{
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AlgomaryRoleSettingsDialog(
+      initialEndpoint:'http://127.0.0.1:19001',discoverForTest:(_)async=>AlgomaryRoleCapabilities.parse(capabilities())))));
+    final testButton=find.byKey(const Key('algomary-role-test'));
+    final apply=find.byKey(const Key('algomary-role-apply'));
+    expect(tester.widget<OutlinedButton>(testButton).onPressed,isNull);
+    expect(tester.widget<FilledButton>(apply).onPressed,isNull);
+    await tester.enterText(find.byKey(const Key('algomary-role-token')),bearer);
+    await tester.ensureVisible(find.byKey(const Key('algomary-role-trust')));
+    await tester.tap(find.byKey(const Key('algomary-role-trust')));await tester.pump();
+    await tester.ensureVisible(testButton);await tester.tap(testButton);await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(apply).onPressed,isNotNull);
+    expect(find.text('إعادة الترتيب'),findsOneWidget);
+  });
+  test('existing LocalAiChat entry point persists distinct runtime, and refuses scope mismatch before sending',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final root=await Directory.systemTemp.createTemp('basair_algomary_fixture_');addTearDown(()=>root.delete(recursive:true));
+    final library=await LibraryDatabase.open(supportDirectory:root);addTearDown(library.close);
+    final store=LocalAiStore(library);await store.initialize();addTearDown(store.closeSearch);
+    final runtime=await f.runtime();addTearDown(runtime.stop);
+    final svc=LocalAiService(store,runtime,options:const AiOptions(),structuredAnswers:true);
+    final chat=LocalAiChat(store,svc);
+    runtime.authorizeSend(mode:'analysis',documentIds:['A'],ownerApproved:true);
+    final before=f.calls.length;
+    await expectLater(chat.send('رفض نطاق',mode:'analysis',documentIds:['B']),throwsA(isA<AlgomaryRoleFailure>()));
+    await expectLater(svc.answer('رفض نطاق',mode:'analysis',documentIds:['B']),throwsA(isA<AlgomaryRoleFailure>()));
+    await expectLater(svc.indexLibrary(),throwsA(isA<AlgomaryRoleFailure>()));
+    expect(f.calls.length,before);runtime.clearAuthorization();
+    runtime.authorizeSend(mode:'free',documentIds:null,ownerApproved:true);
+    int? session;await chat.send('مرحبًا',mode:'free',onAccepted:(id){session=id;});
+    expect(session,isNotNull);
+    final context=await store.sessionContext(session!);
+    expect(context[chatRuntimeContextKey],startsWith('basair-chat-algomary-runtime-v1:'));
+    expect((await store.messages(session!)).map((x)=>x['role']),contains('assistant'));
+    runtime.clearAuthorization();
+  });
+  test('native bridge stays v1 without new metadata; private bridge requires separate consent and returns capability metadata only',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final root=await Directory.systemTemp.createTemp('basair_bridge_fixture_');addTearDown(()=>root.delete(recursive:true));
+    final library=await LibraryDatabase.open(supportDirectory:root);addTearDown(library.close);
+    final store=LocalAiStore(library);await store.initialize();await store.ensureLexicalIndex();
+    await EvidenceIdentityStore(store.db).libraryId();addTearDown(store.closeSearch);
+    const pipeline=PipelineSettings();
+    LocalAiService service(AiBackend backend)=>LocalAiService(store,backend,structuredAnswers:true,
+      readerSetup:()async=>const EvidenceReaderSetup(),supplementary:pipeline.supplementaryConfig,
+      synthesis:pipeline.synthesisConfig,review:pipeline.reviewConfig);
+    Future<AiLocalResearchBridge> grant(LocalAiService svc,{bool transfer=false})=>AiLocalResearchBridge.start(service:svc,
+      chat:LocalAiChat(store,svc),activeScope:()async=>['A'],ownerLease:(action)=>action(),
+      authorizedDocumentIds:['A'],ownerAcceptedExistingJournalAndChatWrites:true,ownerAcceptedPrivateRoleTransfer:transfer);
+    Future<Map<String,dynamic>> read(AiLocalResearchBridge b)async{
+      final c=HttpClient();try{final req=await c.getUrl(Uri.parse(b.endpoint+'/v1/basair/research/capabilities'));
+        req.headers.set('Authorization','Bearer '+b.bearerToken);final res=await req.close();
+        expect(res.statusCode,200);return jsonDecode(await utf8.decoder.bind(res).join()) as Map<String,dynamic>;
+      }finally{c.close(force:true);}
+    }
+    final native=AiRoleRuntime(store:store,primary:LocalAiEngine(directory:root));addTearDown(native.stop);
+    final old=await grant(service(native));try{final info=await read(old);expect(info['contract'],'basair-research/v1');expect(info.containsKey('runtime'),isFalse);}finally{await old.close();}
+    final runtime=await f.runtime();addTearDown(runtime.stop);
+    final svc=service(runtime);
+    await expectLater(grant(svc),throwsStateError);
+    final bridge=await grant(svc,transfer:true);
+    try{
+      final info=await read(bridge);expect(info['contract'],'basair-research/v1');expect(info['documentIds'],['A']);
+      final meta=info['runtime'] as Map;expect(meta['backend'],algomaryRoleProvider);expect(meta['transport'],'loopback');
+      expect((meta['roles'] as Map)['reranker']['available'],isFalse);
+      expect(jsonEncode(info),isNot(contains(bearer)));expect(jsonEncode(info),isNot(contains(root.path)));
+      expect(f.tasks,isEmpty);expect(f.posted,isEmpty);
+    }finally{await bridge.close();}
+  });
+}
+

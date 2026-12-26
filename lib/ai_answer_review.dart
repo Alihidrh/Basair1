@@ -258,7 +258,7 @@ Future<AnswerReviewResult> reviewAnswer({
   final specialist = bound ?? (sameModel ? shared : null);
   final unavailable = assignment == null || !assignment.ok
       ? 'لا إسناد صالح لدور المراجعة'
-      : entry!.external
+      : entry!=null&&entry.external&&!permitsAuthorizedPrivateRole(entry,ModelTask.review,specialist)
       ? 'إسناد المراجعة خارجي؛ يلزم مسار إرسال مأذون مستقل'
       : specialist == null && reviewerFor == null
       ? 'لا محوّل مرتبط بأوزان نموذج المراجعة المحدد'

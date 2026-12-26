@@ -2,6 +2,8 @@ import 'ai_library_language_page.dart';
 import 'ai_local_research_bridge.dart';
 import 'ai_chat_attachments.dart';
 import 'ai_role_runtime.dart';
+import 'algomary_role_runtime.dart';
+import 'algomary_role_settings.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -34,7 +36,7 @@ import 'ai_fidelity_policy.dart';
 import 'ai_answer_segments.dart';
 import 'answer_segments_view.dart';
 import 'ai_pipeline_setup.dart';
-import 'ai_evidence_reader.dart' show EvidenceCheckpoints;
+import 'ai_evidence_reader.dart' show EvidenceCheckpoints, EvidenceReaderSetup;
 import 'ai_runtime_identity.dart';
 import 'local_ai_store.dart';
 import 'original_theme.dart';
@@ -55,6 +57,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
   late LocalAiService service;
   late LocalAiChat chat;
   AiLocalResearchBridge? researchBridge;
+  AlgomaryRoleSelection? remoteSelection;
+  String savedRemoteEndpoint='';
+  Map<String,String> savedRemotePins={};
+  bool remoteSettingsInvalid=false;
   String? selectedRuntimeIdentity;
   final question=TextEditingController(),attachment=TextEditingController();
   final scroll=ScrollController();
@@ -159,13 +165,27 @@ class _LocalAiPageState extends State<LocalAiPage> {
       try {genericChatBinding=await AiGenericChatActivationStore(widget.library.db).load();}
       catch(_) {throw const FormatException('ربط النموذج العام المحفوظ غير صالح؛ لم يُحذف. أعد تفعيل النموذج من سجل النماذج.');}
       pipeline=await PipelineSettingsStore(widget.library.db).load();
+      // Only location and public identities persist; every launch starts local.
+      final remoteSettings=await widget.library.db.query('local_meta',where:'key=?',whereArgs:['ai_algomary_role_v1']);
+      if(remoteSettings.isNotEmpty){
+        try{
+          final j=jsonDecode(remoteSettings.single['value'] as String);
+          if(j is! Map||j.length!=3||j['version']!=1||j['endpoint'] is! String||j['pins'] is! Map)throw const FormatException();
+          final pins=Map<String,String>.from(j['pins'] as Map);
+          if(pins.length!=2||!isRoleIdentity(pins['chat'])||!isRoleIdentity(pins['embedding']))throw const FormatException();
+          savedRemoteEndpoint=algomaryRoleEndpoint(j['endpoint'] as String).toString();savedRemotePins=pins;
+        }catch(_){remoteSettingsInvalid=true;}
+      }
       configure();await refresh();await checkRecovery();
-      if(mounted)setState((){ready=true;status='محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
+      if(mounted)setState((){ready=true;status=remoteSettingsInvalid?'محلي بالكامل. إعداد الغماري السابق غير صالح؛ لم يُحذف، أعد فحصه صراحة.':savedRemoteEndpoint.isNotEmpty?'المحرك المحلي نشط. لإعادة استخدام خادم الغماري، افتح إعداداته وأدخل الرمز المؤقت.':'محلي بالكامل — لا يبدأ تحميل النموذج إلا عند طلبك. ابدأ بفهرسة المكتبة.';});
     } catch(e){updateStatus('تعذر التهيئة: $e');}
   }
   LocalAiEngine? get concreteEngine=>engine is AiRoleRuntime?(engine as AiRoleRuntime).primary:engine is LocalAiEngine?engine as LocalAiEngine:null;
+  AiOptions get effectiveOptions=>remoteSelection==null?options:AiOptions.fromJson({...options.toJson(),
+    'runtimeContext':algomaryContext,'runtimeOutputTokens':options.outputTokens.clamp(64,algomaryMaxOutput),
+    'analysisTokens':options.analysisTokens.clamp(256,algomaryMaxOutput),'temperature':.1,'reranking':false,'strictCitations':true});
   void configure() {
-    engine=widget.backend??AiRoleRuntime(store:store,primary:LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,genericChatBinding:genericChatBinding,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch));
+    engine=widget.backend??(remoteSelection!=null?AlgomaryRoleRuntime(remoteSelection!):AiRoleRuntime(store:store,primary:LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),acceleration:acceleration,jaisModelFile:jaisModelFile.isEmpty?null:jaisModelFile,genericChatBinding:genericChatBinding,paths:localPaths,onStatus:updateStatus,options:options,onMemoryPressure:store.closeSearch)));
     buildService();
   }
   /// The service is rebuilt on its own when only the pipeline switches change (the engine is not touched).
@@ -173,10 +193,13 @@ class _LocalAiPageState extends State<LocalAiPage> {
     revokeResearchBridge();
     // IA-27: analysis/reasoning get the reader (IA-24), the supplementary loop (IA-25) and the synthesis (IA-26);
     // each is limited to those two modes inside its own config, so quick chat stays a single generation.
-    service=LocalAiService(store,engine,onStatus:updateStatus,options:options,progress:progress,structuredAnswers:true,
-      enableBatchedAnswers:engine is AiRoleRuntime||engine is LocalAiEngine,
+    final remote=engine is AlgomaryRoleRuntime?engine as AlgomaryRoleRuntime:null;
+    service=LocalAiService(store,engine,onStatus:updateStatus,options:effectiveOptions,progress:progress,structuredAnswers:true,
+      enableBatchedAnswers:engine is AiRoleRuntime||engine is LocalAiEngine||remote!=null,
       automaticReturnLimit:1,
-      readerSetup:()=>loadReaderSetup(widget.library.db,operationOverride:engine is AiRoleRuntime?(engine as AiRoleRuntime).operation:null,adapters:engine is AiRoleRuntime?(engine as AiRoleRuntime).adapters:const {}),
+      readerSetup:()async=>remote!=null?EvidenceReaderSetup(operation:remote.operation,adapters:remote.adapters,
+        reviewIdentity:remote.reviewIdentity,planModes:const {'analysis','reasoning'}):
+        await loadReaderSetup(widget.library.db,operationOverride:engine is AiRoleRuntime?(engine as AiRoleRuntime).operation:null,adapters:engine is AiRoleRuntime?(engine as AiRoleRuntime).adapters:const {}),
       supplementary:pipeline.supplementaryConfig,synthesis:pipeline.synthesisConfig,
       review:pipeline.reviewConfig,
       reviewerFor:engine is LocalAiEngine?(entry)=>createLocalReviewer(widget.library.db,engine as LocalAiEngine,entry):null);
@@ -205,12 +228,23 @@ class _LocalAiPageState extends State<LocalAiPage> {
     finally{heartbeat?.cancel();operationTime.stop();if(mounted){setState(()=>busy=false);await refresh();}}
   }
   Future<void> index()=>run(() async {
+    if(engine is AlgomaryRoleRuntime){updateStatus('الفهرسة الشاملة تبقى محلية لئلا تُرسل المكتبة كلها؛ اختر المحرك المحلي صراحة. التضمين البحثي المتحقق يستخدم الفهرس الحالي.');return;}
     revokeResearchBridge();
     await service.indexLibrary(progress:(done,count,parts){if(mounted)setState((){indexed=done;total=count;chunks=parts;});});
   });
   Future<void> send()=>run(() async {
     final text=question.text.trim();
     if(text.isEmpty){updateStatus('اكتب سؤالًا أو مهمة تحليل أولًا');return;}
+    final remote=engine is AlgomaryRoleRuntime?engine as AlgomaryRoleRuntime:null;
+    final sendIds=sourceIds==null?null:List<String>.of(sourceIds!);
+    if(remote!=null){
+      if(mode!='free'&&(!scope.restricted||sendIds==null||sendIds.isEmpty||sendIds.length>200)){
+        updateStatus('حدد من المصادر نطاقًا صريحًا (1–200 مادة) قبل إرسال أي نص إلى خادم الغماري الداخلي.');return;
+      }
+      final target=mode=='free'?'السؤال والمرفقات فقط دون المكتبة':'السؤال والمرفقات والأدلة المطلوبة من '+sendIds!.length.toString()+' مواد محددة فقط';
+      if(!await confirm('إرسال $target إلى خادم الغماري الداخلي المتحقق عبر الاتصال المختار؟ يبقى الفهرس والمراجع والتحقق لدى بصائر. لا انتقال تلقائي إلى السحابة أو محرك آخر.')||!mounted)return;
+      remote.authorizeSend(mode:mode,documentIds:sendIds,ownerApproved:true);
+    }
     partialText='';
     final scopeKey=EvidenceCheckpoints.scopeKey(sourceIds);
     // Resume ONLY the same question, mode and scope as the interrupted run; the reader itself still refuses a changed library.
@@ -221,7 +255,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     stagesOpen=true;
     if(continuation!=null)progress.notice('استئناف من نقطة حفظ سابقة: الدفعات المقروءة لا تُعاد، وأي تغيّر في المكتبة يرفض الاستئناف.');
     try {
-      await chat.send(text,session:session,documentIds:sourceIds,mode:mode,analysisInput:attachment.text,resumeReadingRun:resume,resumeTaskId:continuation?.taskId,
+      await chat.send(text,session:session,documentIds:sendIds,mode:mode,analysisInput:attachment.text,resumeReadingRun:resume,resumeTaskId:continuation?.taskId,
         context:conversationContext(),onAccepted:(id) async {
           if(mounted)setState(()=>session=id);
           final current=await store.messages(id),saved=await store.sessionContext(id);
@@ -237,6 +271,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(service.lastTaskId!=null)resumable=(runId:r?.runId.isNotEmpty==true?r!.runId:null,taskId:service.lastTaskId!,question:text,attachment:attachment.text,mode:mode,scope:scopeKey,sessionId:session);
       rethrow;
     } finally {
+      remote?.clearAuthorization();
       // Rejected fingerprints add no question. Interrupted turns retain only
       // explicitly unverified partial output, never prompt history.
       if(session!=null){
@@ -258,7 +293,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await refresh();
     if(mounted&&request==selectionEpoch)setState((){session=id;messages=rows;resumable=null;});
   }
-  Map<String,dynamic> conversationContext()=>{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','fidelity','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:options.toJson()[k]}};
+  Map<String,dynamic> conversationContext()=>{'scope':scope.toJson(),'mode':mode,'answer':{for(final k in ['grounding','fidelity','retrieval','temperature','minSimilarity','diversify','strictCitations','analysisTokens','reranking','rerankCandidates'])k:effectiveOptions.toJson()[k]}};
   Future<void> persistContext() async {if(session!=null)await store.saveContext(session!,conversationContext());}
   Future<void> selectSources() async {
     if(busy||!ready)return;
@@ -450,15 +485,17 @@ class _LocalAiPageState extends State<LocalAiPage> {
       return;
     }
     final selectedService=service, selectedChat=chat;
+    final remote=engine is AlgomaryRoleRuntime?engine as AlgomaryRoleRuntime:null;
     final grant=List<String>.of(sourceIds!);
     final approved=await confirm('السماح لـ Cherry بالبحث في ${grant.length} مواد محددة لمدة عشر دقائق؟ '
       'يُحفظ سجل المهمة والجلسة ونقاط الاستئناف محليًا في قاعدة بصائر الأصلية كالمعتاد. '
-      'لا تُعاد فهرسة المكتبة ولا يُرسل النص إلى خدمة سحابية. يمكنك إلغاء التفويض من زر الربط.');
+      'لا تُعاد فهرسة المكتبة ولا يُرسل النص إلى خدمة سحابية. يمكنك إلغاء التفويض من زر الربط.'+(remote!=null?' تُرسل الأسئلة والأدلة المحددة فقط للاستدلال على خادم الغماري الداخلي المتحقق؛ المراجع والتحقق تبقى في بصائر.':''));
     if(!approved||!mounted||busy||!identical(service,selectedService)||!identical(chat,selectedChat))return;
     try{
       final candidate=await AiLocalResearchBridge.start(
         service:selectedService,chat:selectedChat,authorizedDocumentIds:grant,
         ownerAcceptedExistingJournalAndChatWrites:true,
+        ownerAcceptedPrivateRoleTransfer:remote!=null,
         activeScope:() async {
           if(!mounted||!identical(service,selectedService)||!identical(chat,selectedChat)||!scope.restricted)return null;
           return scope.resolve(widget.library);
@@ -494,6 +531,27 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(mounted)updateStatus('تعذر إنشاء جلسة الربط. تحقق من جاهزية الفهرس المحلي وإعداد مسار التحليل والمراجعة.');
     }
   }
+  Future<void> openAlgomarySettings()async{
+    if(widget.backend!=null){updateStatus('لا تغيير للمحرك المزوّد من المستدعي.');return;}
+    final choice=await showDialog<AlgomaryRoleChoice>(context:context,builder:(_)=>AlgomaryRoleSettingsDialog(
+      initialEndpoint:savedRemoteEndpoint,previousPins:savedRemotePins,active:remoteSelection!=null));
+    if(choice==null||!mounted||busy)return;
+    final selected=choice.selection;
+    try{
+      if(selected!=null){
+        final endpoint=selected.connection.endpoint.toString(),pins=selected.pins;
+        await widget.library.db.insert('local_meta',{'key':'ai_algomary_role_v1','value':jsonEncode({'version':1,'endpoint':endpoint,'pins':pins})},conflictAlgorithm:ConflictAlgorithm.replace);
+        savedRemoteEndpoint=endpoint;savedRemotePins=Map.of(pins);remoteSettingsInvalid=false;
+      }
+      revokeResearchBridge();await engine.stop();
+      remoteSelection=selected;configure();
+      if(!mounted)return;
+      setState((){session=null;messages=[];partialText='';selectedRuntimeIdentity=null;resumable=null;
+        status=selected==null?'عاد المحرك المحلي المستقل؛ المحادثات السابقة محفوظة.':'اعتمدت أدوار الغماري لهذه الجلسة؛ السياق 4096، لا إعادة ترتيب غير محققة. حدد المصادر ووافق عند الإرسال.';});
+      await refresh();
+    }catch(_){if(mounted)updateStatus('تعذر تغيير إعداد المحرك؛ لم يُرسل نص مكتبة.');}
+  }
+
   Future<void> settings() async {
     revokeResearchBridge();
     final choice=await showDialog<String>(context:context,builder:(ctx)=>DefaultTabController(length:3,child:AlertDialog(
@@ -511,6 +569,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
               SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'performance'),child:const Text('السرعة والذاكرة والمهل')),
             ]),
             ListView(children:[
+              SimpleDialogOption(key:const Key('ai-algomary-roles'),onPressed:()=>Navigator.pop(ctx,'algomary'),child:const Text('اتصال الغماري الداخلي وأدوار بصائر')),
               SimpleDialogOption(key:const Key('ai-environment-center'),onPressed:()=>Navigator.pop(ctx,'environment'),child:const Text('مركز النماذج والمحركات وOllama الاختياري')),
               SimpleDialogOption(key:const Key('ai-model-catalog'),onPressed:()=>Navigator.pop(ctx,'catalog'),child:const Text('سجل النماذج واكتشاف GGUF')),
               SimpleDialogOption(key:const Key('ai-path-settings'),onPressed:()=>Navigator.pop(ctx,'paths'),child:const Text('المحركات والنماذج ومسارات التخزين')),
@@ -535,6 +594,10 @@ class _LocalAiPageState extends State<LocalAiPage> {
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))],
     )));
     if(choice==null||!mounted)return;
+    if(choice=='algomary'||(remoteSelection!=null&&choice=='operation')){await openAlgomarySettings();return;}
+    if(remoteSelection!=null&&!['library-language','pipeline','diagnostic','export','unload'].contains(choice)){
+      updateStatus('هذه إعدادات المحرك المحلي. اختر استخدام المحرك المحلي من اتصال الغماري لتعديلها؛ إعداد الأدوار البعيد مستقل.');return;
+    }
     if(choice=='environment') {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AiEnvironmentPage(
         store:AiEnvironmentStore(widget.library.db),
@@ -611,6 +674,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   Future<void> researchPage() async {
     if(busy||!ready)return;
     revokeResearchBridge();
+    if(engine is AlgomaryRoleRuntime){updateStatus('المختبر المطول المستقل يبقى محليًا في هذه الدفعة. اختر المحلي صراحة من الإعدادات، أو استخدم التحليل والاستدلال في المحادثة المتصلة بالغماري.');return;}
     await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>LocalAiResearchPage(store:store,backend:engine,onOpenSource:widget.onOpenSource,cacheMegabytes:options.cacheMegabytes,initialDocumentIds:sourceIds,initialGrounding:options.grounding,initialReranking:options.reranking)));
     if(mounted)await refresh();
   }
@@ -704,7 +768,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       })),
       const Divider(color:Color(0xFF29464A)),
       ListTile(enabled:!busy&&ready,leading:const Icon(Icons.auto_stories_outlined,color:originalGold),title:const Text('مختبر البحوث المطولة',style:TextStyle(color:Colors.white,fontSize:16)),subtitle:const Text('من الأدلة إلى الفصول والمقارنة',style:TextStyle(color:basairMuted,fontSize:12)),onTap:(){if(drawer)Navigator.pop(context);researchPage();}),
-      const Padding(padding:EdgeInsets.all(10),child:Row(children:[Icon(Icons.lock_outline,size:15,color:originalGold),SizedBox(width:8),Expanded(child:Text('بصائر • يعمل الذكاء على جهازك',style:TextStyle(color:basairMuted,fontSize:12)))])),
+      Padding(padding:const EdgeInsets.all(10),child:Row(children:[const Icon(Icons.lock_outline,size:15,color:originalGold),const SizedBox(width:8),Expanded(child:Text(remoteSelection==null?'بصائر • يعمل الذكاء على جهازك':'بصائر • أدوار الغماري الداخلي بإذن محدد',style:const TextStyle(color:basairMuted,fontSize:12)))])),
     ]))));
   }
   Widget sidebarHandle()=>MouseRegion(cursor:SystemMouseCursors.resizeColumn,child:GestureDetector(key:const Key('ai-sidebar-resize'),

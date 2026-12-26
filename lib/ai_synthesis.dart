@@ -105,7 +105,7 @@ SynthesisChoice resolveSynthesizer(OperationPlan? operation, Map<String, EngineA
   if (operation == null) return const SynthesisChoice.skip(SynthesisSkip.noOperationPlan, 'لا خطة تشغيل؛ لا تركيب بنموذج');
   final a = operation.of(ModelTask.synthesize);
   if (!a.ok) return SynthesisChoice.skip(SynthesisSkip.noAssignment, a.reason);
-  if (a.entry!.external) return const SynthesisChoice.skip(SynthesisSkip.externalNotSent, 'مزوّد خارجي: لا يُرسل نص المكتبة بلا إذن لكل إرسال');
+  if (a.entry!.external&&!permitsAuthorizedPrivateRole(a.entry!,ModelTask.synthesize,adapters[a.entry!.engine])) return const SynthesisChoice.skip(SynthesisSkip.externalNotSent, 'مزوّد خارجي: لا يُرسل نص المكتبة بلا إذن لكل إرسال');
   final adapter = adapters[a.entry!.engine];
   if (adapter == null) return SynthesisChoice.skip(SynthesisSkip.noAdapter, 'لا محوّل للمحرك ${a.entry!.engine}');
   if (!adapter.capabilities.contains(EngineCapability.analyze)) {

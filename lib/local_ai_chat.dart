@@ -1,4 +1,5 @@
 import 'ai_engine_adapter.dart' show AiAssignedTaskBackend;
+import 'algomary_role_runtime.dart';
 import 'dart:async';
 import 'ai_execution_event.dart';
 import 'ai_runtime_identity.dart';
@@ -56,6 +57,7 @@ class LocalAiChat {
     AiChatSnapshot? pending;
     var partial = '';
     try {
+      if(backend is AlgomaryRoleRuntime)backend.verifyAuthorizedScope(mode,documentIds);
       await store.initialize();
       if(backend is AiAssignedTaskBackend){await (backend as AiAssignedTaskBackend).prepareTask(query,mode);_check(epoch);}
       final snapshot = await store.chatSnapshot(session);
@@ -73,7 +75,7 @@ class LocalAiChat {
       String? identity;
       if (runtime != null) {
         onStatus?.call(
-          'فحص بصمة المحرك وDLL المجاورة قبل إرسال رسالة المحادثة…',
+          backend is AlgomaryRoleRuntime?'فحص بصمات أدوار الغماري والعهدة المحددة قبل إرسال أي نص…':'فحص بصمة المحرك وDLL المجاورة قبل إرسال رسالة المحادثة…',
         );
         _check(epoch);
         identity = await runtime.prepareChatRuntime(
@@ -85,7 +87,7 @@ class LocalAiChat {
         _check(epoch);
         if (saved != null && saved != identity) {
           throw StateError(
-            'تغيرت ملفات المحركات/DLL أو إعدادات المحادثة. أعد البيئة السابقة أو ابدأ محادثة جديدة؛ لم تُضف الرسالة ولم تُحذف الرسائل السابقة.',
+            'تغيرت هوية بيئة المحادثة أو إعداداتها. أعد البيئة السابقة أو ابدأ محادثة جديدة؛ لم تُضف الرسالة ولم تُحذف الرسائل السابقة.',
           );
         }
         await runtime.validateChatRuntime();

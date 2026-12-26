@@ -284,7 +284,7 @@ ReaderChoice resolveReader(OperationPlan? operation, Map<String, EngineAdapter> 
   }
   final a = operation.of(ModelTask.read);
   if (!a.ok) return ReaderChoice.skip(ReaderSkipReason.noAssignment, a.reason);
-  if (a.entry!.external) {
+  if (a.entry!.external&&!permitsAuthorizedPrivateRole(a.entry!,ModelTask.read,adapters[a.entry!.engine])) {
     return const ReaderChoice.skip(ReaderSkipReason.externalNotSent, 'مزوّد خارجي: لا يُرسل نص المكتبة بلا إذن لكل إرسال');
   }
   final adapter = adapters[a.entry!.engine];

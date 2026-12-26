@@ -135,7 +135,7 @@ const chatRuntimeContextKey = 'chatRuntimeIdentity';
 String? parseChatRuntimeIdentity(Object? value) {
   if (value == null) return null;
   if (value is! String ||
-      !RegExp(r'^basair-chat-runtime-v1:[0-9a-f]{64}$').hasMatch(value)) {
+      !RegExp(r'^basair-chat-(?:algomary-)?runtime-v1:[0-9a-f]{64}$').hasMatch(value)) {
     throw const FormatException('بصمة بيئة المحادثة غير صالحة؛ لم تُحذف');
   }
   return value;

@@ -351,7 +351,7 @@ GapQueryParse parseGapQueries(String raw, {required int max, required int gapCou
   if (operation == null) return (adapter: null, reason: 'لا خطة تشغيل');
   final a = operation.of(ModelTask.query);
   if (!a.ok) return (adapter: null, reason: a.reason);
-  if (a.entry!.external) return (adapter: null, reason: 'مزوّد خارجي: لا يُرسل السؤال بلا إذن لكل إرسال');
+  if (a.entry!.external&&!permitsAuthorizedPrivateRole(a.entry!,ModelTask.query,adapters[a.entry!.engine])) return (adapter: null, reason: 'مزوّد خارجي: لا يُرسل السؤال بلا إذن لكل إرسال');
   final adapter = adapters[a.entry!.engine];
   if (adapter == null) return (adapter: null, reason: 'لا محوّل للمحرك ${a.entry!.engine}');
   if (!adapter.capabilities.contains(EngineCapability.generate)) return (adapter: null, reason: 'المحوّل لا يوفّر التوليد');

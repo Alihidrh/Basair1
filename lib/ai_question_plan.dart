@@ -515,7 +515,7 @@ Future<QuestionPlan> understandQuestionFor(
   if (!a.ok) {
     why = PlanFallbackReason.noAssignment;
     detail = a.reason;
-  } else if (a.entry!.external) {
+  } else if (a.entry!.external&&!permitsAuthorizedPrivateRole(a.entry!,ModelTask.plan,adapters[a.entry!.engine])) {
     why = PlanFallbackReason.externalNotSent;
     detail = 'مزوّد خارجي: لا يُرسل السؤال بلا إذن لكل إرسال';
   } else {

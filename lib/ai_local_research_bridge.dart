@@ -7,6 +7,7 @@ import 'ai_answer_text_verifier.dart';
 import 'ai_evidence_identity.dart';
 import 'ai_pipeline_progress.dart';
 import 'ai_role_runtime.dart';
+import 'algomary_role_runtime.dart';
 import 'ai_source.dart';
 import 'local_ai_chat.dart';
 import 'local_ai_service.dart';
@@ -64,7 +65,7 @@ class AiLocalResearchBridge {
 
   /// No initialization is performed here: the selected active store must have
   /// initialized via the original UI and already have its existing lexical index.
-  /// No network adapter is accepted; AiRoleRuntime uses local llama.cpp adapters.
+  /// Only native AiRoleRuntime or the concrete, separately authorized private Algomary runtime.
   static Future<AiLocalResearchBridge> start({
     required LocalAiService service,
     required LocalAiChat chat,
@@ -72,11 +73,13 @@ class AiLocalResearchBridge {
     required OwnerLease ownerLease,
     required List<String> authorizedDocumentIds,
     required bool ownerAcceptedExistingJournalAndChatWrites,
+    bool ownerAcceptedPrivateRoleTransfer=false,
     Duration ttl=const Duration(minutes:10),
   }) async {
+    final remote=service.backend is AlgomaryRoleRuntime?service.backend as AlgomaryRoleRuntime:null;
     if (!ownerAcceptedExistingJournalAndChatWrites ||
         !identical(chat.service,service) || !identical(chat.store,service.store) ||
-        service.backend is! AiRoleRuntime || !service.structuredAnswers ||
+        (service.backend is! AiRoleRuntime&&(remote==null||!ownerAcceptedPrivateRoleTransfer)) || !service.structuredAnswers ||
         service.review==null || service.readerSetup==null ||
         service.supplementary==null || service.synthesis==null ||
         !service.store.initializedForResearchBridge || service.store.ftsAvailable!=true || ttl<=Duration.zero ||
@@ -85,6 +88,7 @@ class AiLocalResearchBridge {
     if(!isAuthorizedScope(grant,await activeScope(),grant)) {
       throw StateError('scope_not_authorized');
     }
+    if(remote!=null)await remote.freshBridgeMetadata();
     final random=Random.secure();
     final token=base64Url.encode(List<int>.generate(32,(_)=>random.nextInt(256)));
     final bridge=AiLocalResearchBridge._(service,chat,activeScope,ownerLease,
@@ -149,9 +153,17 @@ class AiLocalResearchBridge {
       if(selected==null||!isAuthorizedScope(_grant,selected,_grant)){
         await _reply(res,403,{'error':'scope_not_authorized'});return;
       }
+      final remote=_service.backend is AlgomaryRoleRuntime?_service.backend as AlgomaryRoleRuntime:null;
+      Map<String,Object?>? runtime;
+      if(remote!=null){
+        try{runtime=await remote.freshBridgeMetadata();}
+        catch(_){await _reply(res,503,{'error':'research_not_completed'});return;}
+      }
+      if(!_valid){await _reply(res,403,{'error':'revoked'});return;}
+      if(!isAuthorizedScope(_grant,await _scope(),_grant)){await _reply(res,403,{'error':'scope_not_authorized'});return;}
       await _reply(res,200,{'contract':'basair-research/v1','modes':['analysis'],
         'documentIds':_grant,'expiresAt':_expires.toUtc().toIso8601String(),
-        'journalConsent':true,'privateLocalOnly':true});return;
+        'journalConsent':true,'privateLocalOnly':true,if(runtime!=null)'runtime':runtime});return;
     }
     if(r.method!='POST'||r.uri.path!='/v1/basair/answer'||r.uri.hasQuery||
         r.headers.contentType?.mimeType!='application/json') {
@@ -194,11 +206,14 @@ class AiLocalResearchBridge {
     // actual LocalAiService.answer and releaseChatRuntime; retains existing journal.
     // New dedicated local conversation per request; never reuse arbitrary history.
     _service.progress?.start('analysis');
+    final remote=_service.backend is AlgomaryRoleRuntime?_service.backend as AlgomaryRoleRuntime:null;
     _runningOwnerAction=true;
     try {
+      remote?.authorizeSend(mode:'analysis',documentIds:ids,ownerApproved:true);
       await _chat.send(query,mode:'analysis',documentIds:ids,
           context:const {'origin':'authorized_local_research_bridge'});
     } finally {
+      remote?.clearAuthorization();
       _runningOwnerAction=false;
     }
     final reply=_service.lastReply;
