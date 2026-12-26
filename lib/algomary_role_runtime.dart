@@ -106,8 +106,8 @@ class AlgomaryRoleConnection{
   final Uri endpoint;
   final String _bearer;
   Future<Map<String,dynamic>> request(String method,String path,{Map<String,Object?>? body,String? lease})async{
-    _need({'GET','POST'}.contains(method)&&{_prefix+'capabilities',_prefix+'lease',_prefix+'lease/status',_prefix+'lease/release',
-      _prefix+'tokenize',_prefix+'complete','/v1/embeddings'}.contains(path),'invalid_route');
+    _need({'GET','POST'}.contains(method)&&{'${_prefix}capabilities','${_prefix}lease','${_prefix}lease/status','${_prefix}lease/release',
+      '${_prefix}tokenize','${_prefix}complete','/v1/embeddings'}.contains(path),'invalid_route');
     _need(lease==null||isRoleIdentity(lease),'invalid_lease');
     final client=HttpClient();
     client.findProxy=(_)=>'DIRECT';
@@ -123,7 +123,7 @@ class AlgomaryRoleConnection{
       final res=await req.close();final bytes=<int>[];
       await for(final chunk in res){_need(bytes.length+chunk.length<=4*1024*1024,'response_too_large');bytes.addAll(chunk);}
       if(res.statusCode!=200){
-        String code='http_'+res.statusCode.toString();
+        String code='http_${res.statusCode}';
         try{final err=jsonDecode(utf8.decode(bytes));final value=err is Map&&err['error'] is Map?(err['error'] as Map)['message']:null;
           if(value is String&&RegExp(r'^role_[a-z0-9_]{1,80}$').hasMatch(value))code=value;}catch(_){}
         throw AlgomaryRoleFailure(code);
@@ -134,7 +134,7 @@ class AlgomaryRoleConnection{
     on AlgomaryRoleFailure{rethrow;}catch(_){throw const AlgomaryRoleFailure('transport');}
     finally{client.close(force:true);}
   }
-  Future<AlgomaryRoleCapabilities> discover()async=>AlgomaryRoleCapabilities.parse(await request('GET',_prefix+'capabilities'));
+  Future<AlgomaryRoleCapabilities> discover()async=>AlgomaryRoleCapabilities.parse(await request('GET','${_prefix}capabilities'));
 }
 /// Constructed only after visually approving verified pins.
 class AlgomaryRoleSelection{
@@ -160,7 +160,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
   AlgomaryRoleRuntime(this.selection){
     _entry=ModelEntry(id:'algomary-private-chat-v1',name:'Jais 3 — خادم الغماري المتحقق',origin:ModelOrigin.externalProvider,
       providerRef:algomaryRoleProvider,kind:ModelKind.llm,engine:engineExternal,tasks:languageTasks,
-      weightId:'algomary-role-v1:'+selection.pins['chat']!,bytes:5592226016,contextLength:algomaryContext,maxNewTokens:algomaryMaxOutput,
+      weightId:'algomary-role-v1:${selection.pins['chat']!}',bytes:5592226016,contextLength:algomaryContext,maxNewTokens:algomaryMaxOutput,
       state:ModelState.ready,stateNote:'إسناد مؤقت خاص لا يسجل كملف محلي؛ يتطلب عهدة متحققة');
     _adapter=AlgomaryPrivateRoleAdapter(this);
     operation=OperationPlan(AiOperationMode.single,{for(final task in ModelTask.values)task:
@@ -173,8 +173,8 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
   late final OperationPlan operation;
   final _telemetry=StreamController<Map<String,Object?>>.broadcast(sync:true);
   @override Stream<Map<String,Object?>> get executionTelemetry=>_telemetry.stream;
-  Map<String,EngineAdapter> get adapters=>{engineExternal:_adapter,('model:'+_entry.id):_adapter};
-  String get reviewIdentity=>'algomary-role-v1:'+selection.pins['chat']!;
+  Map<String,EngineAdapter> get adapters=>{engineExternal:_adapter,('model:${_entry.id}'):_adapter};
+  String get reviewIdentity=>'algomary-role-v1:${selection.pins['chat']!}';
   ModelTask selectedTask=ModelTask.chat;
   String? _mode,_scopeId,_scopeHash,_lease;
   List<String>? _ids;
@@ -212,7 +212,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
     _event('role_selected',{'requestedTask':task.name,'requestedRegistryId':_entry.id,'expectedRoleIdentity':selection.pins[task==ModelTask.embedding?'embedding':'chat']});
   }
   Future<void> _releaseId(String id)async{
-    try{final result=await selection.connection.request('POST',_prefix+'lease/release',body:{},lease:id);
+    try{final result=await selection.connection.request('POST','${_prefix}lease/release',body:{},lease:id);
       if(result['released']!=true)_uncertainRelease=true;}catch(_){_uncertainRelease=true;}
   }
   void _release(){final id=_lease;_lease=null;_expires=null;_leased={};if(id!=null)_releasing=_releaseId(id);}
@@ -223,7 +223,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
     try{
       await _releasing;_check(epoch);_need(!_uncertainRelease,'release_unconfirmed');await selection.recheck();_check(epoch);
       final pins={for(final role in ['chat',if(retrieval)'embedding'])role:selection.pins[role]!};
-      final result=await selection.connection.request('POST',_prefix+'lease',body:{'scope_id':_scopeId,'roles':pins.keys.toList(),'expected_identities':pins});
+      final result=await selection.connection.request('POST','${_prefix}lease',body:{'scope_id':_scopeId,'roles':pins.keys.toList(),'expected_identities':pins});
       final id=result['lease_id'];
       if(isRoleIdentity(id)){
         final expires=result['expires_in_seconds'];
@@ -231,7 +231,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
           await _releaseId(id as String);_check(epoch);throw const AlgomaryRoleFailure('identity_changed');}
         _lease=id as String;_leased=Map.unmodifiable(pins);_expires=DateTime.now().add(Duration(seconds:expires));
       }else{_uncertainRelease=true;throw const AlgomaryRoleFailure('invalid_lease');}
-      return 'basair-$purpose-algomary-runtime-v1:'+_digest({'endpoint':selection.connection.endpoint.toString(),'roles':pins,'scope':_scopeHash,'context':algomaryContext,'contract':algomaryRoleProvider});
+      return 'basair-$purpose-algomary-runtime-v1:${_digest({'endpoint':selection.connection.endpoint.toString(),'roles':pins,'scope':_scopeHash,'context':algomaryContext,'contract':algomaryRoleProvider})}';
     }finally{_busy=false;}
   }
   @override Future<String> prepareChatRuntime({bool includeRetrieval=true,bool includeReranker=false})=>_prepare('chat',retrieval:includeRetrieval,reranker:includeReranker);
@@ -242,7 +242,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
     try{_check(epoch);final value=await action(epoch,id);_check(epoch);_need(_lease==id,'lease_required');return value;}on AlgomaryRoleFailure{clearAuthorization();rethrow;}finally{_busy=false;}
   }
   Future<void> _validate()=>_exclusive((epoch,id)async{
-    final r=await selection.connection.request('GET',_prefix+'lease/status',lease:id);_check(epoch);
+    final r=await selection.connection.request('GET','${_prefix}lease/status',lease:id);_check(epoch);
     _need(r['lease_id']==id&&r['active']==true&&_samePins(_leased,r['identities']),'identity_changed');
     final remaining=r['expires_in_seconds'];_need(remaining is int&&remaining>0&&remaining<=900,'lease_expired');
   });
@@ -253,7 +253,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
   @override void releaseResearchRuntime()=>_release();
   @override Future<String> prepareExecutionIdentity({required bool retrieval,required bool reranker})async{
     _need(!reranker,'reranker_unverified');_need(!retrieval||_leased.containsKey('embedding'),'role_unavailable');await _validate();
-    return 'basair-execution-algomary-v1:'+_digest({'endpoint':selection.connection.endpoint.toString(),'pins':_leased,'scope':_scopeHash,'context':algomaryContext,'contract':algomaryRoleProvider});
+    return 'basair-execution-algomary-v1:${_digest({'endpoint':selection.connection.endpoint.toString(),'pins':_leased,'scope':_scopeHash,'context':algomaryContext,'contract':algomaryRoleProvider})}';
   }
   void _response(Map<String,dynamic> r,String role){
     _need(_leased[role]!=null&&r['model']=='local-$role'&&r['basair_identity']==_leased[role]&&r['actual_context']==algomaryContext,'identity_changed');
@@ -265,7 +265,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
   Future<int> _token(String id,int epoch,{String? text,List<Map<String,String>>? messages})async{
     final req=<String,Object?>{'role':'chat',if(text!=null)'content':text,if(messages!=null)'messages':_messages(messages)};
     _need(text==null||text.runes.length<=32768&&utf8.encode(text).length<=128*1024,'request_too_large');
-    final r=await selection.connection.request('POST',_prefix+'tokenize',body:req,lease:id);_check(epoch);_response(r,'chat');
+    final r=await selection.connection.request('POST','${_prefix}tokenize',body:req,lease:id);_check(epoch);_response(r,'chat');
     final n=r['tokens'];_need(r['role']=='chat'&&n is int&&n>=0&&n<=algomaryContext*8&&(messages==null||n>0),'invalid_token_count');return n as int;
   }
   @override Future<int> contextTokens()async{_liveLease();return algomaryContext;}
@@ -277,7 +277,7 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
     final count=await _token(id,epoch,messages:m);_check(epoch);
     if(count+output+64>algomaryContext)throw const ExecutionBudgetFailure('سياق الغماري المتحقق لا يتسع للنص كاملاً؛ لم يُبتر');
     _event('role_dispatch',{'requestedTask':task.name,'requestedRegistryId':_entry.id,'expectedRoleIdentity':_leased['chat']});
-    final r=await selection.connection.request('POST',_prefix+'complete',lease:id,body:{'role':role,'messages':m,'max_tokens':output});
+    final r=await selection.connection.request('POST','${_prefix}complete',lease:id,body:{'role':role,'messages':m,'max_tokens':output});
     _check(epoch);_response(r,'chat');final text=r['text'],finish=r['finish_reason'];
     _need(r['role']==role&&text is String&&text.trim().isNotEmpty&&utf8.encode(text).length<=128*1024&&{'stop','length'}.contains(finish),'invalid_completion');
     _event('generation_complete',{'requestedTask':task.name,'actualRoleIdentity':_leased['chat'],'contextActual':algomaryContext,

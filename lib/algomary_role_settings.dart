@@ -43,7 +43,7 @@ class _AlgomaryRoleSettingsDialogState extends State<AlgomaryRoleSettingsDialog>
     dense:true,contentPadding:EdgeInsets.zero,
     leading:Icon(info?.available==true?Icons.check_circle_outline:Icons.info_outline,size:19,
       color:info?.available==true?Colors.green.shade700:null),
-    title:Text(name),subtitle:Text(info==null?'لم يُفحص':info.available?'متاح بعقد مثبت — '+info.model:'غير متاح — '+(info.reason??'غير محقق')),
+    title:Text(name),subtitle:Text(info==null?'لم يُفحص':info.available?'متاح بعقد مثبت — ${info.model}':'غير متاح — ${info.reason??'غير محقق'}'),
   );
   @override Widget build(BuildContext context)=>Directionality(textDirection:TextDirection.rtl,child:AlertDialog(
     title:const Text('محرك بصائر — خادم الغماري الداخلي'),

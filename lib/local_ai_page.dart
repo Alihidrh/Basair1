@@ -241,7 +241,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(mode!='free'&&(!scope.restricted||sendIds==null||sendIds.isEmpty||sendIds.length>200)){
         updateStatus('حدد من المصادر نطاقًا صريحًا (1–200 مادة) قبل إرسال أي نص إلى خادم الغماري الداخلي.');return;
       }
-      final target=mode=='free'?'السؤال والمرفقات فقط دون المكتبة':'السؤال والمرفقات والأدلة المطلوبة من '+sendIds!.length.toString()+' مواد محددة فقط';
+      final target=mode=='free'?'السؤال والمرفقات فقط دون المكتبة':'السؤال والمرفقات والأدلة المطلوبة من ${sendIds!.length} مواد محددة فقط';
       if(!await confirm('إرسال $target إلى خادم الغماري الداخلي المتحقق عبر الاتصال المختار؟ يبقى الفهرس والمراجع والتحقق لدى بصائر. لا انتقال تلقائي إلى السحابة أو محرك آخر.')||!mounted)return;
       remote.authorizeSend(mode:mode,documentIds:sendIds,ownerApproved:true);
     }
@@ -489,7 +489,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final grant=List<String>.of(sourceIds!);
     final approved=await confirm('السماح لـ Cherry بالبحث في ${grant.length} مواد محددة لمدة عشر دقائق؟ '
       'يُحفظ سجل المهمة والجلسة ونقاط الاستئناف محليًا في قاعدة بصائر الأصلية كالمعتاد. '
-      'لا تُعاد فهرسة المكتبة ولا يُرسل النص إلى خدمة سحابية. يمكنك إلغاء التفويض من زر الربط.'+(remote!=null?' تُرسل الأسئلة والأدلة المحددة فقط للاستدلال على خادم الغماري الداخلي المتحقق؛ المراجع والتحقق تبقى في بصائر.':''));
+      'لا تُعاد فهرسة المكتبة ولا يُرسل النص إلى خدمة سحابية. يمكنك إلغاء التفويض من زر الربط.${remote!=null?' تُرسل الأسئلة والأدلة المحددة فقط للاستدلال على خادم الغماري الداخلي المتحقق؛ المراجع والتحقق تبقى في بصائر.':''}');
     if(!approved||!mounted||busy||!identical(service,selectedService)||!identical(chat,selectedChat))return;
     try{
       final candidate=await AiLocalResearchBridge.start(

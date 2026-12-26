@@ -7,7 +7,6 @@ import 'package:albaynat_true_rebuild/algomary_role_runtime.dart';
 import 'package:albaynat_true_rebuild/algomary_role_settings.dart';
 import 'package:albaynat_true_rebuild/ai_engine_adapter.dart';
 import 'package:albaynat_true_rebuild/ai_model_registry.dart';
-import 'package:albaynat_true_rebuild/ai_operation_mode.dart';
 import 'package:albaynat_true_rebuild/ai_runtime_identity.dart';
 import 'package:albaynat_true_rebuild/ai_execution_event.dart';
 import 'package:albaynat_true_rebuild/local_ai_engine.dart';
@@ -23,7 +22,7 @@ import 'package:albaynat_true_rebuild/ai_evidence_reader.dart';
 import 'package:albaynat_true_rebuild/database.dart';
 
 String hex(String ch)=>List.filled(64,ch).join();
-String get bearer=>'basair-role-'+hex('f');
+String get bearer=>'basair-role-${hex('f')}';
 Map<String,dynamic> capabilities({String? chatPin,bool embedding=true,String? embeddingHash})=>{
   'version':1,'enabled':true,'lease_ttl_seconds':900,'remote_tls_required':true,'max_embedding_batch':16,'max_calls_per_lease':256,
   'context_envelope':{'tokens':4096,'max_output_tokens':1024,'reserved_prompt_margin':64,'max_messages':64,
@@ -50,7 +49,7 @@ class Fixture{
   bool wrongResultIdentity=false,wrongEmbedding=false,redirect=false;
   int tokens=10,releases=0;
   Completer<void>? holdCompletion;
-  String get url=>'http://127.0.0.1:'+server.port.toString();
+  String get url=>'http://127.0.0.1:${server.port}';
   Future<void> start()async{
     server=await HttpServer.bind(InternetAddress.loopbackIPv4,0);
     server.listen((req)async{
@@ -59,9 +58,9 @@ class Fixture{
         Future<void> send(int status,Map<String,Object?> data)async{
           req.response.statusCode=status;req.response.headers.contentType=ContentType.json;req.response.write(jsonEncode(data));await req.response.close();
         }
-        if(req.headers.value('authorization')!='Bearer '+bearer){await send(401,{'error':{'message':'role_auth_required'}});return;}
+        if(req.headers.value('authorization')!='Bearer $bearer'){await send(401,{'error':{'message':'role_auth_required'}});return;}
         if(redirect){
-          req.response.statusCode=302;req.response.headers.set('location',url+'/unexpected');await req.response.close();return;
+          req.response.statusCode=302;req.response.headers.set('location','$url/unexpected');await req.response.close();return;
         }
         Map<String,dynamic> body={};if(req.method=='POST'){
           body=jsonDecode(await utf8.decoder.bind(req).join()) as Map<String,dynamic>;posted.add(body);
@@ -233,8 +232,8 @@ void main(){
       chat:LocalAiChat(store,svc),activeScope:()async=>['A'],ownerLease:(action)=>action(),
       authorizedDocumentIds:['A'],ownerAcceptedExistingJournalAndChatWrites:true,ownerAcceptedPrivateRoleTransfer:transfer);
     Future<Map<String,dynamic>> read(AiLocalResearchBridge b)async{
-      final c=HttpClient();try{final req=await c.getUrl(Uri.parse(b.endpoint+'/v1/basair/research/capabilities'));
-        req.headers.set('Authorization','Bearer '+b.bearerToken);final res=await req.close();
+      final c=HttpClient();try{final req=await c.getUrl(Uri.parse('${b.endpoint}/v1/basair/research/capabilities'));
+        req.headers.set('Authorization','Bearer ${b.bearerToken}');final res=await req.close();
         expect(res.statusCode,200);return jsonDecode(await utf8.decoder.bind(res).join()) as Map<String,dynamic>;
       }finally{c.close(force:true);}
     }
