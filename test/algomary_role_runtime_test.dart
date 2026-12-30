@@ -20,6 +20,13 @@ import 'package:albaynat_true_rebuild/ai_pipeline_setup.dart';
 import 'package:albaynat_true_rebuild/ai_evidence_identity.dart';
 import 'package:albaynat_true_rebuild/ai_evidence_reader.dart';
 import 'package:albaynat_true_rebuild/database.dart';
+import 'package:albaynat_true_rebuild/ai_answer_review.dart';
+import 'package:albaynat_true_rebuild/ai_pipeline_progress.dart';
+import 'package:albaynat_true_rebuild/ai_supplementary_search.dart';
+import 'ai_evidence_reader_test.dart' show verdictsFor;
+import 'ai_supplementary_search_test.dart' show seed, qc, small, attributed, isGapPrompt;
+import 'ai_synthesis_test.dart' show cfg2, defaultMap, defaultReduce;
+import 'support/semantic_review_fixture.dart';
 
 String hex(String ch)=>List.filled(64,ch).join();
 String get bearer=>'basair-role-${hex('f')}';
@@ -47,6 +54,8 @@ class Fixture{
   Map<String,String> leased={};
   String chatPin=hex('a');
   bool wrongResultIdentity=false,wrongEmbedding=false,redirect=false;
+  String finishReason='stop';
+  bool scriptedPipeline=false;
   int tokens=10,releases=0;
   Completer<void>? holdCompletion;
   String get url=>'http://127.0.0.1:${server.port}';
@@ -73,11 +82,18 @@ class Fixture{
         if(req.headers.value('X-Basair-Role-Lease')!=hex('c')){await send(403,{'error':{'message':'role_invalid_lease'}});return;}
         if(path.endsWith('/lease/status')){await send(200,{'lease_id':hex('c'),'active':true,'identities':leased,'expires_in_seconds':890});return;}
         if(path.endsWith('/lease/release')){releases++;await send(200,{'released':true,'inflight_result_discarded':false});return;}
-        if(path.endsWith('/tokenize')){await send(200,{'role':'chat','model':'local-chat','basair_identity':leased['chat'],'actual_context':4096,'tokens':tokens});return;}
+        if(path.endsWith('/tokenize')){
+          final content=body['content'] as String? ??
+              (body['messages'] as List? ?? []).map((m)=>(m as Map)['content']).join('\n');
+          final count=scriptedPipeline?(content.length/2).ceil():tokens;
+          await send(200,{'role':'chat','model':'local-chat','basair_identity':leased['chat'],'actual_context':4096,'tokens':count});return;
+        }
         if(path.endsWith('/complete')){
           tasks.add(body['role'] as String);await holdCompletion?.future;
+          final messages=[for(final m in body['messages'] as List)Map<String,String>.from(m as Map)];
+          final result=scriptedPipeline?_scriptedResearch(messages):'إجابة اختبارية';
           await send(200,{'role':body['role'],'model':'local-chat','basair_identity':wrongResultIdentity?hex('d'):leased['chat'],
-            'actual_context':4096,'text':'إجابة اختبارية','finish_reason':'stop'});return;
+            'actual_context':4096,'text':result,'finish_reason':finishReason});return;
         }
         if(path=='/v1/embeddings'){
           final items=body['input'] as List;
@@ -88,6 +104,23 @@ class Fixture{
         await send(404,{'error':{'message':'role_not_found'}});
       }catch(_){try{await req.response.close();}catch(_){}}
     });
+  }
+  // Identical deterministic test-protocol decisions to the native pipeline
+  // fixture, not real semantic model judgments or model quality evidence.
+  String _scriptedResearch(List<Map<String,String>> messages){
+    final user=messages.last['content']!;
+    if(user.contains('<answer_review_data>'))return semanticReviewFixture(messages);
+    if(user.contains('<answer_correction_data>')){
+      final data=jsonDecode(user.split('<answer_correction_data>\n').last.split('\n</answer_correction_data>').first) as Map;
+      final sources=data['sources'] as List;
+      return jsonEncode({'segments':[for(var i=0;i<sources.length;i++)
+        {'kind':'quote','text':(sources[i] as Map)['body'],'refs':[i+1]}]});
+    }
+    if(isGapPrompt(messages))return attributed('الإنفاق التطوعي');
+    if(user.contains('<library_data>'))return '{"segments":[{"kind":"quote","text":"اقتباس مخترع للفحص","refs":[1]}]}';
+    if(user.contains('<notes>'))return defaultReduce(messages,0);
+    if(user.contains('<passages>')&&user.contains('\nالتاريخ: '))return defaultMap(messages,0);
+    return verdictsFor(messages);
   }
   Future<AlgomaryRoleRuntime> runtime()async{
     final c=AlgomaryRoleConnection(url,bearer);return AlgomaryRoleRuntime(AlgomaryRoleSelection(c,await c.discover()));
@@ -173,6 +206,19 @@ void main(){
     f.redirect=true;final c=AlgomaryRoleConnection(f.url,bearer);
     await expectLater(c.discover(),throwsA(isA<AlgomaryRoleFailure>()));expect(f.calls, isNot(contains('/unexpected')));
   });
+  test('length-limited remote completion is incomplete and cannot reach evidence review as a completed role',()async{
+    final f=Fixture();await f.start();addTearDown(f.close);
+    final r=await f.runtime();addTearDown(r.stop);
+    r.authorizeSend(mode:'free',documentIds:null,ownerApproved:true);
+    await r.prepareChatRuntime(includeRetrieval:false);
+    f.finishReason='length';
+    final visible=<String>[];
+    await expectLater(r.generateTask(ModelTask.chat,GenerationRequest(prompt,maxTokens:128,onText:visible.add)),
+      throwsA(isA<AlgomaryRoleFailure>().having((e)=>e.code,'code','generation_incomplete')));
+    expect(visible,isEmpty);
+    await until(()=>f.releases==1);
+    expect(r.hasLiveLease,isFalse);
+  });
   test('cancelled in-flight response discarded, lease released',()async{
     final f=Fixture();await f.start();addTearDown(f.close);
     final r=await f.runtime();addTearDown(r.stop);
@@ -250,6 +296,48 @@ void main(){
       expect(jsonEncode(info),isNot(contains(bearer)));expect(jsonEncode(info),isNot(contains(root.path)));
       expect(f.tasks,isEmpty);expect(f.posted,isEmpty);
     }finally{await bridge.close();}
+  });
+  test('authorized research bridge uses private role pipeline and native quote verifier, not generic gateway chat',()async{
+    final f=Fixture()..scriptedPipeline=true;await f.start();addTearDown(f.close);
+    final root=await Directory.systemTemp.createTemp('basair_private_research_');addTearDown(()=>root.delete(recursive:true));
+    final library=await LibraryDatabase.open(supportDirectory:root);addTearDown(library.close);
+    final store=LocalAiStore(library);await store.initialize();await seed(library);await store.ensureLexicalIndex();
+    await EvidenceIdentityStore(store.db).libraryId();addTearDown(store.closeSearch);
+    final runtime=await f.runtime();addTearDown(runtime.stop);
+    final progress=PipelineProgress();
+    final service=LocalAiService(store,runtime,
+      options:const AiOptions(profile:'balanced',runtimeContext:4096,runtimeOutputTokens:384,reranking:false),
+      structuredAnswers:true,
+      readerSetup:()async=>EvidenceReaderSetup(operation:runtime.operation,adapters:runtime.adapters,
+        reviewIdentity:runtime.reviewIdentity,config:small,planModes:const {'analysis','reasoning'}),
+      supplementary:const SupplementaryConfig(),synthesis:cfg2,review:const AnswerReviewConfig(),progress:progress);
+    final bridge=await AiLocalResearchBridge.start(service:service,chat:LocalAiChat(store,service),
+      authorizedDocumentIds:['arabic:sp1'],activeScope:()async=>['arabic:sp1'],
+      ownerLease:(action)=>action(),ownerAcceptedExistingJournalAndChatWrites:true,ownerAcceptedPrivateRoleTransfer:true);
+    addTearDown(bridge.close);
+    final client=HttpClient();addTearDown(()=>client.close(force:true));
+    Future<(int, Map<String,dynamic>)> ask(List<String> ids)async{
+      final req=await client.postUrl(Uri.parse('${bridge.endpoint}/v1/basair/answer'));
+      req.headers.set('Authorization','Bearer ${bridge.bearerToken}');
+      req.headers.contentType=ContentType.json;
+      req.write(jsonEncode({'query':qc,'documentIds':ids}));
+      final response=await req.close();
+      return (response.statusCode,jsonDecode(await utf8.decoder.bind(response).join()) as Map<String,dynamic>);
+    }
+    final blocked=await ask(['not-authorized']);
+    expect(blocked.$1,403);expect(f.tasks,isEmpty);
+    final result=await ask(['arabic:sp1']);
+    expect(result.$1,200,reason:jsonEncode(result.$2));
+    expect(result.$2['contract'],'basair-research/v1');
+    expect(result.$2['status'],'approved_grounded',reason:service.lastReply?.text);
+    final sources=result.$2['sources'] as List;
+    expect(sources,isNotEmpty);
+    expect(sources.every((x)=>(x as Map)['documentId']=='arabic:sp1'),isTrue);
+    expect((result.$2['segments'] as List),isNotEmpty);
+    expect(f.tasks,containsAll(['read','write','correct','review']));
+    expect(service.lastReply!.structured!.segments.every((x)=>x.quoteMatched),isTrue);
+    expect(f.calls, isNot(contains('/v1/chat/completions')));
+    expect(progress.assignmentViolations,isEmpty);
   });
 }
 

@@ -110,16 +110,16 @@ void main() {
     await library.db.close();
     await root.delete(recursive: true);
   });
-  Future<AiRoleRuntime> start(OperationSettings settings) async {
+  Future<AiRoleRuntime> start(OperationSettings settings, {int manualThreads = 8}) async {
     await OperationSettingsStore(library.db).save(settings);
     final engine = LocalAiEngine(
       directory: root,
       applicationRoot: root.path,
       acceleration: 'cpu',
-      options: const AiOptions(
+      options: AiOptions(
         profile: 'balanced',
         chatModel: 'generic',
-        threads: 8,
+        threads: manualThreads,
         gpuLayers: 0,
       ),
       paths: AiLocalPaths(modernCpu: p.join(root.path, 'engine', 'server.exe')),
@@ -182,6 +182,7 @@ void main() {
                 role: role == ModelTask.read ? 'b' : 'a',
             },
           ),
+          manualThreads: 32,
         );
         await call(r, ModelTask.plan);
         await call(r, ModelTask.read);
@@ -190,6 +191,11 @@ void main() {
           for (final args in launches) args[args.indexOf('--model') + 1],
         ];
         expect(paths, [a.paths.single, b.paths.single, a.paths.single]);
+        expect(
+          launches.map((args) => args[args.indexOf('--threads') + 1]),
+          everyElement('8'),
+        );
+        expect(launches.every((args) => !args.contains('--reasoning-budget')), isTrue);
         expect(
           events
               .where((e) => e['type'] == 'generation_complete')

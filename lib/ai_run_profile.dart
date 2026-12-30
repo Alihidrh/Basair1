@@ -35,8 +35,13 @@ class AiRunProfile {
     ),
   };
   int threadCount(int? processors, {int manual = 0}) {
-    if (manual > 0) return manual.clamp(1, 256);
-    if (threads > 0) return threads.clamp(1, 256);
+    // Honor manual preferences within the CPU capacity actually measured.
+    // 32 threads on an 8-thread CPU can starve llama.cpp's prompt prefill.
+    final ceiling = processors != null && processors > 0
+        ? processors.clamp(1, 256)
+        : 256;
+    if (manual > 0) return manual.clamp(1, ceiling);
+    if (threads > 0) return threads.clamp(1, ceiling);
     final available = math.max(1, processors ?? 1);
     return (id == 'fast'
             ? (available / 2).ceil()

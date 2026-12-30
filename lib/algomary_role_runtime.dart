@@ -42,7 +42,13 @@ class AlgomaryRoleFailure implements Exception {
     'lease_expired'=>'انتهت عهدة الدور. لم يُعتمد الناتج؛ يمكن متابعة المهمة من نقطة الحفظ بإذن جديد.',
     'release_unconfirmed'=>'تعذر تأكيد تحرير عهدة الدور؛ أعد الاتصال بعد انتهاء العهدة، ولم يُعد تشغيل الطلب.',
     'reranker_unverified'=>'إعادة الترتيب غير محققة على الخادم؛ لا ادعاء بنتائج ترتيب جديدة.',
-    'transport'=>'تعذر الاتصال الآمن بالخادم أو انتهت المهلة. لا إعادة إرسال تلقائية.',
+    'transport'=>'تعذر الاتصال الآمن بالخادم أو انتهت المهلة. تحقق من عنوان HTTPS والثقة بالشهادة؛ لا إعادة إرسال تلقائية.',
+    'role_auth_required'=>'رمز أدوار بصائر غير معتمد لدى الخادم. استخدم الرمز الخاص بالأدوار وليس مفتاح المحادثة.',
+    'role_tls_required'=>'خادم الغماري يشترط HTTPS موثوقًا للأدلة خارج الجهاز نفسه.',
+    'role_config_or_acl_invalid'||'role_config_invalid'||'role_runtime_unavailable'=>'أدوار بصائر لم تُجهّز أو لم تتحقق صلاحياتها على الخادم. يلزم فحص إعدادات BasairRoles من مدير الخادم.',
+    'role_not_found'||'http_404'=>'واجهة أدوار بصائر غير متاحة على هذا الإصدار من الخادم. تحقق من حزمة الغماري الداعمة للأدوار.',
+    'role_gateway_admission_failed'=>'لم يسمح الخادم باستدعاء الدور حاليًا (ازدحام أو موارد). لم يُبدّل المحرك تلقائيًا.',
+    'generation_incomplete'=>'توقف الخادم عند حد المخرجات قبل إكمال الدور؛ لم تُعتمد الإجابة الجزئية.',
     _=>'تعذر تنفيذ الدور الموثق ($code). لا انتقال تلقائي إلى محرك آخر.',
   };
 }
@@ -280,6 +286,12 @@ class AlgomaryRoleRuntime implements AiBackend,AiBatchBackend,AiResearchBackend,
     final r=await selection.connection.request('POST','${_prefix}complete',lease:id,body:{'role':role,'messages':m,'max_tokens':output});
     _check(epoch);_response(r,'chat');final text=r['text'],finish=r['finish_reason'];
     _need(r['role']==role&&text is String&&text.trim().isNotEmpty&&utf8.encode(text).length<=128*1024&&{'stop','length'}.contains(finish),'invalid_completion');
+    // A length-limited completion is partial even if it happens to parse.
+    // Do not expose it as a completed role or pass it into the verifier.
+    if(finish!='stop'){
+      _event('generation_failed',{'requestedTask':task.name,'code':'generation_incomplete','finishReason':finish});
+      throw const AlgomaryRoleFailure('generation_incomplete');
+    }
     _event('generation_complete',{'requestedTask':task.name,'actualRoleIdentity':_leased['chat'],'contextActual':algomaryContext,
       'finishReason':finish,'streamed':false,'actualExecutionProven':true});
     final answer=text as String;request.onText?.call(answer);return GenerationOutput(answer,streamed:false);

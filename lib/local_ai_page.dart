@@ -490,7 +490,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     if(busy||!ready||!mounted)return;
     if(researchBridge?.active==true){
       setState(revokeResearchBridge);
-      updateStatus('أُلغي تفويض الربط المحلي مع Cherry.');
+      updateStatus('أُلغي تفويض الربط المحلي مع الغماري AI.');
       return;
     }
     revokeResearchBridge();
@@ -505,7 +505,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     final selectedService=service, selectedChat=chat;
     final remote=engine is AlgomaryRoleRuntime?engine as AlgomaryRoleRuntime:null;
     final grant=List<String>.of(sourceIds!);
-    final approved=await confirm('السماح لـ Cherry بالبحث في ${grant.length} مواد محددة لمدة عشر دقائق؟ '
+    final approved=await confirm('السماح للغماري AI بالبحث في ${grant.length} مواد محددة لمدة عشر دقائق؟ '
       'يُحفظ سجل المهمة والجلسة ونقاط الاستئناف محليًا في قاعدة بصائر الأصلية كالمعتاد. '
       'لا تُعاد فهرسة المكتبة ولا يُرسل النص إلى خدمة سحابية. يمكنك إلغاء التفويض من زر الربط.${remote!=null?' تُرسل الأسئلة والأدلة المحددة فقط للاستدلال على خادم الغماري الداخلي المتحقق؛ المراجع والتحقق تبقى في بصائر.':''}');
     if(!approved||!mounted||busy||!identical(service,selectedService)||!identical(chat,selectedChat))return;
@@ -533,9 +533,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
       }
       setState(()=>researchBridge=candidate);
       await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
-        title:const Text('ربط Cherry المحلي — تفويض مؤقت'),
+        title:const Text('ربط الغماري AI المحلي — تفويض مؤقت'),
         content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-          const Text('أدخل العنوان والرمز فقط في إعداد اتصال بصائر المحلي في Cherry. الرمز لا يوضع في المحادثة ولا يُرسل إلى أحد.'),
+          const Text('في الغماري AI افتح الإعدادات ← خادم الغماري المحلي ← اتصال بصائر البحثي المؤقت. انسخ العنوان والرمز إلى حقلي الاتصال ثم تحقق واتصل. الرمز لا يوضع في المحادثة ولا يُرسل إلى أحد.'),
           const SizedBox(height:8),SelectableText(candidate.endpoint,textDirection:TextDirection.ltr),
           const SizedBox(height:8),SelectableText(candidate.bearerToken,textDirection:TextDirection.ltr),
           const SizedBox(height:8),const Text('يقتصر الطلب على المواد المحددة. أي تغيير في المحرك أو النطاق أو مغادرة الشاشة يلغي التفويض.'),
@@ -998,7 +998,9 @@ class _LocalAiPageState extends State<LocalAiPage> {
         if(Navigator.of(context).canPop())IconButton(tooltip:'رجوع',onPressed:busy?null:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_forward)),
         const Expanded(child:Text('مساعد بصائر',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:19,fontWeight:FontWeight.w600))),
       ]),actions:[
-        IconButton(key:const Key('ai-toggle-cherry-research'),tooltip:researchBridge?.active==true?'إيقاف ربط Cherry المحلي':'السماح بربط Cherry المحلي',onPressed:busy||!ready?null:toggleResearchBridge,icon:Icon(researchBridge?.active==true?Icons.link_off:Icons.link,size:20)),
+        IconButton(key:const Key('ai-toggle-cherry-research'),tooltip:researchBridge?.active==true?'إيقاف ربط الغماري AI المحلي':'السماح بربط الغماري AI المحلي',onPressed:busy||!ready?null:toggleResearchBridge,icon:Icon(researchBridge?.active==true?Icons.link_off:Icons.link,size:20)),
+        IconButton(key:const Key('ai-open-algomary-roles'),tooltip:remoteSelection==null?'اتصال بمحرك الغماري الداخلي':'محرك الغماري الداخلي متصل — إدارة الأدوار',
+          onPressed:busy||!ready||widget.backend!=null?null:openAlgomarySettings,icon:Icon(remoteSelection==null?Icons.dns_outlined:Icons.dns,color:remoteSelection!=null?Colors.greenAccent:null)),
         IconButton(tooltip:'إعداد محرك الذكاء المحلي',onPressed:busy||!ready?null:settings,icon:const Icon(Icons.tune)),
       ]),
       bottomNavigationBar:widget.onNavigate==null?null:BasairNavigation(index:2,onSelected:busy?null:(i){if(i!=2)widget.onNavigate!(i);}),

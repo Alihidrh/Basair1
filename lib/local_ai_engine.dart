@@ -19,6 +19,29 @@ const jaisModelBytes = 5592226016;
 const jaisModelSha256 =
     'a8caa7fecf38d064f216f66d3d59641c1fbefdca9756af0703f4a872ab852eeb';
 
+/// The reviewed Jais template requires bounded reasoning even when dispatch
+/// uses a catalog-assigned binding. Never identify it from a filename/label.
+/// The engine separately verifies the actual file hashes before launching.
+bool matchesPinnedJais(WeightIdentity identity) =>
+    identity.parts.length == 1 &&
+    identity.parts.single.bytes == jaisModelBytes &&
+    identity.parts.single.sha256 == jaisModelSha256;
+
+TimeoutException localFirstTextTimeout({
+  required int elapsedSeconds,
+  required int context,
+  required int threads,
+  required int reasoningCharacters,
+  Duration? duration,
+}) => TimeoutException(
+  'لم يبدأ توليد نص الإجابة بعد $elapsedSeconds ثانية '
+  '(السياق $context، الخيوط $threads). '
+  '${reasoningCharacters > 0 ? 'ورد استدلال داخلي دون جواب صالح. ' : ''}'
+  'تحقق من الذاكرة المتاحة أو اختر خادم الغماري الداخلي المتحقق صراحة. '
+  'لم يتبدل النموذج ولم تُرسل الأدلة تلقائيًا إلى خادم آخر.',
+  duration,
+);
+
 /// Streaming validation does not load a multi-GB model into Dart memory.
 Future<void> verifyAiModel(
   File file, {
@@ -1635,6 +1658,7 @@ Future<String> readAiSse(
   Duration totalTimeout = const Duration(minutes: 30),
   void Function(String)? onText,
   void Function(Map<String, dynamic>)? onTimings,
+  void Function(int)? onReasoningProgress,
   void Function(String)? onFinish,
   void Function()? abort,
 }) {
@@ -1693,6 +1717,12 @@ Future<String> readAiSse(
       if (choices.isNotEmpty) {
         final choice = choices.first as Map;
         final delta = choice['delta'] as Map? ?? {};
+        final reasoning = delta['reasoning_content'] ?? delta['reasoning'];
+        if (reasoning is String && reasoning.isNotEmpty) {
+          // Report only a size, never reasoning text. Hidden analysis does
+          // not count as answer text or extend the first-text deadline.
+          onReasoningProgress?.call(reasoning.length);
+        }
         final content = delta['content'];
         if (content is String && content.isNotEmpty) {
           text.write(content);
@@ -2463,6 +2493,14 @@ class LocalAiEngine
     }
   }
 
+  bool get _usesPinnedJaisReasoning {
+    final assigned = _runRoleBindings['chat'] ??
+        (options.usesGeneric ? genericChatBinding : null);
+    return assigned == null
+        ? options.usesJais
+        : matchesPinnedJais(assigned.identity);
+  }
+
   List<String> arguments(
     String role,
     int port,
@@ -2526,9 +2564,9 @@ class LocalAiEngine
     if (role == 'embedding') ...['--embeddings', '--pooling', 'last'],
     if (role == 'reranker') ...['--reranking', '--pooling', 'rank'],
     if (role == 'chat' && (options.usesJais || options.usesGeneric||_runRoleBindings.containsKey('chat'))) '--jinja',
-    // Reasoning-budget flags are Jais-specific; a generic GGUF keeps its own
-    // template and is never told to emit/withhold reasoning we did not review.
-    if (role == 'chat' && options.usesJais&&!_runRoleBindings.containsKey('chat')) ...[
+    // The exact pinned Jais model must retain its reviewed reasoning budget
+    // through the role registry; arbitrary GGUF models keep their own template.
+    if (role == 'chat' && _usesPinnedJaisReasoning) ...[
       '--reasoning-budget',
       '256',
       '--reasoning-format',
@@ -3104,10 +3142,20 @@ class LocalAiEngine
     final timer = Stopwatch()..start();
     int? firstTextMs;String? finishReason;Map<String,dynamic> measuredTimings={};
     HttpClientRequest? request;
+    Timer? prefillProgress;
+    var reasoningCharacters = 0;
     try {
       final budget = await _outputBudget(session, messages, maxTokens);
       _observed('generation_started',{..._actual(session),'maxTokensRequested':maxTokens,
-        'maxTokensActual':budget,'settingsActual':{'temperature':options.temperature,'topP':0.8,'cachePrompt':true}});
+        'maxTokensActual':budget,'settingsActual':{'temperature':options.temperature,'topP':0.8,'cachePrompt':true,
+          'threads':options.effectiveThreads,'context':session.context,'jaisReasoningBounded':_usesPinnedJaisReasoning}});
+      stage('تجهيز السؤال على المحرك؛ سياق ${session.context}، خيوط ${options.effectiveThreads}؛ لا نص معتمد بعد.');
+      prefillProgress = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (firstTextMs != null || epoch != _epoch || _closed) return;
+        final elapsed = timer.elapsed.inSeconds;
+        stage('بانتظار أول نص ($elapsed ثانية)؛ سياق ${session.context}، خيوط ${options.effectiveThreads}'
+            '${reasoningCharacters > 0 ? '؛ المحرك يعالج الاستدلال الداخلي' : ''}. يمكن الإلغاء؛ لا تُعتمد إجابة جزئية.');
+      });
       if (epoch != _epoch || _closed) throw AiCancelled();
       request = await session.client.postUrl(
         Uri(
@@ -3154,6 +3202,9 @@ class LocalAiEngine
         idleTimeout: Duration(seconds: options.idleSeconds),
         abort: () => request?.abort(),
         onFinish:(reason){finishReason=reason;},
+        onReasoningProgress: (characters) {
+          reasoningCharacters += characters;
+        },
         onTimings: (timings) {
           measuredTimings=timings;
           final speed = timings['predicted_per_second'];
@@ -3166,6 +3217,7 @@ class LocalAiEngine
           if (epoch != _epoch || _closed) throw AiCancelled();
           if (first) {
             first = false;firstTextMs=timer.elapsedMilliseconds;
+            prefillProgress?.cancel();
             _observed('first_text',{..._actual(session),'firstTextMs':firstTextMs});
             lastTiming =
                 'أول نص بعد ${(timer.elapsedMilliseconds / 1000).toStringAsFixed(1)} ثانية';
@@ -3186,13 +3238,26 @@ class LocalAiEngine
         'generationTokensPerSecond':measuredTimings['predicted_per_second']});
       return content.trim();
     } catch (e) {
-      _observed('generation_failed',{..._actual(session),'requestMs':timer.elapsedMilliseconds,'firstTextMs':firstTextMs,'code':e is ExecutionBudgetFailure?'context_budget_exhausted':e is TimeoutException?'generation_timeout':'generation_failed','detail':e.toString()});
+      _observed('generation_failed',{..._actual(session),'requestMs':timer.elapsedMilliseconds,'firstTextMs':firstTextMs,
+        'reasoningCharacters':reasoningCharacters,'threadsActual':options.effectiveThreads,'contextActual':session.context,
+        'code':e is ExecutionBudgetFailure?'context_budget_exhausted':e is TimeoutException?'generation_timeout':'generation_failed','detail':e.toString()});
       request?.abort();
       // A cancelled/failed stream must not keep generating in the background.
       await _closeSession(session);
       _sessions.removeWhere((_, s) => identical(s, session));
       if (epoch != _epoch || _closed) throw AiCancelled();
+      if (e is TimeoutException && firstTextMs == null) {
+        throw localFirstTextTimeout(
+          elapsedSeconds: timer.elapsed.inSeconds,
+          context: session.context,
+          threads: options.effectiveThreads,
+          reasoningCharacters: reasoningCharacters,
+          duration: e.duration,
+        );
+      }
       rethrow;
+    } finally {
+      prefillProgress?.cancel();
     }
   }
 
