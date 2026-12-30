@@ -221,7 +221,9 @@ Future<GgufHeader> inspectGguf(File file) async {
         () => parseGgufHeader(bytes, fileSize: before.size),
       );
       if (!header.partial || budget >= before.size ||
-          budget >= ggufMaxHeaderBudget) break;
+          budget >= ggufMaxHeaderBudget) {
+        break;
+      }
       budget = min(before.size, min(ggufMaxHeaderBudget, budget * 2));
     }
   } finally {
