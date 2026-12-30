@@ -133,6 +133,7 @@ Future<void> until(bool Function() ready)async{
   expect(ready(),isTrue);
 }
 final prompt=[{'role':'user','content':'سؤال اصطناعي'}];
+Future<List<Map<String,Object?>>> storeMarker(LibraryDatabase library)=>library.db.query('local_meta',where:'key=?',whereArgs:['ai_fts_v1_ready']);
 
 class _RealLoopbackHttp extends HttpOverrides {}
 void main(){
@@ -263,6 +264,30 @@ void main(){
     expect(context[chatRuntimeContextKey],startsWith('basair-chat-algomary-runtime-v1:'));
     expect((await store.messages(session!)).map((x)=>x['role']),contains('assistant'));
     runtime.clearAuthorization();
+  });
+  test('reopen existing lexical index with reads only; missing readiness requires explicit preparation',()async{
+    final root=await Directory.systemTemp.createTemp('basair_lexical_reuse_');addTearDown(()=>root.delete(recursive:true));
+    final library=await LibraryDatabase.open(supportDirectory:root);addTearDown(library.close);
+    final original=LocalAiStore(library);await original.initialize();addTearDown(original.closeSearch);
+    await seed(library);
+    expect(await original.inspectBridgeLexicalReadiness(),BridgeLexicalReadiness.needsPreparation);
+    expect(await storeMarker(library),isEmpty);
+    await original.ensureLexicalIndex();
+    await EvidenceIdentityStore(original.db).libraryId();
+    final revisions=await original.db.rawQuery('SELECT value FROM ai_corpus_revision');
+    final searchRevision=await original.db.rawQuery('SELECT value FROM ai_search_revision');
+    final rows=await original.db.rawQuery('SELECT rowid FROM ai_fts_v1 ORDER BY rowid');
+    final reopened=LocalAiStore(library);await reopened.initialize();addTearDown(reopened.closeSearch);
+    expect(reopened.ftsAvailable,isNull);
+    expect(await reopened.inspectBridgeLexicalReadiness(),BridgeLexicalReadiness.ready);
+    expect(reopened.ftsAvailable,isTrue);
+    expect(await reopened.db.rawQuery('SELECT value FROM ai_corpus_revision'),revisions);
+    expect(await reopened.db.rawQuery('SELECT value FROM ai_search_revision'),searchRevision);
+    expect(await reopened.db.rawQuery('SELECT rowid FROM ai_fts_v1 ORDER BY rowid'),rows);
+    // Simulated interrupted/corrupt schema is refused; no marker-based rebuild.
+    await reopened.db.execute('DROP TRIGGER ai_fts_delete');
+    expect(await reopened.inspectBridgeLexicalReadiness(),BridgeLexicalReadiness.unavailable);
+    expect(await storeMarker(library),isNotEmpty);
   });
   test('native bridge stays v1 without new metadata; private bridge requires separate consent and returns capability metadata only',()async{
     final f=Fixture();await f.start();addTearDown(f.close);

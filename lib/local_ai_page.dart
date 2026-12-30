@@ -1,5 +1,6 @@
 import 'ai_library_language_page.dart';
 import 'ai_local_research_bridge.dart';
+import 'ai_evidence_identity.dart' show EvidenceIdentityStore, libraryIdentityKey;
 import 'ai_chat_attachments.dart';
 import 'ai_role_runtime.dart';
 import 'algomary_role_runtime.dart';
@@ -498,11 +499,39 @@ class _LocalAiPageState extends State<LocalAiPage> {
       updateStatus('حدد مواد البحث صراحة من «المصادر» قبل السماح بالربط المحلي.');
       return;
     }
-    if(!store.initializedForResearchBridge||store.ftsAvailable!=true){
-      updateStatus('الفهرس اللفظي غير جاهز. نفّذ بحثًا محليًا معتادًا أولًا؛ لم يبدأ الربط أو بناء الفهرس.');
+    // A prepared persistent lexical index can be reused without forcing a
+    // dummy chat or loading a model just to restore the in-memory readiness flag.
+    final selectedService=service, selectedChat=chat;
+    final expectedScope=List<String>.of(sourceIds!);
+    bool scopeStillCurrent()=>mounted&&!busy&&identical(service,selectedService)&&
+        identical(chat,selectedChat)&&scope.restricted&&
+        isAuthorizedScope(expectedScope,sourceIds,expectedScope)&&
+        isAuthorizedScope(sourceIds!,expectedScope,sourceIds!);
+    final lexical=await store.inspectBridgeLexicalReadiness();
+    if(!scopeStillCurrent())return;
+    final identities=await widget.library.db.query('local_meta',columns:['value'],
+      where:'key=?',whereArgs:[libraryIdentityKey]);
+    if(!scopeStillCurrent())return;
+    final identity=identities.isEmpty?null:identities.single['value'];
+    if(lexical==BridgeLexicalReadiness.unavailable||
+        (identities.isNotEmpty&&(identity is! String||!identity.startsWith('basair-library-v1:')))){
+      updateStatus('تعذر التحقق من الفهرس اللفظي أو هوية المكتبة الحالية؛ لم تُعد الفهرسة ولم يبدأ الربط.');
       return;
     }
-    final selectedService=service, selectedChat=chat;
+    if(lexical==BridgeLexicalReadiness.needsPreparation||identities.isEmpty){
+      if(!await confirm('تهيئة جاهزية الربط داخل بصائر فقط؟ يُنشأ الفهرس اللفظي عند غيابه وتُحفظ هوية المكتبة عند عدم وجودها. لا يُحمّل نموذج ولا ينشأ فهرس دلالي ولا تُرسل مواد إلى الغماري؛ يلي ذلك تفويض مستقل للربط.')||!scopeStillCurrent())return;
+      var prepared=false;
+      await run(()async{
+        if(lexical==BridgeLexicalReadiness.needsPreparation)await store.ensureLexicalIndex();
+        if(await store.inspectBridgeLexicalReadiness()!=BridgeLexicalReadiness.ready){
+          throw StateError('الفهرس اللفظي المحلي غير متاح؛ لم يبدأ تفويض الربط.');
+        }
+        await EvidenceIdentityStore(store.db).libraryId();
+        prepared=true;
+      });
+      if(!prepared||!scopeStillCurrent())return;
+    }
+    if(!scopeStillCurrent())return;
     final remote=engine is AlgomaryRoleRuntime?engine as AlgomaryRoleRuntime:null;
     final grant=List<String>.of(sourceIds!);
     final approved=await confirm('السماح للغماري AI بالبحث في ${grant.length} مواد محددة لمدة عشر دقائق؟ '

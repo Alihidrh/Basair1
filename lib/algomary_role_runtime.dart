@@ -45,7 +45,7 @@ class AlgomaryRoleFailure implements Exception {
     'transport'=>'تعذر الاتصال الآمن بالخادم أو انتهت المهلة. تحقق من عنوان HTTPS والثقة بالشهادة؛ لا إعادة إرسال تلقائية.',
     'role_auth_required'=>'رمز أدوار بصائر غير معتمد لدى الخادم. استخدم الرمز الخاص بالأدوار وليس مفتاح المحادثة.',
     'role_tls_required'=>'خادم الغماري يشترط HTTPS موثوقًا للأدلة خارج الجهاز نفسه.',
-    'role_config_or_acl_invalid'||'role_config_invalid'||'role_runtime_unavailable'=>'أدوار بصائر لم تُجهّز أو لم تتحقق صلاحياتها على الخادم. يلزم فحص إعدادات BasairRoles من مدير الخادم.',
+    'roles_disabled'||'role_config_or_acl_invalid'||'role_config_invalid'||'role_runtime_unavailable'=>'أدوار بصائر لم تُجهّز أو لم تتحقق صلاحياتها على الخادم. يلزم فحص إعدادات BasairRoles من مدير الخادم.',
     'role_not_found'||'http_404'=>'واجهة أدوار بصائر غير متاحة على هذا الإصدار من الخادم. تحقق من حزمة الغماري الداعمة للأدوار.',
     'role_gateway_admission_failed'=>'لم يسمح الخادم باستدعاء الدور حاليًا (ازدحام أو موارد). لم يُبدّل المحرك تلقائيًا.',
     'generation_incomplete'=>'توقف الخادم عند حد المخرجات قبل إكمال الدور؛ لم تُعتمد الإجابة الجزئية.',
@@ -131,7 +131,7 @@ class AlgomaryRoleConnection{
       if(res.statusCode!=200){
         String code='http_${res.statusCode}';
         try{final err=jsonDecode(utf8.decode(bytes));final value=err is Map&&err['error'] is Map?(err['error'] as Map)['message']:null;
-          if(value is String&&RegExp(r'^role_[a-z0-9_]{1,80}$').hasMatch(value))code=value;}catch(_){}
+          if(value is String&&(value=='roles_disabled'||RegExp(r'^role_[a-z0-9_]{1,80}$').hasMatch(value)))code=value;}catch(_){}
         throw AlgomaryRoleFailure(code);
       }
       _need(res.headers.contentType?.mimeType=='application/json','invalid_response_type');return _map(jsonDecode(utf8.decode(bytes)));

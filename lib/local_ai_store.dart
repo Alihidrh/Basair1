@@ -64,6 +64,10 @@ class AiChatSnapshot {
   String? get runtimeIdentity => parseChatRuntimeIdentity(context[chatRuntimeContextKey]);
 }
 
+/// Readiness of the persisted lexical index; only the owner may explicitly
+/// prepare a missing index. Invalid existing state is never rebuilt silently.
+enum BridgeLexicalReadiness { ready, needsPreparation, unavailable }
+
 class LocalAiStore {
   LocalAiStore(this.library);
   final LibraryDatabase library;
@@ -118,6 +122,45 @@ class LocalAiStore {
     _initialized=true;
   }
   bool? ftsAvailable;
+
+  /// Recover an already prepared index after reopening Basair, with reads only.
+  /// Check the marker, FTS schema, maintenance triggers and a real FTS query.
+  /// No model load, index rebuild or write is performed by this method.
+  Future<BridgeLexicalReadiness> inspectBridgeLexicalReadiness() async {
+    if (!_initialized || ftsAvailable == false) {
+      return BridgeLexicalReadiness.unavailable;
+    }
+    try {
+      final ready = await db.query('local_meta', columns: ['value'],
+          where: 'key=?', whereArgs: ['ai_fts_v1_ready']);
+      if (ready.isEmpty) return BridgeLexicalReadiness.needsPreparation;
+      if (ready.length != 1 || ready.single['value'] != '1') {
+        return BridgeLexicalReadiness.unavailable;
+      }
+      final rows = await db.rawQuery(
+          "SELECT name,type FROM sqlite_master WHERE name IN ('ai_fts_v1','ai_fts_insert','ai_fts_update','ai_fts_delete','ai_fts_title')");
+      final found = {for (final row in rows) row['name']: row['type']};
+      if (found['ai_fts_v1'] != 'table' ||
+          !['ai_fts_insert','ai_fts_update','ai_fts_delete','ai_fts_title']
+              .every((name) => found[name] == 'trigger')) {
+        return BridgeLexicalReadiness.unavailable;
+      }
+      await db.rawQuery(
+          'SELECT rowid FROM ai_fts_v1 WHERE ai_fts_v1 MATCH ? LIMIT 1',
+          ['"basair_bridge_readiness"']);
+      // An existing marker with empty FTS but nonempty corpus is not ready.
+      final corpus = await db.rawQuery('SELECT id FROM segments LIMIT 1');
+      final indexed = await db.rawQuery('SELECT rowid FROM ai_fts_v1 LIMIT 1');
+      if (corpus.isNotEmpty && indexed.isEmpty) {
+        return BridgeLexicalReadiness.unavailable;
+      }
+      ftsAvailable = true;
+      return BridgeLexicalReadiness.ready;
+    } on DatabaseException {
+      return BridgeLexicalReadiness.unavailable;
+    }
+  }
+
   Future<void> ensureLexicalIndex() async {
     if(ftsAvailable!=null)return;
     String textSql(String value) {
