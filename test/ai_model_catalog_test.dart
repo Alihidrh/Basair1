@@ -161,6 +161,36 @@ void main() {
       expect(h.name, 'نموذج اختبار عربي');
     },
   );
+  test('adaptive header reads large tokenizer metadata beyond 8MiB', () async {
+    final path=await model(root,'large.gguf',extra:{
+      'tokenizer.chat_template':'x' * (ggufHeaderBudget + 1024),
+      'split.no':0,
+      'split.count':1,
+    });
+    final header=await inspectGguf(path);
+    expect(header.partial,isFalse);
+    expect(header.values['split.count'],1);
+    expect(header.values.containsKey('tokenizer.chat_template'),isFalse);
+    final found=await scanGgufModels([path.path],control:ModelScanControl());
+    expect(found.models.single.complete,isTrue);
+    expect(found.models.single.identity,isNull); // scanning never fabricates verification
+  });
+  test('large header remains explicitly partial above the bounded maximum', () async {
+    final prefix=gguf(extra:{'tokenizer.chat_template':'x' * 100});
+    final d=ByteData.sublistView(prefix);
+    d.setUint64(prefix.length - 100 - 8, ggufMaxHeaderBudget + 4096,Endian.little);
+    final f=File(p.join(root.path,'oversized.gguf'));
+    final writer=await f.open(mode:FileMode.write);
+    try {
+      await writer.writeFrom(prefix);
+      await writer.truncate(ggufMaxHeaderBudget + 8192);
+    } finally {await writer.close();}
+    final header=await inspectGguf(f);
+    expect(header.partial,isTrue);
+    final found=await scanGgufModels([f.path],control:ModelScanControl());
+    expect(found.models.single.complete,isFalse);
+    expect(found.models.single.warnings.single,contains('64MiB'));
+  });
   test(
     'discovers Arabic paths subfolders uppercase extensions and deduplicates roots',
     () async {

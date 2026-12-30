@@ -9,6 +9,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const catalogMetaKey = 'ai_model_catalog_v1';
 const ggufHeaderBudget = 8 * 1024 * 1024;
+/// Start small, but permit larger modern tokenizer metadata without loading weights.
+const ggufMaxHeaderBudget = 64 * 1024 * 1024;
+const _ggufMaxOperations = 4400000;
 
 /// Header declarations are not a compatibility, integrity or capability test.
 class GgufHeader {
@@ -50,7 +53,7 @@ class _GgufReader {
   final int fileSize;
   int offset = 0, operations = 0;
   void advance(int n) {
-    if (++operations > 1100000 || n < 0) {
+    if (++operations > _ggufMaxOperations || n < 0) {
       throw const FormatException('تجاوزت بيانات GGUF حدود الفحص الآمن');
     }
     if (n > bytes.length - offset) {
@@ -205,15 +208,25 @@ GgufHeader parseGgufHeader(Uint8List bytes, {required int fileSize}) {
 Future<GgufHeader> inspectGguf(File file) async {
   final before = await file.stat();
   final reader = await file.open();
-  late Uint8List bytes;
+  late GgufHeader header;
   try {
-    bytes = await reader.read(min(before.size, ggufHeaderBudget));
+    var budget = min(before.size, ggufHeaderBudget);
+    while (true) {
+      await reader.setPosition(0);
+      final bytes = await reader.read(budget);
+      if (bytes.length != budget) {
+        throw const FormatException('تعذر قراءة ترويسة GGUF بالحجم المتوقع');
+      }
+      header = await Isolate.run(
+        () => parseGgufHeader(bytes, fileSize: before.size),
+      );
+      if (!header.partial || budget >= before.size ||
+          budget >= ggufMaxHeaderBudget) break;
+      budget = min(before.size, min(ggufMaxHeaderBudget, budget * 2));
+    }
   } finally {
     await reader.close();
   }
-  final header = await Isolate.run(
-    () => parseGgufHeader(bytes, fileSize: before.size),
-  );
   final after = await file.stat();
   if (before.size != after.size || before.modified != after.modified) {
     throw const FormatException('تغير ملف النموذج أثناء قراءة بياناته');
@@ -615,7 +628,7 @@ Future<ModelScanResult> scanGgufModels(
     for (final part in group) {
       if (part.header.partial) {
         warnings.add(
-          'قراءة بيانات جزئية عند حد 8MiB: ${p.basename(part.path)}',
+          'قراءة بيانات جزئية عند حد 64MiB: ${p.basename(part.path)}',
         );
       }
       if (part.header.architecture != first.header.architecture) {

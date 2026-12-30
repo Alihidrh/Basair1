@@ -691,11 +691,12 @@ class ModelRegistry {
   /// Reflects the file catalog into the registry. Adds entries for new catalog
   /// models (registered, no tasks), refreshes size/context, flags a changed
   /// weight identity or a vanished catalog record as `problem`. Never deletes.
-  RegistrySync syncCatalog(ModelCatalog catalog, {String Function()? newId}) {
+  RegistrySync syncCatalog(ModelCatalog catalog, {String Function()? newId, String? onlyCatalogId}) {
     var next = this;
     final added = <String>[], updated = <String>[], missing = <String>[];
     final seen = <String>{};
     for (final m in catalog.models) {
+      if (onlyCatalogId != null && m.id != onlyCatalogId) continue;
       seen.add(m.id);
       final weightId = m.complete ? m.identity?.id : null;
       final header = m.header;
@@ -760,7 +761,7 @@ class ModelRegistry {
       }
     }
     for (final e in next.entries) {
-      if (e.origin == ModelOrigin.localFile &&
+      if (onlyCatalogId == null && e.origin == ModelOrigin.localFile &&
           !seen.contains(e.catalogId) &&
           e.state != ModelState.problem) {
         next = next.replace(

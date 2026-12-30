@@ -11,6 +11,9 @@ import 'ai_execution.dart';
 import 'local_ai_options.dart';
 import 'ai_generic_activation.dart';
 import 'ai_model_catalog.dart';
+import 'ai_model_registry.dart';
+import 'ai_operation_mode.dart';
+import 'ai_verified_chat_activation.dart';
 import 'ai_model_identity.dart';
 import 'ai_model_catalog_page.dart';
 import 'ai_operation_page.dart';
@@ -26,7 +29,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart' show ConflictAlgorithm;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show ConflictAlgorithm, DatabaseExecutor;
 import 'database.dart';
 import 'local_ai_engine.dart';
 import 'local_ai_service.dart';
@@ -407,6 +410,19 @@ class _LocalAiPageState extends State<LocalAiPage> {
     localPaths=updated;directory=result['directory']!.trim();jaisModelFile=result['jais']!.trim();
     if(mounted){configure();updateStatus('تم حفظ المسارات دون نقل الملفات. عند تعذر قرص افتح إعدادات المسارات وأعد الربط. المكتبة والفهرس لم يتغيرا.');}
   }
+  Future<void> _bindVerifiedChatRoles(DatabaseExecutor txn,CatalogModel model,ModelCatalog catalog) async {
+    final rr=await txn.query('local_meta',where:'key=?',whereArgs:[registryMetaKey]);
+    final sr=await txn.query('local_meta',where:'key=?',whereArgs:[operationModeMetaKey]);
+    final registry=rr.isEmpty?ModelRegistry():ModelRegistry.decode(rr.single['value'] as String);
+    final settings=sr.isEmpty?OperationSettings():OperationSettings.decode(sr.single['value'] as String);
+    final activated=prepareVerifiedChatActivation(catalog,registry,settings,model);
+    final registryData=activated.registry.encode(),settingsData=activated.settings.encode();
+    ModelRegistry.decode(registryData);
+    OperationSettings.decode(settingsData);
+    for(final e in {registryMetaKey:registryData,operationModeMetaKey:settingsData}.entries){
+      await txn.insert('local_meta',{'key':e.key,'value':e.value},conflictAlgorithm:ConflictAlgorithm.replace);
+    }
+  }
   Future<void> activateCatalogModel(CatalogModel model,ModelCatalog next) async {
     final identity=model.identity;
     if(identity==null)throw const FormatException('لم تُفحص الأوزان كاملة؛ لا تفعيل بلا بصمة');
@@ -429,6 +445,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
         final rows=await txn.query('local_meta',where:'key=?',whereArgs:['ai_weight_bindings_v1']);
         final bindings=rows.isEmpty?<String,dynamic>{}:Map<String,dynamic>.from(jsonDecode(rows.single['value'] as String) as Map);
         bindings[role]={'paths':model.paths,'identity':identity.toJson(),'registryId':model.id,'engineFamily':'llama.cpp; bundled role configuration'};
+        if(role=='jais3'||role=='legacy')await _bindVerifiedChatRoles(txn,model,next);
         final values={catalogMetaKey:next.encode(),'ai_weight_bindings_v1':jsonEncode(bindings),'ai_local_paths_v1':jsonEncode(nextPaths.toJson()),'ai_jais_model':nextJais,'ai_acceleration':nextAcceleration,'ai_performance':jsonEncode(nextOptions.toJson())};
         for(final entry in values.entries){await txn.insert('local_meta',{'key':entry.key,'value':entry.value},conflictAlgorithm:ConflictAlgorithm.replace);}
         // A pinned bundle role is authoritative; a stale generic binding must
@@ -454,6 +471,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await engine.stop();
     try {
       await widget.library.db.transaction((txn) async {
+        await _bindVerifiedChatRoles(txn,model,next);
         final values={catalogMetaKey:next.encode(),genericChatMetaKey:jsonEncode(binding.toJson()),'ai_performance':jsonEncode(nextOptions.toJson())};
         for(final entry in values.entries){await txn.insert('local_meta',{'key':entry.key,'value':entry.value},conflictAlgorithm:ConflictAlgorithm.replace);}
       });
@@ -638,19 +656,36 @@ class _LocalAiPageState extends State<LocalAiPage> {
       return;
     }
     if(choice=='jais') {
-      if(!await confirm('اختر Jais-3-7B-Q4_K_M.gguf من المصدر الرسمي. لا يُنسخ الملف الكبير؛ احتفظ به في مكان ثابت. سيتحول التحليل إلى CPU وتفعّل إعادة الترتيب وميزانية تحليل مستقلة. يلزم ملحق المحرك الحديث. لا يُحذف الفهرس أو النموذج القديم.'))return;
+      if(!await confirm('اختر Jais-3-7B-Q4_K_M.gguf من المصدر الرسمي. سيُفحص كاملاً ويُربط بسجل النماذج وإسناد المحادثة الحالي. لا يُنسخ الملف الكبير؛ احتفظ به في مكان ثابت. سيتحول التحليل إلى CPU، وتبقى إعدادات إعادة الترتيب كما هي. يلزم ملحق المحرك الحديث. لا يُحذف الفهرس أو النموذج القديم.'))return;
       final file=await openFile(acceptedTypeGroups:[const XTypeGroup(label:'GGUF',extensions:['gguf'])]);
       if(file==null||!mounted)return;
-      var verified=false;
+      CatalogModel? verifiedModel;
+      ModelCatalog? verifiedCatalog;
       await run(() async {
-        updateStatus('فحص SHA256 لملف Jais الكبير؛ انتظر اكتمال القراءة دون تحميله في RAM…');
-        await verifyAiModel(File(file.path),bytes:jaisModelBytes,hash:jaisModelSha256);
-        verified=true;
+        updateStatus('فحص ترويسة Jais والأجزاء ثم بصمة الأوزان كاملة دون تحميلها في RAM…');
+        final scan=await scanGgufModels([file.path],control:ModelScanControl());
+        if(scan.cancelled||scan.limited||scan.issues.isNotEmpty||scan.models.length!=1||!scan.models.single.complete) {
+          throw const FormatException('تعذر إثبات اكتمال ترويسة Jais؛ لم يُغير التسجيل أو الإسناد');
+        }
+        final before=await ModelCatalogStore(widget.library.db).load();
+        final found=scan.models.single;
+        final merged=before.merge([found]);
+        final selected=merged.models.firstWhere((m)=>m.locationKey==found.locationKey);
+        final checked=await verifyCatalogWeights(selected,control:WeightHashControl());
+        if(knownWeightRole(checked.identity!)!='jais3'){
+          throw const FormatException('بصمة ملف Jais لا تطابق الإصدار الرسمي المحدد؛ لم يُفعّل');
+        }
+        verifiedModel=checked;
+        verifiedCatalog=merged.replace(checked);
       });
-      if(!verified||!mounted)return;
-      jaisModelFile=file.path;
-      options=AiOptions.fromJson({...options.toJson(),'chatModel':'jais3','profile':'balanced','gpuLayers':0,'reranking':true,'analysisTokens':1024,'singleModel':true,'memorySafety':true,'prefillSeconds':600});
-      acceleration='cpu';
+      if(verifiedModel==null||verifiedCatalog==null||!mounted)return;
+      try {
+        await activateCatalogModel(verifiedModel!,verifiedCatalog!);
+        if(mounted)updateStatus('تم فحص Jais وربطه بسجل النماذج وإسناد المحادثة. ابدأ محادثة جديدة؛ لم يتغير الفهرس.');
+      } catch(error) {
+        if(mounted)updateStatus('تعذر ربط Jais بسجل الأدوار: $error');
+      }
+      return;
     }
     if(choice=='legacy')options=AiOptions.fromJson({...options.toJson(),'chatModel':'legacy','reranking':false});
     if(choice=='performance'){final result=await performanceDialog();if(result==null||!mounted)return;options=result;}
