@@ -2187,6 +2187,7 @@ class LocalAiEngine
     final sessions=_sessions.values.toList();_sessions.clear();
     await Future.wait(sessions.map(_closeSession));
     if(_retiring.isNotEmpty)throw StateError('لم يؤكد خروج المحرك؛ لا تحميل بديل');
+    _releaseInferenceIfIdle();
   }
   Future<T> withPrimaryBinding<T>(Future<T> Function() action)async {
     if(_inferenceActive||_preparingRuntime)throw StateError('هناك تبديل نموذج جارٍ');

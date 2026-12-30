@@ -1,6 +1,7 @@
 import 'ai_library_language_page.dart';
 import 'ai_local_research_bridge.dart';
 import 'ai_evidence_identity.dart' show EvidenceIdentityStore, libraryIdentityKey;
+import 'ai_basair_golden.dart';
 import 'ai_chat_attachments.dart';
 import 'ai_role_runtime.dart';
 import 'algomary_role_runtime.dart';
@@ -61,6 +62,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
   late LocalAiService service;
   late LocalAiChat chat;
   AiLocalResearchBridge? researchBridge;
+  LocalAiEngine? _goldenEngine;
   AlgomaryRoleSelection? remoteSelection;
   String savedRemoteEndpoint='';
   Map<String,String> savedRemotePins={};
@@ -578,6 +580,34 @@ class _LocalAiPageState extends State<LocalAiPage> {
       if(mounted)updateStatus('تعذر إنشاء جلسة الربط. تحقق من جاهزية الفهرس المحلي وإعداد مسار التحليل والمراجعة.');
     }
   }
+  Future<void> exportBasairGolden()async{
+    if(busy||!ready||widget.backend!=null||remoteSelection!=null){
+      updateStatus('يلزم اختيار المحرك المحلي الأصلي قبل إنشاء المرجع المستقل للغماري.');return;
+    }
+    if(!await confirm('إنشاء مرجع التضمين المستقل من بصائر المحلي؟ يُشغَّل نموذج Qwen3 Embedding المتحقق الموجود لديك فقط على ثلاثة نصوص اصطناعية عامة. لا قراءة للمكتبة ولا تنزيل ولا اتصال بخادم الغماري. تُفرَّغ نماذج بصائر المقيمة عند الحاجة.')||!mounted)return;
+    final destination=await getSaveLocation(suggestedName:'embedding-golden.json',
+      acceptedTypeGroups:[const XTypeGroup(label:'JSON',extensions:['json'])]);
+    if(destination==null||!mounted||remoteSelection!=null)return;
+    await run(()async{
+      revokeResearchBridge();
+      await concreteEngine?.retireResidentModels();
+      final local=LocalAiEngine(directory:directory.isEmpty?null:Directory(directory),
+        acceleration:acceleration,paths:localPaths,onStatus:updateStatus,
+        options:AiOptions.fromJson({...options.toJson(),'threads':0,'runtimeThreads':null,
+          'singleModel':true,'memorySafety':true,'embeddingBatch':1,'reranking':false}));
+      _goldenEngine=local;
+      try{
+        final golden=await createIndependentBasairGolden(local);
+        if(!mounted)throw AiCancelled();
+        await File(destination.path).writeAsString(jsonEncode(golden),flush:true);
+        updateStatus('حُفظ مرجع التضمين الاصطناعي المستقل. انقل embedding-golden.json إلى إعداد خادم الغماري؛ لا يحتوي نصوص المكتبة أو مفاتيح.');
+      }finally{
+        _goldenEngine=null;
+        await local.stop();
+      }
+    });
+  }
+
   Future<void> openAlgomarySettings()async{
     if(widget.backend!=null){updateStatus('لا تغيير للمحرك المزوّد من المستدعي.');return;}
     final choice=await showDialog<AlgomaryRoleChoice>(context:context,builder:(_)=>AlgomaryRoleSettingsDialog(
@@ -631,6 +661,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
             ]),
             ListView(children:[
               SimpleDialogOption(key:const Key('ai-engine-probe'),onPressed:()=>Navigator.pop(ctx,'engine-probe'),child:const Text('فحص هوية المحركات وإصداراتها')),
+              SimpleDialogOption(key:const Key('ai-export-basair-golden'),onPressed:()=>Navigator.pop(ctx,'basair-golden'),child:const Text('تصدير مرجع التضمين المستقل للغماري')),
               SimpleDialogOption(key:const Key('ai-execution-export'),onPressed:()=>Navigator.pop(ctx,'export'),child:const Text('تصدير سجل التنفيذ والأدلة محليًا')),
               SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'diagnostic'),child:const Text('نسخ تشخيص الأداء دون النصوص')),
               SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,'benchmark'),child:const Text('اختبار رد قصير على الجهاز')),
@@ -642,6 +673,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     )));
     if(choice==null||!mounted)return;
     if(choice=='algomary'||(remoteSelection!=null&&choice=='operation')){await openAlgomarySettings();return;}
+    if(choice=='basair-golden'){await exportBasairGolden();return;}
     if(remoteSelection!=null&&!['library-language','pipeline','diagnostic','export','unload'].contains(choice)){
       updateStatus('هذه إعدادات المحرك المحلي. اختر استخدام المحرك المحلي من اتصال الغماري لتعديلها؛ إعداد الأدوار البعيد مستقل.');return;
     }
@@ -733,7 +765,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
     await persistContext();
     if(mounted){configure();setState(()=>status='تم حفظ إعداد المحرك؛ لا يتصل بالإنترنت.');}
   }
-  @override void dispose(){revokeResearchBridge();heartbeat?.cancel();store.closeSearch();if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
+  @override void dispose(){revokeResearchBridge();heartbeat?.cancel();store.closeSearch();final golden=_goldenEngine;if(golden!=null){golden.cancel();unawaited(golden.stop());}if(ready){chat.cancel();unawaited(engine.stop());}question.dispose();attachment.dispose();chatFilter.dispose();scroll.dispose();stageScroll.dispose();super.dispose();}
 
   Future<void> researchPage() async {
     if(busy||!ready)return;
@@ -930,7 +962,7 @@ class _LocalAiPageState extends State<LocalAiPage> {
       DropdownMenuItem(value:'analysis',child:Text('تحليل نص أو محادثة',maxLines:1,overflow:TextOverflow.ellipsis)),DropdownMenuItem(value:'reasoning',child:Text('مقارنة واستنتاج دلالي',maxLines:1,overflow:TextOverflow.ellipsis)),
       DropdownMenuItem(value:'free',child:Text('دردشة عامة محلية — ليست من المكتبة',maxLines:1,overflow:TextOverflow.ellipsis)),
     ],onChanged:busy?null:(v)=>setState(()=>mode=v!)))),const SizedBox(width:8),
-      FilledButton(key:Key(busy?'ai-cancel':'ai-send'),onPressed:busy?(){chat.cancel();updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');}:ready&&!importingAttachments?send:null,
+      FilledButton(key:Key(busy?'ai-cancel':'ai-send'),onPressed:busy?(){final golden=_goldenEngine;if(golden!=null){golden.cancel();}else{chat.cancel();}updateStatus('جارٍ الإيقاف؛ المكتمل محفوظ…');}:ready&&!importingAttachments?send:null,
         style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8)),
         child:Row(mainAxisSize:MainAxisSize.min,children:[Text(busy?'إيقاف':canResumeCurrent?'استئناف':'إرسال'),const SizedBox(width:6),Icon(busy?Icons.stop:canResumeCurrent?Icons.play_arrow:Icons.arrow_upward,size:19)])),
     ]),

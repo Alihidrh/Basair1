@@ -214,6 +214,11 @@ void main() {
               .every((e) => (e['settingsActual'] as Map)['threads'] == 8),
           true,
         );
+        // The standalone local embedding exporter may acquire a fresh native
+        // lease only after the preceding role runtime confirms retirement.
+        r.releaseChatRuntime();
+        await r.primary.retireResidentModels();
+        expect(r.primary.inferenceCoordinator.activeEngine, isNull);
       }, RealHttp());
     },
   );
